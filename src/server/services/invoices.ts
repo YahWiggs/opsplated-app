@@ -1,0 +1,631 @@
+import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import type { Db, DbOrTx } from "@/db/client";
+import {
+  documents,
+  importJobs,
+  invoiceLines,
+  invoices,
+  locations,
+  priceHistory,
+  purchasePostings,
+  vendorProducts,
+  vendors,
+} from "@/db/schema";
+import { SPEND_CATEGORIES, SpendCategory } from "@/domain/costEngine";
+import { checkUpload, safeFileName } from "@/domain/files";
+import { allocateProportionally } from "@/domain/invoices/allocation";
+import { documentHash, findDuplicate, invoiceIdentityKey } from "@/domain/invoices/duplicates";
+import { DraftHeader, DraftLine, reconcileInvoice } from "@/domain/invoices/reconcile";
+import { assertTransition, ExtractedInvoice, InvoiceStatus } from "@/domain/invoices/types";
+import { D, parseAmount, ZERO } from "@/domain/money";
+import { audit, LocationContext, requirePermission } from "../access";
+import { AppError } from "../errors";
+import type { Storage } from "../storage";
+
+export function normalizeVendorName(name: string) {
+  return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+// ---------------------------------------------------------------------------
+// Upload
+// ---------------------------------------------------------------------------
+
+export async function uploadInvoiceDocument(
+  db: Db,
+  storage: Storage,
+  ctx: LocationContext,
+  file: { bytes: Uint8Array; name: string },
+) {
+  requirePermission(ctx, "invoice:upload");
+  const check = checkUpload(file.bytes, file.name, ["pdf", "csv", "xlsx", "jpeg", "png"]);
+  if (!check.ok) throw new AppError("unsupported_file", check.reason);
+
+  const sha256 = documentHash(file.bytes);
+  const [existing] = await db
+    .select({ id: documents.id, invoiceId: invoices.id })
+    .from(documents)
+    .leftJoin(invoices, eq(invoices.documentId, documents.id))
+    .where(and(eq(documents.locationId, ctx.locationId), eq(documents.kind, "invoice"), eq(documents.sha256, sha256)));
+  if (existing) {
+    throw new AppError("duplicate", "This exact file was already uploaded for this location.", { invoiceId: existing.invoiceId });
+  }
+
+  const ext = check.type === "jpeg" ? "jpg" : check.type;
+  const storageKey = `org/${ctx.organizationId}/loc/${ctx.locationId}/invoices/${randomUUID()}.${ext}`;
+  await storage.put(storageKey, file.bytes, check.mime);
+
+  try {
+    return await db.transaction(async (tx) => {
+      const [doc] = await tx
+        .insert(documents)
+        .values({
+          organizationId: ctx.organizationId,
+          locationId: ctx.locationId,
+          kind: "invoice",
+          storageKey,
+          sha256,
+          mime: check.mime,
+          sizeBytes: file.bytes.length,
+          originalName: safeFileName(file.name),
+          uploadedBy: ctx.userId,
+        })
+        .returning();
+      const [inv] = await tx
+        .insert(invoices)
+        .values({ organizationId: ctx.organizationId, locationId: ctx.locationId, documentId: doc.id, status: "uploaded" })
+        .returning();
+      await tx.insert(importJobs).values({
+        organizationId: ctx.organizationId,
+        locationId: ctx.locationId,
+        documentId: doc.id,
+        type: "extract_invoice",
+      });
+      await audit(tx, ctx, "invoice.uploaded", "invoice", inv.id, { file: doc.originalName, sha256 });
+      return inv;
+    });
+  } catch (e) {
+    // Unique (location, kind, hash) lost a race with a concurrent upload of the same file.
+    if (e instanceof Error && "code" in e && (e as { code?: string }).code === "23505") {
+      throw new AppError("duplicate", "This exact file was already uploaded for this location.");
+    }
+    throw e;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Extraction result → draft (called by the job worker)
+// ---------------------------------------------------------------------------
+
+export async function applyExtraction(db: Db, invoiceId: string, extraction: ExtractedInvoice) {
+  await db.transaction(async (tx) => {
+    const [inv] = await tx.select().from(invoices).where(eq(invoices.id, invoiceId)).for("update");
+    if (!inv) throw new Error(`Invoice ${invoiceId} not found`);
+    if (inv.status !== "extracting") return; // already handled (idempotent retry)
+
+    let vendorId: string | null = null;
+    if (extraction.vendorName.value) {
+      const [v] = await tx
+        .select({ id: vendors.id })
+        .from(vendors)
+        .where(and(eq(vendors.organizationId, inv.organizationId), eq(vendors.normalizedName, normalizeVendorName(extraction.vendorName.value))));
+      vendorId = v?.id ?? null;
+    }
+
+    // Look up saved SKU mappings to pre-fill categories.
+    const skus = extraction.lines.map((l) => l.sku.value).filter((s): s is string => !!s);
+    const mapped = vendorId && skus.length
+      ? await tx.select().from(vendorProducts).where(and(eq(vendorProducts.vendorId, vendorId), inArray(vendorProducts.sku, skus)))
+      : [];
+    const bySku = new Map(mapped.map((m) => [m.sku, m]));
+
+    await tx.delete(invoiceLines).where(eq(invoiceLines.invoiceId, inv.id));
+    if (extraction.lines.length) {
+      await tx.insert(invoiceLines).values(
+        extraction.lines.map((l) => {
+          const known = l.sku.value ? bySku.get(l.sku.value) : undefined;
+          const qty = l.quantityReceived.value ?? l.quantityOrdered.value;
+          const confidence = Math.min(l.sku.confidence || 1, l.quantityReceived.confidence || l.quantityOrdered.confidence, l.unitPrice.confidence, l.lineTotal.confidence);
+          return {
+            organizationId: inv.organizationId,
+            locationId: inv.locationId,
+            invoiceId: inv.id,
+            lineNumber: l.lineNumber,
+            sku: l.sku.value,
+            description: l.description.value,
+            quantity: qty,
+            unit: l.unit.value,
+            packSize: l.packSize.value,
+            unitPrice: l.unitPrice.value,
+            lineTotal: l.lineTotal.value,
+            catchWeight: l.catchWeight?.value ?? null,
+            category: known?.category ?? null,
+            vendorProductId: known?.id ?? null,
+            raw: l,
+            confidence: confidence.toFixed(3),
+          };
+        }),
+      );
+    }
+
+    const identityKey =
+      vendorId && extraction.invoiceNumber.value
+        ? invoiceIdentityKey({ organizationId: inv.organizationId, locationId: inv.locationId, vendorId, invoiceNumber: extraction.invoiceNumber.value })
+        : null;
+    const dup = identityKey ? await findIdentityDuplicate(tx, inv.locationId, identityKey, inv.id) : null;
+    const status: InvoiceStatus = dup ? "duplicate" : "needs_review";
+    assertTransition("extracting", status);
+
+    await tx
+      .update(invoices)
+      .set({
+        vendorId,
+        vendorNameRaw: extraction.vendorName.value,
+        invoiceNumber: extraction.invoiceNumber.value,
+        identityKey,
+        deliveryDate: extraction.deliveryDate.value,
+        subtotal: extraction.subtotal.value,
+        tax: extraction.tax.value,
+        fees: extraction.fees.value,
+        discount: extraction.discount.value,
+        total: extraction.total.value,
+        isCreditMemo: extraction.isCreditMemo,
+        extraction,
+        extractionError: null,
+        duplicateOfId: dup,
+        status,
+        version: sql`${invoices.version} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(eq(invoices.id, inv.id));
+  });
+}
+
+async function findIdentityDuplicate(db: DbOrTx, locationId: string, identityKey: string, excludeId: string) {
+  const rows = await db
+    .select({ id: invoices.id, status: invoices.status })
+    .from(invoices)
+    .where(and(eq(invoices.locationId, locationId), eq(invoices.identityKey, identityKey), ne(invoices.id, excludeId)));
+  const hit = findDuplicate(
+    { documentHash: "", identityKey },
+    rows.filter((r) => r.status !== "duplicate").map((r) => ({ id: r.id, identityKey, documentHash: `-${r.id}`, status: r.status })),
+  );
+  return hit.duplicateOf;
+}
+
+// ---------------------------------------------------------------------------
+// Reads
+// ---------------------------------------------------------------------------
+
+async function loadInvoice(db: DbOrTx, ctx: LocationContext, invoiceId: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(invoiceId)) throw new AppError("not_found", "Invoice not found.");
+  const [inv] = await db
+    .select()
+    .from(invoices)
+    .where(and(eq(invoices.id, invoiceId), eq(invoices.organizationId, ctx.organizationId), eq(invoices.locationId, ctx.locationId)));
+  if (!inv) throw new AppError("not_found", "Invoice not found.");
+  return inv;
+}
+
+export async function listInvoices(db: DbOrTx, ctx: LocationContext, opts: { status?: InvoiceStatus[]; limit?: number; offset?: number } = {}) {
+  requirePermission(ctx, "location:read");
+  const where = [eq(invoices.organizationId, ctx.organizationId), eq(invoices.locationId, ctx.locationId)];
+  if (opts.status?.length) where.push(inArray(invoices.status, opts.status));
+  return db
+    .select({
+      id: invoices.id,
+      status: invoices.status,
+      vendorName: sql<string | null>`coalesce(${vendors.name}, ${invoices.vendorNameRaw})`,
+      invoiceNumber: invoices.invoiceNumber,
+      deliveryDate: invoices.deliveryDate,
+      total: invoices.total,
+      isCreditMemo: invoices.isCreditMemo,
+      createdAt: invoices.createdAt,
+      fileName: documents.originalName,
+    })
+    .from(invoices)
+    .innerJoin(documents, eq(documents.id, invoices.documentId))
+    .leftJoin(vendors, eq(vendors.id, invoices.vendorId))
+    .where(and(...where))
+    .orderBy(desc(invoices.createdAt))
+    .limit(Math.min(opts.limit ?? 50, 200))
+    .offset(opts.offset ?? 0);
+}
+
+export async function getInvoiceForReview(db: DbOrTx, storage: Storage, ctx: LocationContext, invoiceId: string) {
+  requirePermission(ctx, "location:read");
+  const inv = await loadInvoice(db, ctx, invoiceId);
+  const lines = await db
+    .select()
+    .from(invoiceLines)
+    .where(and(eq(invoiceLines.invoiceId, inv.id), eq(invoiceLines.removed, false)))
+    .orderBy(asc(invoiceLines.lineNumber));
+  const [doc] = await db.select().from(documents).where(eq(documents.id, inv.documentId));
+  const [loc] = await db.select().from(locations).where(eq(locations.id, ctx.locationId));
+  const vendorList = await db
+    .select({ id: vendors.id, name: vendors.name })
+    .from(vendors)
+    .where(and(eq(vendors.organizationId, ctx.organizationId), sql`${vendors.deletedAt} is null`))
+    .orderBy(asc(vendors.name));
+
+  const known = inv.vendorId
+    ? await db.select().from(vendorProducts).where(eq(vendorProducts.vendorId, inv.vendorId))
+    : [];
+  const reconciliation = reconcileInvoice(toDraftHeader(inv), lines.map(toDraftLine), {
+    tolerance: loc.reconcileTolerance,
+    knownSkus: inv.vendorId ? new Map(known.map((k) => [k.sku, { unit: k.purchaseUnit }])) : undefined,
+  });
+  return {
+    invoice: inv,
+    lines,
+    vendors: vendorList,
+    document: { name: doc.originalName, mime: doc.mime, storageKey: doc.storageKey, url: await storage.signedUrl(doc.storageKey, 600) },
+    reconciliation: {
+      ...reconciliation,
+      computedSubtotal: reconciliation.computedSubtotal.toFixed(2),
+      computedTotal: reconciliation.computedTotal?.toFixed(2) ?? null,
+    },
+  };
+}
+
+function toDraftHeader(inv: typeof invoices.$inferSelect): DraftHeader {
+  return {
+    vendorId: inv.vendorId,
+    invoiceNumber: inv.invoiceNumber,
+    deliveryDate: inv.deliveryDate,
+    subtotal: inv.subtotal,
+    tax: inv.tax,
+    fees: inv.fees,
+    discount: inv.discount,
+    total: inv.total,
+  };
+}
+
+function toDraftLine(l: typeof invoiceLines.$inferSelect): DraftLine {
+  return {
+    lineNumber: l.lineNumber,
+    sku: l.sku,
+    description: l.description,
+    quantity: l.quantity,
+    unit: l.unit,
+    unitPrice: l.unitPrice,
+    lineTotal: l.lineTotal,
+    confidence: l.confidence === null ? undefined : Number(l.confidence),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Review edits
+// ---------------------------------------------------------------------------
+
+export interface ReviewInput {
+  expectedVersion: number;
+  vendorId?: string | null;
+  newVendorName?: string | null;
+  invoiceNumber: string | null;
+  deliveryDate: string | null;
+  subtotal: string | null;
+  tax: string | null;
+  fees: string | null;
+  discount: string | null;
+  total: string | null;
+  isCreditMemo: boolean;
+  goodsReturned?: boolean | null;
+  lines: {
+    lineNumber: number;
+    sku: string | null;
+    description: string | null;
+    quantity: string | null;
+    unit: string | null;
+    packSize: string | null;
+    unitPrice: string | null;
+    lineTotal: string | null;
+    category: SpendCategory | null;
+  }[];
+}
+
+function cleanAmount(v: string | null, field: string): string | null {
+  if (v === null || v.trim() === "") return null;
+  const d = parseAmount(v);
+  if (d === null) throw new AppError("bad_request", `${field} must be a number.`);
+  return d.toString();
+}
+
+function cleanDate(v: string | null): string | null {
+  if (!v) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(`${v}T00:00:00Z`))) throw new AppError("bad_request", "Delivery date must be YYYY-MM-DD.");
+  return v;
+}
+
+export async function saveInvoiceReview(db: Db, ctx: LocationContext, invoiceId: string, input: ReviewInput) {
+  requirePermission(ctx, "invoice:review");
+  return db.transaction(async (tx) => {
+    const [inv] = await tx
+      .select()
+      .from(invoices)
+      .where(and(eq(invoices.id, invoiceId), eq(invoices.organizationId, ctx.organizationId), eq(invoices.locationId, ctx.locationId)))
+      .for("update");
+    if (!inv) throw new AppError("not_found", "Invoice not found.");
+    if (inv.status !== "needs_review" && inv.status !== "duplicate") {
+      throw new AppError("invalid_state", `This invoice is ${inv.status.replace("_", " ")} and cannot be edited.`);
+    }
+    if (inv.version !== input.expectedVersion) {
+      throw new AppError("conflict", "Someone else changed this invoice. Reload to see their changes.");
+    }
+
+    let vendorId = input.vendorId ?? null;
+    if (!vendorId && input.newVendorName?.trim()) {
+      const name = input.newVendorName.trim();
+      const normalized = normalizeVendorName(name);
+      await tx
+        .insert(vendors)
+        .values({ organizationId: ctx.organizationId, name, normalizedName: normalized })
+        .onConflictDoNothing();
+      const [v] = await tx
+        .select({ id: vendors.id })
+        .from(vendors)
+        .where(and(eq(vendors.organizationId, ctx.organizationId), eq(vendors.normalizedName, normalized)));
+      vendorId = v.id;
+      await audit(tx, ctx, "vendor.created", "vendor", v.id, { name });
+    } else if (vendorId) {
+      const [v] = await tx.select({ id: vendors.id }).from(vendors).where(and(eq(vendors.id, vendorId), eq(vendors.organizationId, ctx.organizationId)));
+      if (!v) throw new AppError("bad_request", "Unknown vendor.");
+    }
+
+    const invoiceNumber = input.invoiceNumber?.trim() || null;
+    const identityKey =
+      vendorId && invoiceNumber
+        ? invoiceIdentityKey({ organizationId: ctx.organizationId, locationId: ctx.locationId, vendorId, invoiceNumber })
+        : null;
+    const dup = identityKey ? await findIdentityDuplicate(tx, ctx.locationId, identityKey, inv.id) : null;
+    const status: InvoiceStatus = dup && !inv.duplicateOverrideBy ? "duplicate" : "needs_review";
+
+    // Upsert lines by number; flag lines that disappeared instead of deleting them.
+    const existing = await tx.select().from(invoiceLines).where(eq(invoiceLines.invoiceId, inv.id));
+    const byNumber = new Map(existing.map((l) => [l.lineNumber, l]));
+    const seen = new Set<number>();
+    for (const l of input.lines) {
+      if (!Number.isInteger(l.lineNumber) || l.lineNumber < 1) throw new AppError("bad_request", "Invalid line number.");
+      if (seen.has(l.lineNumber)) throw new AppError("bad_request", `Line ${l.lineNumber} appears twice.`);
+      seen.add(l.lineNumber);
+      if (l.category && !SPEND_CATEGORIES.includes(l.category)) throw new AppError("bad_request", "Invalid category.");
+      const values = {
+        sku: l.sku?.trim() || null,
+        description: l.description?.trim() || null,
+        quantity: cleanAmount(l.quantity, `Line ${l.lineNumber} quantity`),
+        unit: l.unit?.trim() || null,
+        packSize: l.packSize?.trim() || null,
+        unitPrice: cleanAmount(l.unitPrice, `Line ${l.lineNumber} unit price`),
+        lineTotal: cleanAmount(l.lineTotal, `Line ${l.lineNumber} total`),
+        category: l.category,
+        removed: false,
+        updatedAt: new Date(),
+      };
+      const prev = byNumber.get(l.lineNumber);
+      if (prev) await tx.update(invoiceLines).set(values).where(eq(invoiceLines.id, prev.id));
+      else
+        await tx.insert(invoiceLines).values({
+          ...values,
+          organizationId: ctx.organizationId,
+          locationId: ctx.locationId,
+          invoiceId: inv.id,
+          lineNumber: l.lineNumber,
+          raw: { manual: true },
+        });
+    }
+    for (const prev of existing) {
+      if (!seen.has(prev.lineNumber) && !prev.removed) {
+        await tx.update(invoiceLines).set({ removed: true, updatedAt: new Date() }).where(eq(invoiceLines.id, prev.id));
+      }
+    }
+
+    const [updated] = await tx
+      .update(invoices)
+      .set({
+        vendorId,
+        invoiceNumber,
+        identityKey,
+        deliveryDate: cleanDate(input.deliveryDate),
+        subtotal: cleanAmount(input.subtotal, "Subtotal"),
+        tax: cleanAmount(input.tax, "Tax"),
+        fees: cleanAmount(input.fees, "Fees"),
+        discount: cleanAmount(input.discount, "Discount"),
+        total: cleanAmount(input.total, "Total"),
+        isCreditMemo: input.isCreditMemo,
+        goodsReturned: input.isCreditMemo ? input.goodsReturned ?? null : null,
+        duplicateOfId: dup,
+        status,
+        version: inv.version + 1,
+        updatedAt: new Date(),
+      })
+      .where(eq(invoices.id, inv.id))
+      .returning();
+    await audit(tx, ctx, "invoice.edited", "invoice", inv.id, { version: updated.version });
+    return updated;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Approve + post
+// ---------------------------------------------------------------------------
+
+export async function approveAndPostInvoice(
+  db: Db,
+  ctx: LocationContext,
+  invoiceId: string,
+  opts: { expectedVersion: number; duplicateOverrideReason?: string },
+) {
+  requirePermission(ctx, "invoice:approve");
+  return db.transaction(async (tx) => {
+    const [inv] = await tx
+      .select()
+      .from(invoices)
+      .where(and(eq(invoices.id, invoiceId), eq(invoices.organizationId, ctx.organizationId), eq(invoices.locationId, ctx.locationId)))
+      .for("update");
+    if (!inv) throw new AppError("not_found", "Invoice not found.");
+    if (inv.status === "posted") return inv; // idempotent
+    if (inv.version !== opts.expectedVersion) throw new AppError("conflict", "This invoice changed since you opened it. Reload and review again.");
+
+    let overrideBy: string | null = inv.duplicateOverrideBy;
+    if (inv.status === "duplicate") {
+      requirePermission(ctx, "invoice:duplicate_override");
+      const reason = opts.duplicateOverrideReason?.trim();
+      if (!reason || reason.length < 5) {
+        throw new AppError("duplicate", "This looks like an invoice that was already entered. Give a reason to approve it anyway.", {
+          duplicateOfId: inv.duplicateOfId,
+        });
+      }
+      overrideBy = ctx.userId;
+      await tx.update(invoices).set({ duplicateOverrideBy: ctx.userId, duplicateOverrideReason: reason }).where(eq(invoices.id, inv.id));
+      await audit(tx, ctx, "invoice.duplicate_override", "invoice", inv.id, { reason, duplicateOfId: inv.duplicateOfId });
+    } else if (inv.status !== "needs_review") {
+      throw new AppError("invalid_state", `This invoice is ${inv.status.replace("_", " ")} and cannot be approved.`);
+    }
+
+    const lines = await tx
+      .select()
+      .from(invoiceLines)
+      .where(and(eq(invoiceLines.invoiceId, inv.id), eq(invoiceLines.removed, false)))
+      .orderBy(asc(invoiceLines.lineNumber));
+    const [loc] = await tx.select().from(locations).where(eq(locations.id, ctx.locationId));
+
+    const rec = reconcileInvoice(toDraftHeader(inv), lines.map(toDraftLine), { tolerance: loc.reconcileTolerance });
+    const errors = rec.issues.filter((i) => i.severity === "error");
+    if (errors.length) {
+      throw new AppError("invalid_state", "Fix the highlighted problems before approving.", { issues: errors });
+    }
+    if (lines.length === 0) throw new AppError("invalid_state", "An invoice needs at least one line.");
+    const uncategorized = lines.filter((l) => !l.category).map((l) => l.lineNumber);
+    if (uncategorized.length) {
+      throw new AppError("invalid_state", `Choose a category for line ${uncategorized.join(", ")}.`, { lines: uncategorized });
+    }
+    if (!inv.vendorId || !inv.deliveryDate) throw new AppError("invalid_state", "Vendor and delivery date are required.");
+
+    // Save SKU mappings for next time.
+    for (const l of lines) {
+      if (!l.sku) continue;
+      const [vp] = await tx
+        .insert(vendorProducts)
+        .values({
+          organizationId: ctx.organizationId,
+          vendorId: inv.vendorId,
+          sku: l.sku,
+          description: l.description,
+          category: l.category!,
+          purchaseUnit: l.unit,
+        })
+        .onConflictDoUpdate({
+          target: [vendorProducts.vendorId, vendorProducts.sku],
+          set: { description: l.description, category: l.category!, purchaseUnit: l.unit, updatedAt: new Date() },
+        })
+        .returning();
+      await tx.update(invoiceLines).set({ vendorProductId: vp.id }).where(eq(invoiceLines.id, l.id));
+      if (l.unitPrice !== null && !D(l.lineTotal ?? 0).isNeg()) {
+        await tx
+          .insert(priceHistory)
+          .values({
+            organizationId: ctx.organizationId,
+            locationId: ctx.locationId,
+            vendorProductId: vp.id,
+            invoiceLineId: l.id,
+            effectiveDate: inv.deliveryDate,
+            unitPrice: l.unitPrice,
+            unit: l.unit,
+          })
+          .onConflictDoUpdate({
+            target: priceHistory.invoiceLineId,
+            set: { unitPrice: l.unitPrice, unit: l.unit, effectiveDate: inv.deliveryDate, vendorProductId: vp.id },
+          });
+      }
+    }
+
+    // Purchase ledger. Source keys include the invoice version, so a reopened
+    // and re-approved invoice posts fresh rows while a retry posts nothing new.
+    const base = { organizationId: ctx.organizationId, locationId: ctx.locationId, invoiceId: inv.id, vendorId: inv.vendorId, businessDate: inv.deliveryDate, postedBy: ctx.userId };
+    const rows: (typeof purchasePostings.$inferInsert)[] = [];
+    const weights: Partial<Record<SpendCategory, string>> = {};
+    for (const l of lines) {
+      const amount = D(l.lineTotal!);
+      const signed = inv.isCreditMemo && amount.gt(0) ? amount.negated() : amount;
+      rows.push({ ...base, invoiceLineId: l.id, category: l.category!, kind: signed.isNeg() ? "credit" : "purchase", amount: signed.toString(), sourceKey: `invoice:${inv.id}:v${inv.version}:line:${l.lineNumber}` });
+      weights[l.category!] = D(weights[l.category!] ?? 0).plus(signed.abs()).toString();
+    }
+    const sign = inv.isCreditMemo ? -1 : 1;
+    const extras: [string, string | null, number][] = [
+      ["tax", inv.tax, sign],
+      ["fees", inv.fees, sign],
+      ["discount", inv.discount, -sign],
+    ];
+    for (const [name, value, s] of extras) {
+      const amt = parseAmount(value);
+      if (!amt || amt.isZero()) continue;
+      const signed = amt.abs().times(s);
+      const parts =
+        loc.feeAllocation === "proportional" || name === "discount"
+          ? allocateProportionally(signed, weights)
+          : { other: signed };
+      for (const [cat, part] of Object.entries(parts) as [SpendCategory, ReturnType<typeof D>][]) {
+        if (part.isZero()) continue;
+        rows.push({ ...base, category: cat, kind: "allocation", amount: part.toString(), sourceKey: `invoice:${inv.id}:v${inv.version}:${name}:${cat}` });
+      }
+    }
+    if (rows.length) await tx.insert(purchasePostings).values(rows).onConflictDoNothing({ target: purchasePostings.sourceKey });
+
+    const [posted] = await tx
+      .update(invoices)
+      .set({ status: "posted", approvedBy: ctx.userId, approvedAt: new Date(), postedAt: new Date(), duplicateOverrideBy: overrideBy, updatedAt: new Date() })
+      .where(eq(invoices.id, inv.id))
+      .returning();
+    const postedTotal = rows.reduce((s, r) => s.plus(r.amount), ZERO);
+    await audit(tx, ctx, "invoice.posted", "invoice", inv.id, { version: inv.version, postedTotal: postedTotal.toFixed(2), rows: rows.length });
+    return posted;
+  });
+}
+
+/** Reopen a posted invoice for correction: posts reversing entries and returns it to review. */
+export async function reopenInvoice(db: Db, ctx: LocationContext, invoiceId: string, reason: string) {
+  requirePermission(ctx, "invoice:approve");
+  if (!reason?.trim()) throw new AppError("bad_request", "Give a reason for reopening this invoice.");
+  return db.transaction(async (tx) => {
+    const [inv] = await tx
+      .select()
+      .from(invoices)
+      .where(and(eq(invoices.id, invoiceId), eq(invoices.organizationId, ctx.organizationId), eq(invoices.locationId, ctx.locationId)))
+      .for("update");
+    if (!inv) throw new AppError("not_found", "Invoice not found.");
+    assertTransition(inv.status as InvoiceStatus, "needs_review");
+    const prefix = `invoice:${inv.id}:v${inv.version}:`;
+    const live = await tx
+      .select()
+      .from(purchasePostings)
+      .where(and(eq(purchasePostings.invoiceId, inv.id), sql`${purchasePostings.sourceKey} like ${prefix + "%"}`));
+    if (live.length) {
+      await tx
+        .insert(purchasePostings)
+        .values(
+          live.map((p) => ({
+            organizationId: p.organizationId,
+            locationId: p.locationId,
+            invoiceId: p.invoiceId,
+            invoiceLineId: p.invoiceLineId,
+            vendorId: p.vendorId,
+            businessDate: p.businessDate,
+            category: p.category,
+            kind: "reversal" as const,
+            amount: D(p.amount).negated().toString(),
+            sourceKey: `reversal:${p.id}`,
+            reversalOfId: p.id,
+            postedBy: ctx.userId,
+          })),
+        )
+        .onConflictDoNothing({ target: purchasePostings.sourceKey });
+    }
+    const [updated] = await tx
+      .update(invoices)
+      .set({ status: "needs_review", version: inv.version + 1, approvedAt: null, approvedBy: null, postedAt: null, updatedAt: new Date() })
+      .where(eq(invoices.id, inv.id))
+      .returning();
+    await audit(tx, ctx, "invoice.reopened", "invoice", inv.id, { reason, reversed: live.length });
+    return updated;
+  });
+}

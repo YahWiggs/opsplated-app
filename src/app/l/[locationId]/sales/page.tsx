@@ -1,0 +1,57 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { Uploader } from "@/components/Uploader";
+import { StatusPill, shortDate } from "@/lib/format";
+import { can } from "@/server/access";
+import { listSalesReports } from "@/server/services/sales";
+import { requireLocationCtx } from "@/server/session";
+import { ManualSalesForm } from "./ManualSalesForm";
+
+export const metadata: Metadata = { title: "Sales" };
+
+export default async function Sales({ params }: PageProps<"/l/[locationId]/sales">) {
+  const { locationId } = await params;
+  const { ctx, db } = await requireLocationCtx(locationId);
+  const reports = await listSalesReports(db, ctx);
+  const canImport = can(ctx.role, "sales:import");
+  return (
+    <div className="stack">
+      <h1>Sales</h1>
+      {canImport ? (
+        <>
+          <Uploader
+            endpoint={`/api/locations/${locationId}/sales`}
+            accept=".csv,.xlsx"
+            label="Upload a daily or weekly sales summary"
+            next={{ key: "report", prefix: `/l/${locationId}/sales` }}
+          />
+          <p className="small muted">
+            Use the <a href={`/api/locations/${locationId}/sales/template`}>OpsPlated sales template (CSV)</a>. One row per day, or one row per week with a start and end date.
+            Weekly totals stay weekly. We never split them into days. Direct QU POS imports come once we have sample exports to test against.
+          </p>
+          <ManualSalesForm locationId={locationId} />
+        </>
+      ) : (
+        <p className="muted">A manager adds sales reports.</p>
+      )}
+      <h2>Reports</h2>
+      {reports.length === 0 ? <div className="card muted">No sales reports yet.</div> : (
+        <div className="tablewrap">
+          <table>
+            <thead><tr><th>Status</th><th>Period</th><th>Source</th><th>Added</th></tr></thead>
+            <tbody>
+              {reports.map((r) => (
+                <tr key={r.id}>
+                  <td><StatusPill status={r.status} /></td>
+                  <td><Link href={`/l/${locationId}/sales/${r.id}`}>{r.startDate === r.endDate ? shortDate(r.startDate) : `${shortDate(r.startDate)} – ${shortDate(r.endDate)}`}</Link></td>
+                  <td>{r.source === "csv" ? "File" : r.source === "manual" ? "Typed in" : "QU POS"}</td>
+                  <td className="small muted">{r.createdAt.toLocaleDateString("en-US")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
