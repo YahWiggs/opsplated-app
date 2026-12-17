@@ -16,19 +16,24 @@ export type Permission =
   | "sales:import"
   | "sales:approve"
   | "settings:manage"
-  | "members:manage";
+  | "members:manage"
+  | "inventory:manage"
+  | "inventory:count"
+  | "inventory:approve";
 
 const GRANTS: Record<Role, Permission[]> = {
   owner: [
     "location:read", "reports:read", "reports:export", "invoice:upload", "invoice:review", "invoice:approve",
     "invoice:duplicate_override", "sales:import", "sales:approve", "settings:manage", "members:manage",
+    "inventory:manage", "inventory:count", "inventory:approve",
   ],
   manager: [
     "location:read", "reports:read", "reports:export", "invoice:upload", "invoice:review", "invoice:approve",
     "invoice:duplicate_override", "sales:import", "sales:approve", "settings:manage",
+    "inventory:manage", "inventory:count", "inventory:approve",
   ],
-  shift_lead: ["location:read", "invoice:upload"],
-  employee: ["location:read"],
+  shift_lead: ["location:read", "invoice:upload", "inventory:count"],
+  employee: ["location:read", "inventory:count"],
   viewer: ["location:read", "reports:read", "reports:export"],
 };
 

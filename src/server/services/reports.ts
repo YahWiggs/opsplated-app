@@ -12,7 +12,7 @@ import { LocationContext, requirePermission } from "../access";
  * food cost: food cost needs physical counts, which arrive in P2.
  */
 
-const PENDING_STATUSES = ["uploaded", "extracting", "needs_review", "duplicate", "failed"] as const;
+export const PENDING_STATUSES = ["uploaded", "extracting", "needs_review", "duplicate", "failed"] as const;
 
 export interface WeekRow {
   start: string;

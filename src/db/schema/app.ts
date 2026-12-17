@@ -170,6 +170,8 @@ export const vendorProducts = pgTable(
     packQuantity: qty("pack_quantity"),
     packUnit: text("pack_unit"),
     baseQuantityPerPack: qty("base_quantity_per_pack"),
+    /** Billed by actual weight; receipts use the invoice line's weight. */
+    catchWeight: boolean("catch_weight").notNull().default(false),
     createdAt: created(),
     updatedAt: updated(),
   },
@@ -371,7 +373,7 @@ export const priceHistory = pgTable(
     unitPrice: money("unit_price").notNull(),
     unit: text("unit"),
     /** Cost per ingredient base unit; null until pack conversion is known (P2). */
-    normalizedUnitCost: money("normalized_unit_cost"),
+    normalizedUnitCost: numeric("normalized_unit_cost", { precision: 20, scale: 10 }),
     createdAt: created(),
   },
   (t) => [index("price_history_product_date_idx").on(t.vendorProductId, t.effectiveDate)],

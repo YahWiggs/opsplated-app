@@ -22,6 +22,20 @@
       "when": 1797539573473,
       "tag": "0002_invoice_line_removed_fee_allocation",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797541220814,
+      "tag": "0003_p2_inventory_recipes",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797541224061,
+      "tag": "0004_p2_guards",
+      "breakpoints": true
     }
   ]
 }

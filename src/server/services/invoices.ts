@@ -21,6 +21,7 @@ import { assertTransition, ExtractedInvoice, InvoiceStatus } from "@/domain/invo
 import { D, parseAmount, ZERO } from "@/domain/money";
 import { audit, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
+import { postInvoiceReceipts, reverseMovements } from "./inventory";
 import type { Storage } from "../storage";
 
 export function normalizeVendorName(name: string) {
@@ -577,7 +578,14 @@ export async function approveAndPostInvoice(
       .where(eq(invoices.id, inv.id))
       .returning();
     const postedTotal = rows.reduce((s, r) => s.plus(r.amount), ZERO);
-    await audit(tx, ctx, "invoice.posted", "invoice", inv.id, { version: inv.version, postedTotal: postedTotal.toFixed(2), rows: rows.length });
+    const stock = await postInvoiceReceipts(tx, ctx, inv.id);
+    await audit(tx, ctx, "invoice.posted", "invoice", inv.id, {
+      version: inv.version,
+      postedTotal: postedTotal.toFixed(2),
+      rows: rows.length,
+      stockMovements: stock.posted,
+      stockProblems: stock.problems,
+    });
     return posted;
   });
 }
@@ -620,12 +628,13 @@ export async function reopenInvoice(db: Db, ctx: LocationContext, invoiceId: str
         )
         .onConflictDoNothing({ target: purchasePostings.sourceKey });
     }
+    const stockReversed = await reverseMovements(tx, ctx, { prefix: `invoice:${inv.id}:` });
     const [updated] = await tx
       .update(invoices)
       .set({ status: "needs_review", version: inv.version + 1, approvedAt: null, approvedBy: null, postedAt: null, updatedAt: new Date() })
       .where(eq(invoices.id, inv.id))
       .returning();
-    await audit(tx, ctx, "invoice.reopened", "invoice", inv.id, { reason, reversed: live.length });
+    await audit(tx, ctx, "invoice.reopened", "invoice", inv.id, { reason, reversed: live.length, stockReversed });
     return updated;
   });
 }

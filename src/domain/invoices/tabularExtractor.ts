@@ -48,7 +48,7 @@ export interface MappingTemplate {
   dateFormat?: "MDY" | "YMD" | "DMY";
 }
 
-const NUMERIC_LINE_FIELDS: LineFieldKey[] = ["quantityOrdered", "quantityReceived", "packSize", "unitPrice", "lineTotal", "catchWeight"];
+const NUMERIC_LINE_FIELDS: LineFieldKey[] = ["quantityOrdered", "quantityReceived", "unitPrice", "lineTotal", "catchWeight"];
 const NUMERIC_HEADER_FIELDS: HeaderFieldKey[] = ["subtotal", "tax", "fees", "discount", "total"];
 
 export const GENERIC_TEMPLATE: MappingTemplate = {
