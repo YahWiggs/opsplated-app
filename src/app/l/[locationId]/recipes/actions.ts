@@ -1,0 +1,67 @@
+"use server";
+import { refresh } from "next/cache";
+import { isAppError } from "@/server/errors";
+import { addRecipeVersion, createMenuItem, createModifier, createRecipe, RecipeVersionInput, setMenuItemRecipe } from "@/server/services/recipes";
+import { requireLocationCtx } from "@/server/session";
+
+export type RecipeActionResult = { ok: true; id?: string; message?: string } | { ok: false; message: string } | null;
+
+function fail(e: unknown): RecipeActionResult {
+  if (isAppError(e)) return { ok: false, message: e.message };
+  throw e;
+}
+
+export async function createRecipeAction(locationId: string, input: { name: string; kind: "menu" | "prep" } & RecipeVersionInput): Promise<RecipeActionResult> {
+  const { ctx, db } = await requireLocationCtx(locationId, "inventory:manage");
+  try {
+    const r = await createRecipe(db, ctx, input);
+    refresh();
+    return { ok: true, id: r.id };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+export async function addVersionAction(locationId: string, recipeId: string, input: RecipeVersionInput): Promise<RecipeActionResult> {
+  const { ctx, db } = await requireLocationCtx(locationId, "inventory:manage");
+  try {
+    const v = await addRecipeVersion(db, ctx, recipeId, input);
+    refresh();
+    return { ok: true, id: recipeId, message: `Saved version ${v.version}, starting ${v.effectiveFrom}.` };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+export async function createModifierAction(locationId: string, input: { name: string; lines: { ingredientId: string; quantity: string; unit: string }[] }): Promise<RecipeActionResult> {
+  const { ctx, db } = await requireLocationCtx(locationId, "inventory:manage");
+  try {
+    await createModifier(db, ctx, input);
+    refresh();
+    return { ok: true, message: `Added ${input.name}.` };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+export async function createMenuItemAction(locationId: string, _p: RecipeActionResult, form: FormData): Promise<RecipeActionResult> {
+  const { ctx, db } = await requireLocationCtx(locationId, "inventory:manage");
+  try {
+    await createMenuItem(db, ctx, { name: String(form.get("name") ?? ""), recipeId: String(form.get("recipeId") ?? "") || null, salesCategory: String(form.get("salesCategory") ?? "food") });
+    refresh();
+    return { ok: true, message: "Added." };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+export async function setMenuItemRecipeAction(locationId: string, menuItemId: string, recipeId: string | null): Promise<RecipeActionResult> {
+  const { ctx, db } = await requireLocationCtx(locationId, "inventory:manage");
+  try {
+    await setMenuItemRecipe(db, ctx, menuItemId, recipeId);
+    refresh();
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}

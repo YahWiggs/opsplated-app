@@ -1,6 +1,6 @@
 # OpsPlated app
 
-Restaurant back-office SaaS: invoice processing, sales reporting and purchasing cost tracking (phase P1 of the OpsPlated 2.0 spec). Inventory, recipes and food cost (P2) come next.
+Restaurant back-office SaaS: invoice processing, sales reporting, inventory counts, recipes and food cost (phases P1 and P2 of the OpsPlated 2.0 spec).
 
 ## What works today
 
@@ -10,6 +10,12 @@ Restaurant back-office SaaS: invoice processing, sales reporting and purchasing 
 - **Invoices:** upload CSV/XLSX/PDF/photo (camera capture on mobile). CSV/XLSX are read automatically. PDFs and photos are read by Claude when `ANTHROPIC_API_KEY` is set, otherwise entered by hand. Review screen with live arithmetic checks, confidence flags, exact-file and same-invoice-number duplicate detection, approve and post, reopen with reversals.
 - **Ledger:** postings are append-only (DB trigger), idempotent, and money uses decimal math throughout.
 - **Sales:** import a CSV/XLSX summary (template provided) or enter manually. Daily and weekly reports stay at their own granularity; overlaps are detected and blocked by a database constraint unless a manager replaces them.
+- **Ingredients and units:** every ingredient is stored in grams, millilitres or each, shown in lb, gal, etc. Weight and volume convert only with an ingredient density; counts convert to weight only with a weight per each. Custom units (case, bunch, #10 can) per ingredient.
+- **Receiving:** link invoice products to ingredients with the vendor pack size ("2/6 LB", "4/1 gal", "50#"), or mark them catch weight. Posted invoices add to an append-only stock ledger; linking later back-posts past deliveries, re-linking reverses and re-posts, reopening an invoice reverses its stock.
+- **Counts:** opening, full and spot counts by storage area, with full cases plus loose amounts, container tare, explicit zero vs. not counted, drafts saved on the device when offline, and concurrent counting. Approval snapshots each line's cost (moving average from deliveries, else last invoice price, else a manager-entered cost). Full counts are marked complete only when every in-scope item is counted and costed. Spot counts never count as a full inventory.
+- **Recipes:** versioned by start date (saved versions never change), batch yield, prep sub-recipes with cycle protection, usable-yield trim, modifiers, CSV import and export. Recipes are exploded into raw ingredients so prep items are never counted twice.
+- **Item sales (product mix):** CSV/XLSX import by day, POS name linking to menu items, modifiers or "not food", prepared voids, overlap protection.
+- **Food cost:** between two complete full counts: actual food cost (beginning + purchases − ending ÷ food sales), theoretical cost from recipes with coverage, the gap in points, and the purchasing ratio for comparison. Anything incomplete is suppressed or labelled partial with the reason.
 - **Reports:** weekly purchasing vs. sales ratio (never labeled food cost), rolling 4/8/12-week ratios (sum over sum), spend by category and vendor, missing-sales and pending-invoice flags, CSV export with formula-injection protection.
 
 ## Local setup
@@ -34,6 +40,10 @@ node tests/e2e/smoke.mjs          # browser smoke test against a running build (
 ```
 
 Fixtures are synthetic only (`tests/fixtures`). Do not add real customer documents.
+
+## Manager quick-start
+
+See [docs/QUICKSTART.md](docs/QUICKSTART.md).
 
 ## Deploying
 

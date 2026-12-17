@@ -16,7 +16,10 @@ export default async function Sales({ params }: PageProps<"/l/[locationId]/sales
   const canImport = can(ctx.role, "sales:import");
   return (
     <div className="stack">
-      <h1>Sales</h1>
+      <div className="spread">
+        <h1>Sales</h1>
+        <Link className="btn secondary" href={`/l/${locationId}/sales/items`}>Item sales (product mix)</Link>
+      </div>
       {canImport ? (
         <>
           <Uploader

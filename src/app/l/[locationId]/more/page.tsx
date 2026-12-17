@@ -10,11 +10,15 @@ export default async function More({ params }: PageProps<"/l/[locationId]/more">
     <div className="stack">
       <h1>More</h1>
       <div className="card stack">
-        <Link href={`${base}/reports`}>Reports</Link>
+        <Link href={`${base}/sales`}>Sales</Link>
+        <Link href={`${base}/sales/items`}>Item sales</Link>
+        <Link href={`${base}/inventory`}>Inventory</Link>
+        <Link href={`${base}/recipes`}>Recipes</Link>
+        <Link href={`${base}/reports`}>Purchasing report</Link>
+        <Link href={`${base}/reports/food-cost`}>Food cost</Link>
         {can(ctx.role, "settings:manage") && <Link href={`${base}/settings`}>Settings</Link>}
         <Link href="/account">Account and security</Link>
       </div>
-      <p className="muted small">Coming next: inventory counts, recipes and food cost.</p>
     </div>
   );
 }

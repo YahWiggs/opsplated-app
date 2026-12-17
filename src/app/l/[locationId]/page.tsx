@@ -74,7 +74,7 @@ export default async function Overview({ params }: PageProps<"/l/[locationId]">)
       </div>
 
       <div className="notice info small">
-        <b>Purchasing ratio is not food cost.</b> It compares what you bought to what you sold. Actual food cost needs inventory counts at the start and end of the period. That comes with inventory, next.
+        <b>Purchasing ratio is not food cost.</b> It compares what you bought to what you sold. Actual food cost needs complete inventory counts at the start and end of the period: see <Link href={`/l/${locationId}/reports/food-cost`}>Food cost</Link>.
         {dash.location.foodTargetPercent && <> Your food cost target is {pct(dash.location.foodTargetPercent)}.</>}
       </div>
 
