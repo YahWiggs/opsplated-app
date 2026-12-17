@@ -1,36 +1,44 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# OpsPlated app
 
-## Getting Started
+Restaurant back-office SaaS: invoice processing, sales reporting and purchasing cost tracking (phase P1 of the OpsPlated 2.0 spec). Inventory, recipes and food cost (P2) come next.
 
-First, run the development server:
+## What works today
+
+- **Accounts:** email/password sign-up and sign-in, optional TOTP two-factor, database-backed rate limits.
+- **Organizations and locations:** onboarding creates an org with an owner, location settings (timezone, week start, business-day cutoff, food target, COGS categories, reconcile tolerance, fee allocation).
+- **Roles:** owner, manager, shift lead, employee, viewer. Every query is scoped to the location server-side; other tenants get a 404.
+- **Invoices:** upload CSV/XLSX/PDF/photo (camera capture on mobile). CSV/XLSX are read automatically. PDFs and photos are read by Claude when `ANTHROPIC_API_KEY` is set, otherwise entered by hand. Review screen with live arithmetic checks, confidence flags, exact-file and same-invoice-number duplicate detection, approve and post, reopen with reversals.
+- **Ledger:** postings are append-only (DB trigger), idempotent, and money uses decimal math throughout.
+- **Sales:** import a CSV/XLSX summary (template provided) or enter manually. Daily and weekly reports stay at their own granularity; overlaps are detected and blocked by a database constraint unless a manager replaces them.
+- **Reports:** weekly purchasing vs. sales ratio (never labeled food cost), rolling 4/8/12-week ratios (sum over sum), spend by category and vendor, missing-sales and pending-invoice flags, CSV export with formula-injection protection.
+
+## Local setup
+
+Requirements: Node 22+, PostgreSQL 14+ with `btree_gist` available.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+cp .env.example .env.local        # fill in DATABASE_URL, BETTER_AUTH_SECRET, CRON_SECRET
+npm install
+npm run db:migrate
+npm run dev                       # http://localhost:3000
+npm run worker                    # optional: background job worker
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Tests
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+npm run typecheck
+npm run test:unit                 # pure calculation tests, incl. spec worked examples
+npm run test:integration          # needs Postgres; uses a throwaway opsplated_test database
+node tests/e2e/smoke.mjs          # browser smoke test against a running build (needs Chrome)
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Fixtures are synthetic only (`tests/fixtures`). Do not add real customer documents.
 
-## Learn More
+## Deploying
 
-To learn more about Next.js, take a look at the following resources:
+See [docs/DEPLOY.md](docs/DEPLOY.md) for hosting, cron, backups and rollback.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Known gaps
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+See [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).

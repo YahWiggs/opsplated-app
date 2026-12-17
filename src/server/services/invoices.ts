@@ -259,7 +259,7 @@ export async function getInvoiceForReview(db: DbOrTx, storage: Storage, ctx: Loc
     invoice: inv,
     lines,
     vendors: vendorList,
-    document: { name: doc.originalName, mime: doc.mime, url: await storage.signedUrl(doc.storageKey, 600) },
+    document: { name: doc.originalName, mime: doc.mime, storageKey: doc.storageKey, url: await storage.signedUrl(doc.storageKey, 600) },
     reconciliation: {
       ...reconciliation,
       computedSubtotal: reconciliation.computedSubtotal.toFixed(2),
