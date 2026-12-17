@@ -243,6 +243,10 @@ export async function getInvoiceForReview(db: DbOrTx, storage: Storage, ctx: Loc
     .orderBy(asc(invoiceLines.lineNumber));
   const [doc] = await db.select().from(documents).where(eq(documents.id, inv.documentId));
   const [loc] = await db.select().from(locations).where(eq(locations.id, ctx.locationId));
+  const [{ fromSameFile }] = await db
+    .select({ fromSameFile: sql<number>`count(*)::int` })
+    .from(invoices)
+    .where(and(eq(invoices.documentId, inv.documentId), eq(invoices.locationId, ctx.locationId)));
   const vendorList = await db
     .select({ id: vendors.id, name: vendors.name })
     .from(vendors)
@@ -260,7 +264,7 @@ export async function getInvoiceForReview(db: DbOrTx, storage: Storage, ctx: Loc
     invoice: inv,
     lines,
     vendors: vendorList,
-    document: { name: doc.originalName, mime: doc.mime, storageKey: doc.storageKey, url: await storage.signedUrl(doc.storageKey, 600) },
+    document: { name: doc.originalName, mime: doc.mime, storageKey: doc.storageKey, url: await storage.signedUrl(doc.storageKey, 600), invoiceCount: fromSameFile },
     reconciliation: {
       ...reconciliation,
       computedSubtotal: reconciliation.computedSubtotal.toFixed(2),
@@ -291,6 +295,7 @@ function toDraftLine(l: typeof invoiceLines.$inferSelect): DraftLine {
     unit: l.unit,
     unitPrice: l.unitPrice,
     lineTotal: l.lineTotal,
+    catchWeight: l.catchWeight,
     confidence: l.confidence === null ? undefined : Number(l.confidence),
   };
 }
@@ -636,5 +641,68 @@ export async function reopenInvoice(db: Db, ctx: LocationContext, invoiceId: str
       .returning();
     await audit(tx, ctx, "invoice.reopened", "invoice", inv.id, { reason, reversed: live.length, stockReversed });
     return updated;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Read a file again
+// ---------------------------------------------------------------------------
+
+/** Invoice statuses that have touched the ledgers; their file can't be re-read until they are reopened. */
+const LOCKED_STATUSES: InvoiceStatus[] = ["approved", "posted"];
+
+/**
+ * Throw away the drafts made from an uploaded file and read the file again,
+ * e.g. after the reader learned a new vendor format. Only allowed while no
+ * invoice from the file has been approved, so nothing has been posted.
+ * Edits made to those drafts are lost; the caller confirms that first.
+ */
+export async function rereadInvoiceDocument(db: Db, ctx: LocationContext, invoiceId: string) {
+  requirePermission(ctx, "invoice:review");
+  return db.transaction(async (tx) => {
+    const inv = await loadInvoice(tx, ctx, invoiceId);
+    const drafts = await tx
+      .select()
+      .from(invoices)
+      .where(and(eq(invoices.documentId, inv.documentId), eq(invoices.locationId, ctx.locationId)))
+      .orderBy(asc(invoices.createdAt), asc(invoices.id))
+      .for("update");
+    if (drafts.some((d) => LOCKED_STATUSES.includes(d.status))) {
+      throw new AppError("invalid_state", "Some invoices from this file are already approved. Reopen them before reading the file again.");
+    }
+    if (drafts.some((d) => d.status === "uploaded" || d.status === "extracting")) {
+      throw new AppError("invalid_state", "This file is being read right now. Refresh in a few seconds.");
+    }
+    const [keep, ...rest] = drafts;
+    if (rest.length) await tx.delete(invoices).where(inArray(invoices.id, rest.map((d) => d.id)));
+    await tx.delete(invoiceLines).where(eq(invoiceLines.invoiceId, keep.id));
+    await tx
+      .update(invoices)
+      .set({
+        status: "uploaded",
+        vendorId: null,
+        vendorNameRaw: null,
+        invoiceNumber: null,
+        identityKey: null,
+        deliveryDate: null,
+        subtotal: null,
+        tax: null,
+        fees: null,
+        discount: null,
+        total: null,
+        isCreditMemo: false,
+        goodsReturned: null,
+        duplicateOfId: null,
+        duplicateOverrideBy: null,
+        duplicateOverrideReason: null,
+        extraction: null,
+        extractionError: null,
+        version: keep.version + 1,
+        updatedAt: new Date(),
+      })
+      .where(eq(invoices.id, keep.id));
+    await tx.insert(importJobs).values({ organizationId: ctx.organizationId, locationId: ctx.locationId, documentId: inv.documentId, type: "extract_invoice" });
+    await audit(tx, ctx, "invoice.reread", "document", inv.documentId, { discardedDrafts: drafts.length });
+    return { invoiceId: keep.id, discarded: drafts.length };
   });
 }

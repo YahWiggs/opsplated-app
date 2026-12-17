@@ -1,9 +1,10 @@
 "use server";
 import { refresh } from "next/cache";
+import { after } from "next/server";
 import { getDb } from "@/db/client";
 import { requeueExtraction, runPendingJobs } from "@/server/jobs";
 import { isAppError } from "@/server/errors";
-import { approveAndPostInvoice, reopenInvoice, ReviewInput, saveInvoiceReview } from "@/server/services/invoices";
+import { approveAndPostInvoice, reopenInvoice, rereadInvoiceDocument, ReviewInput, saveInvoiceReview } from "@/server/services/invoices";
 import { requireLocationCtx } from "@/server/session";
 import { getStorage } from "@/server/storage";
 
@@ -53,4 +54,16 @@ export async function retryAction(locationId: string, invoiceId: string): Promis
     await runPendingJobs(getDb(), getStorage(), 1);
     return { ok: true };
   });
+}
+
+export async function rereadAction(locationId: string, invoiceId: string): Promise<ActionResult & { invoiceId?: string }> {
+  let keptId: string | undefined;
+  const r = await guard(async () => {
+    const { ctx, db } = await requireLocationCtx(locationId, "invoice:review");
+    keptId = (await rereadInvoiceDocument(db, ctx, invoiceId)).invoiceId;
+    // Large exports can take a while; read in the background after responding.
+    after(() => runPendingJobs(getDb(), getStorage(), 1).catch((e) => console.error("[jobs]", e)));
+    return { ok: true };
+  });
+  return r.ok ? { ...r, invoiceId: keptId } : r;
 }
