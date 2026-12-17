@@ -7,7 +7,15 @@ import { LocationContext, resolveLocationAccess } from "@/server/access";
 import { AppError } from "@/server/errors";
 import { runPendingJobs } from "@/server/jobs";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
-import { approveAndPostInvoice, getInvoiceForReview, rereadInvoiceDocument, saveInvoiceReview, uploadInvoiceDocument } from "@/server/services/invoices";
+import {
+  approveAndPostInvoice,
+  findRereadableDocuments,
+  getInvoiceForReview,
+  rereadInvoiceDocument,
+  rereadUntouchedDocuments,
+  saveInvoiceReview,
+  uploadInvoiceDocument,
+} from "@/server/services/invoices";
 import { createUser, freshDb, MemoryStorage } from "./setup";
 
 // All data in this file is SYNTHETIC.
@@ -94,5 +102,50 @@ describe("multi-invoice upload", () => {
     await approveAndPostInvoice(db, owner, target.id, { expectedVersion: saved.version });
     await expect(rereadInvoiceDocument(db, owner, all[0].id)).rejects.toBeInstanceOf(AppError);
     expect(await fileInvoices(documentId)).toHaveLength(3);
+  });
+});
+
+describe("bulk re-read after a new vendor format", () => {
+  const later = new Date(Date.now() + 3_600_000);
+
+  it("offers only untouched spreadsheet files read before the format change, and reads them again", async () => {
+    const csv2 = Buffer.from("Invoice #,Vendor,Description,Qty,Unit Price,Extended\nB-1,Bulk Produce,TEST ONION,1,2.00,2.00\n");
+    const csv3 = Buffer.from("Invoice #,Vendor,Description,Qty,Unit Price,Extended\nB-2,Bulk Produce,TEST CARROT,1,3.00,3.00\n");
+    const a = await uploadInvoiceDocument(db, storage, owner, { bytes: csv2, name: "bulk-a.csv" });
+    const b = await uploadInvoiceDocument(db, storage, owner, { bytes: csv3, name: "bulk-b.csv" });
+    await runPendingJobs(db, storage);
+
+    // Nothing is offered for files read after the newest format.
+    const past = new Date(Date.now() - 3_600_000);
+    expect((await findRereadableDocuments(db, owner, past)).map((d) => d.documentId)).not.toContain(a.documentId);
+
+    // Edit a draft from file b: it is no longer offered.
+    const [bInv] = await fileInvoices(b.documentId);
+    const view = await getInvoiceForReview(db, storage, owner, bInv.id);
+    await saveInvoiceReview(db, owner, bInv.id, {
+      expectedVersion: view.invoice.version,
+      vendorId: null,
+      newVendorName: "Bulk Produce",
+      invoiceNumber: view.invoice.invoiceNumber,
+      deliveryDate: null,
+      subtotal: null,
+      tax: null,
+      fees: null,
+      discount: null,
+      total: "3.00",
+      isCreditMemo: false,
+      lines: view.lines.map((l) => ({ lineNumber: l.lineNumber, sku: l.sku, description: l.description, quantity: l.quantity, unit: l.unit, packSize: l.packSize, unitPrice: l.unitPrice, lineTotal: l.lineTotal, category: "food" })),
+    });
+    const offered = (await findRereadableDocuments(db, owner, later)).map((d) => d.documentId);
+    expect(offered).toContain(a.documentId);
+    expect(offered).not.toContain(b.documentId);
+
+    const queued = await rereadUntouchedDocuments(db, owner, later);
+    expect(queued).toBe(offered.length);
+    await runPendingJobs(db, storage);
+    const [aInv] = await fileInvoices(a.documentId);
+    expect(aInv.status).toBe("needs_review");
+    expect(aInv.invoiceNumber).toBe("B-1");
+    expect((await fileInvoices(b.documentId))[0].id).toBe(bInv.id);
   });
 });

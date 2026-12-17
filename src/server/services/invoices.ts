@@ -17,6 +17,7 @@ import { checkUpload, safeFileName } from "@/domain/files";
 import { allocateProportionally } from "@/domain/invoices/allocation";
 import { documentHash, findDuplicate, invoiceIdentityKey } from "@/domain/invoices/duplicates";
 import { DraftHeader, DraftLine, reconcileInvoice } from "@/domain/invoices/reconcile";
+import { TEMPLATES_UPDATED_AT } from "@/domain/invoices/tabularExtractor";
 import { assertTransition, ExtractedInvoice, InvoiceStatus } from "@/domain/invoices/types";
 import { D, parseAmount, ZERO } from "@/domain/money";
 import { audit, LocationContext, requirePermission } from "../access";
@@ -751,4 +752,59 @@ export async function rereadInvoiceDocument(db: Db, ctx: LocationContext, invoic
     await audit(tx, ctx, "invoice.reread", "document", inv.documentId, { discardedDrafts: drafts.length });
     return { invoiceId: keep.id, discarded: drafts.length };
   });
+}
+
+/** Most files one "read again" click will queue. */
+export const MAX_BULK_REREAD = 200;
+
+/**
+ * Spreadsheet uploads at this location that were last read before the reader learned
+ * its newest vendor formats, whose drafts nobody has changed since, and none of which
+ * are approved or still being read. These can be read again without losing anyone's work.
+ */
+export async function findRereadableDocuments(
+  db: DbOrTx,
+  ctx: LocationContext,
+  readBefore: Date = TEMPLATES_UPDATED_AT,
+): Promise<{ documentId: string; invoiceId: string }[]> {
+  const res = await db.execute<{ document_id: string; invoice_id: string }>(sql`
+    select d.id as document_id,
+           (select i.id from ${invoices} i where i.document_id = d.id order by i.created_at, i.id limit 1) as invoice_id
+    from ${documents} d
+    where d.organization_id = ${ctx.organizationId}
+      and d.location_id = ${ctx.locationId}
+      and d.kind = 'invoice'
+      and (d.mime = 'text/csv' or d.mime like '%spreadsheetml%')
+      and exists (select 1 from ${invoices} i where i.document_id = d.id)
+      and coalesce((select max(j.created_at) from ${importJobs} j where j.document_id = d.id), d.created_at) < ${readBefore.toISOString()}
+      and not exists (
+        select 1 from ${invoices} i
+        where i.document_id = d.id and i.status not in ('needs_review', 'duplicate', 'failed')
+      )
+      and not exists (
+        select 1 from ${invoices} i
+        join audit_events a on a.entity_type = 'invoice' and a.entity_id = i.id::text and a.action = 'invoice.edited'
+        where i.document_id = d.id
+          and a.created_at >= coalesce((select max(j.created_at) from ${importJobs} j where j.document_id = d.id), d.created_at)
+      )
+    order by d.created_at
+    limit ${MAX_BULK_REREAD}
+  `);
+  return res.rows.map((r) => ({ documentId: r.document_id, invoiceId: r.invoice_id }));
+}
+
+/** Read every untouched spreadsheet upload again. Returns how many files were queued. */
+export async function rereadUntouchedDocuments(db: Db, ctx: LocationContext, readBefore: Date = TEMPLATES_UPDATED_AT): Promise<number> {
+  requirePermission(ctx, "invoice:review");
+  let queued = 0;
+  for (const doc of await findRereadableDocuments(db, ctx, readBefore)) {
+    try {
+      await rereadInvoiceDocument(db, ctx, doc.invoiceId);
+      queued++;
+    } catch (e) {
+      // Someone touched it between the scan and now; leave that file alone.
+      if (!(e instanceof AppError)) throw e;
+    }
+  }
+  return queued;
 }

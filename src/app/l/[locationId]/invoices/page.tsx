@@ -2,7 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Uploader } from "@/components/Uploader";
 import { StatusPill, shortDate, usd } from "@/lib/format";
-import { listInvoices } from "@/server/services/invoices";
+import { findRereadableDocuments, listInvoices } from "@/server/services/invoices";
+import { can } from "@/server/access";
+import { RereadAllButton } from "./RereadAllButton";
 import { requireLocationCtx } from "@/server/session";
 import { isAiExtractionEnabled } from "@/server/extraction/aiExtractor";
 import { InvoiceStatus } from "@/domain/invoices/types";
@@ -19,6 +21,7 @@ export default async function Invoices({ params, searchParams }: PageProps<"/l/[
   const rows = await listInvoices(db, ctx, { status: filter, limit: 100 });
   const base = `/l/${locationId}/invoices`;
   const ai = isAiExtractionEnabled();
+  const rereadable = can(ctx.role, "invoice:review") ? (await findRereadableDocuments(db, ctx)).length : 0;
 
   return (
     <div className="stack">
@@ -34,6 +37,7 @@ export default async function Invoices({ params, searchParams }: PageProps<"/l/[
         CSV and Excel exports from your vendor are read automatically.{" "}
         {ai ? "PDFs and photos are read automatically and always go to review." : "PDFs and photos are stored and you enter the lines on the review screen."}
       </p>
+      {rereadable > 0 && <RereadAllButton locationId={locationId} count={rereadable} />}
       <div className="row" role="tablist">
         <Link className={`btn small ${!filter ? "" : "secondary"}`} href={base}>All</Link>
         <Link className={`btn small ${sp.status === "open" ? "" : "secondary"}`} href={`${base}?status=open`}>Needs attention</Link>

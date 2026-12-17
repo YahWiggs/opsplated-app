@@ -46,6 +46,11 @@ export interface MappingTemplate {
   /** Rows whose description matches these are summary rows, not purchase lines. */
   summaryRowPatterns?: RegExp[];
   dateFormat?: "MDY" | "YMD" | "DMY";
+  /**
+   * Vendor to suggest when the file never names its seller (some portals only
+   * print the buyer). Offered at reduced confidence so the reviewer confirms it.
+   */
+  defaultVendorName?: string;
 }
 
 const NUMERIC_LINE_FIELDS: LineFieldKey[] = ["quantityOrdered", "quantityReceived", "unitPrice", "lineTotal", "catchWeight"];
@@ -111,11 +116,45 @@ export const PFG_TEMPLATE: MappingTemplate = {
   dateFormat: "MDY",
 };
 
+/**
+ * C.H. Robinson produce portal "Order Detail" export: one order per file, the
+ * web order number and delivery date printed above the table ("WEB ORDER: n",
+ * "Delivery Date: m/d/yyyy"), a "Total" row under it, and a per-line SUBTOTAL
+ * column. The file names only the buyer, so the vendor is suggested.
+ */
+export const CHR_TEMPLATE: MappingTemplate = {
+  id: "chr-order-detail",
+  version: 1,
+  lineColumns: {
+    sku: ["item"],
+    description: ["description"],
+    quantityReceived: ["qty"],
+    unit: ["unit"],
+    packSize: ["pack"],
+    unitPrice: ["price"],
+    lineTotal: ["subtotal"],
+  },
+  headerColumns: {
+    invoiceNumber: ["web order"],
+    deliveryDate: ["delivery date"],
+  },
+  summaryRowPatterns: [/^\s*(sub\s*total|total|tax|freight|fuel|delivery fee|discount)\b/i],
+  dateFormat: "MDY",
+  defaultVendorName: "C.H. Robinson",
+};
+
 const TEMPLATE_SIGNATURES: { template: MappingTemplate; requires: string[] }[] = [
   { template: PFG_TEMPLATE, requires: ["customer opco", "invoice number", "product #", "ext. price"] },
+  { template: CHR_TEMPLATE, requires: ["qty", "item", "description", "unit", "pack", "price", "subtotal"] },
 ];
 
-export const KNOWN_TEMPLATES: MappingTemplate[] = [GENERIC_TEMPLATE, PFG_TEMPLATE];
+/**
+ * When the spreadsheet reader last learned a new format. Files read before this
+ * can be offered a re-read; bump it whenever a template is added or changed.
+ */
+export const TEMPLATES_UPDATED_AT = new Date("2026-12-17T23:00:00Z");
+
+export const KNOWN_TEMPLATES: MappingTemplate[] = [GENERIC_TEMPLATE, PFG_TEMPLATE, CHR_TEMPLATE];
 
 /** Pick a vendor template when the headers carry its signature, else the generic one. */
 export function pickTemplate(headers: string[]): MappingTemplate {
@@ -239,11 +278,18 @@ export function extractTabularInvoice(input: TabularInput, template: MappingTemp
     };
     const description = get("description");
     const sku = get("sku");
-    if (!description && !sku) return; // blank row
-    if (description && template.summaryRowPatterns?.some((p) => p.test(description)) && !sku) {
+    // Summary rows ("Total 190.57") may put their label in any column, e.g. under PRICE.
+    const summaryLabel =
+      !sku && template.summaryRowPatterns
+        ? (description ? [description] : Object.values(row).map(cellToString)).find(
+            (c): c is string => !!c && c.length <= 40 && template.summaryRowPatterns!.some((p) => p.test(c)),
+          ) ?? null
+        : null;
+    if (!description && !sku && !summaryLabel) return; // blank row
+    if (summaryLabel) {
       // Summary row printed inside the table: use it as header evidence, never as a purchase line.
       const amount = get("lineTotal");
-      const label = description.toLowerCase();
+      const label = summaryLabel.toLowerCase();
       const key: HeaderFieldKey | null = /sub\s*total/.test(label) ? "subtotal" : /^total/.test(label) ? "total" : /tax/.test(label) ? "tax" : /discount/.test(label) ? "discount" : /freight|fuel|delivery/.test(label) ? "fees" : null;
       if (key && amount && header[key].raw === null) {
         header[key] = field(amount, parseAmount(amount)?.toString() ?? null, rowNumber, lineCols.lineTotal ?? null);
@@ -254,7 +300,8 @@ export function extractTabularInvoice(input: TabularInput, template: MappingTemp
     const make = (k: LineFieldKey): ExtractedField => {
       const raw = get(k);
       const col = lineCols[k] ?? null;
-      if (raw === null) return field(null, null, rowNumber, col);
+      // "~" is a placeholder some portals print in empty unit cells.
+      if (raw === null || (k === "unit" && raw === "~")) return field(null, null, rowNumber, col);
       const value = k === "catchWeight" ? parseWeight(raw) : NUMERIC_LINE_FIELDS.includes(k) ? parseAmount(raw)?.toString() ?? null : raw;
       return field(raw, value, rowNumber, col);
     };
@@ -273,6 +320,10 @@ export function extractTabularInvoice(input: TabularInput, template: MappingTemp
       isCredit: lineTotal.value !== null && lineTotal.value.startsWith("-"),
     });
   });
+
+  if (header.vendorName.raw === null && template.defaultVendorName) {
+    header.vendorName = { raw: template.defaultVendorName, value: template.defaultVendorName, confidence: 0.6, source: { page: null, row: null, column: null } };
+  }
 
   const total = header.total.value;
   return extractedInvoiceSchema.parse({

@@ -217,3 +217,35 @@ describe("multi-invoice exports", () => {
     expect(extractTabularInvoices(parseCsv(SYNTHETIC_CSV))).toHaveLength(1);
   });
 });
+
+describe("C.H. Robinson order detail (synthetic)", () => {
+  it("reads lines, order number, delivery date and the Total row", async () => {
+    const ExcelJS = (await import("exceljs")).default;
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("Order Detail");
+    const put = (r: number, vals: (string | number | null)[]) => vals.forEach((v, i) => v !== null && (ws.getCell(r, i + 1).value = v));
+    put(5, ["Synthetic Cafe - Test St", null, null, null, null, null, null, "WEB ORDER: 700001"]);
+    put(6, ["1 Test St", null, null, null, null, null, null, "Order Date: 3/1/2026 9:00:00 AM"]);
+    put(7, ["Testville, GA 30000", null, null, null, null, null, null, "Delivery Date: 3/2/2026"]);
+    put(10, [" ", "QTY", "ITEM", "DESCRIPTION", "UNIT", "PACK", "PRICE", "SUBTOTAL"]);
+    put(11, ["", 2, "10001", "TEST TOMATO 25LB", "~", "", "$10.50", "21.00"]);
+    put(12, ["", 1, "10002", "TEST LETTUCE, 4/5 LB", "~", "5LB", "$8.25", "8.25"]);
+    put(13, [null, 3, null, null, null, null, "Total", "29.25"]);
+    const bytes = new Uint8Array(await wb.xlsx.writeBuffer());
+    const { extractInvoiceDocument } = await import("@/server/jobs");
+    const { extractions, note } = await extractInvoiceDocument(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    expect(note).toBeNull();
+    expect(extractions).toHaveLength(1);
+    const x = extractions[0];
+    expect(x.extractor).toBe("tabular:chr-order-detail");
+    expect(x.invoiceNumber.value).toBe("700001");
+    expect(x.deliveryDate.value).toBe("2026-03-02");
+    expect(x.total.value).toBe("29.25");
+    expect(x.vendorName.value).toBe("C.H. Robinson");
+    expect(x.vendorName.confidence).toBeLessThan(1);
+    expect(x.lines.map((l) => [l.sku.value, l.quantityReceived.value, l.unit.value, l.packSize.value, l.unitPrice.value, l.lineTotal.value])).toEqual([
+      ["10001", "2", null, null, "10.5", "21"],
+      ["10002", "1", null, "5LB", "8.25", "8.25"],
+    ]);
+  });
+});

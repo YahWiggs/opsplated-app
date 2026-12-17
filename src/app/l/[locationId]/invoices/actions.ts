@@ -4,7 +4,7 @@ import { after } from "next/server";
 import { getDb } from "@/db/client";
 import { requeueExtraction, runPendingJobs } from "@/server/jobs";
 import { isAppError } from "@/server/errors";
-import { approveAndPostInvoice, reopenInvoice, rereadInvoiceDocument, ReviewInput, saveInvoiceReview } from "@/server/services/invoices";
+import { approveAndPostInvoice, reopenInvoice, rereadInvoiceDocument, rereadUntouchedDocuments, ReviewInput, saveInvoiceReview } from "@/server/services/invoices";
 import { requireLocationCtx } from "@/server/session";
 import { getStorage } from "@/server/storage";
 
@@ -66,4 +66,15 @@ export async function rereadAction(locationId: string, invoiceId: string): Promi
     return { ok: true };
   });
   return r.ok ? { ...r, invoiceId: keptId } : r;
+}
+
+export async function rereadAllAction(locationId: string): Promise<ActionResult & { queued?: number }> {
+  let queued = 0;
+  const r = await guard(async () => {
+    const { ctx, db } = await requireLocationCtx(locationId, "invoice:review");
+    queued = await rereadUntouchedDocuments(db, ctx);
+    after(() => runPendingJobs(getDb(), getStorage(), queued).catch((e) => console.error("[jobs]", e)));
+    return { ok: true };
+  });
+  return r.ok ? { ...r, queued } : r;
 }
