@@ -447,8 +447,54 @@ export async function saveInvoiceReview(db: Db, ctx: LocationContext, invoiceId:
       .where(eq(invoices.id, inv.id))
       .returning();
     await audit(tx, ctx, "invoice.edited", "invoice", inv.id, { version: updated.version });
+    if (vendorId) await linkMatchingDrafts(tx, ctx, vendorId, inv.vendorNameRaw, inv.id);
     return updated;
   });
+}
+
+/**
+ * Once a reviewer settles which vendor an extracted name means, other drafts at the same
+ * location that were read with that same name (and have no vendor yet) get linked too, so a
+ * 30-invoice export only needs the vendor chosen once. Only exact name matches (after
+ * normalization) are linked; anything else is left for the reviewer.
+ */
+async function linkMatchingDrafts(tx: DbOrTx, ctx: LocationContext, vendorId: string, rawName: string | null, exceptId: string) {
+  const [vendor] = await tx.select({ normalizedName: vendors.normalizedName }).from(vendors).where(eq(vendors.id, vendorId));
+  const names = new Set([vendor?.normalizedName, rawName ? normalizeVendorName(rawName) : null].filter((n): n is string => !!n));
+  if (!names.size) return;
+  const candidates = await tx
+    .select({ id: invoices.id, vendorNameRaw: invoices.vendorNameRaw, invoiceNumber: invoices.invoiceNumber, duplicateOverrideBy: invoices.duplicateOverrideBy })
+    .from(invoices)
+    .where(
+      and(
+        eq(invoices.organizationId, ctx.organizationId),
+        eq(invoices.locationId, ctx.locationId),
+        eq(invoices.status, "needs_review"),
+        sql`${invoices.vendorId} is null`,
+        sql`${invoices.vendorNameRaw} is not null`,
+        ne(invoices.id, exceptId),
+      ),
+    );
+  const matches = candidates.filter((c) => names.has(normalizeVendorName(c.vendorNameRaw!)));
+  for (const c of matches) {
+    // Same identity and duplicate rules as a manual save, so linking can't hide a duplicate.
+    const identityKey = c.invoiceNumber
+      ? invoiceIdentityKey({ organizationId: ctx.organizationId, locationId: ctx.locationId, vendorId, invoiceNumber: c.invoiceNumber })
+      : null;
+    const dup = identityKey ? await findIdentityDuplicate(tx, ctx.locationId, identityKey, c.id) : null;
+    await tx
+      .update(invoices)
+      .set({
+        vendorId,
+        identityKey,
+        duplicateOfId: dup,
+        status: dup && !c.duplicateOverrideBy ? "duplicate" : "needs_review",
+        version: sql`${invoices.version} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(invoices.id, c.id), eq(invoices.status, "needs_review"), sql`${invoices.vendorId} is null`));
+  }
+  if (matches.length) await audit(tx, ctx, "invoice.vendor_linked", "vendor", vendorId, { invoices: matches.length });
 }
 
 // ---------------------------------------------------------------------------

@@ -88,6 +88,9 @@ describe("multi-invoice upload", () => {
       isCreditMemo: view.invoice.isCreditMemo,
       lines: view.lines.map((l) => ({ lineNumber: l.lineNumber, sku: l.sku, description: l.description, quantity: l.quantity, unit: l.unit, packSize: l.packSize, unitPrice: l.unitPrice, lineTotal: l.lineTotal, category: "beverage" })),
     });
+    // Choosing the vendor once links the other drafts read with the same vendor name.
+    const others = (await fileInvoices(documentId)).filter((i) => i.id !== target.id);
+    expect(others.every((i) => i.vendorId === saved.vendorId && i.identityKey && i.status === "needs_review")).toBe(true);
     await approveAndPostInvoice(db, owner, target.id, { expectedVersion: saved.version });
     await expect(rereadInvoiceDocument(db, owner, all[0].id)).rejects.toBeInstanceOf(AppError);
     expect(await fileInvoices(documentId)).toHaveLength(3);
