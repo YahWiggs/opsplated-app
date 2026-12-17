@@ -138,8 +138,9 @@ describe("duplicates", () => {
 });
 
 describe("status transitions", () => {
-  it("posted invoices are immutable", () => {
-    expect(canTransition("posted", "needs_review")).toBe(false);
+  it("posted invoices can only be reopened for review (with reversals), never edited in place", () => {
+    expect(canTransition("posted", "approved")).toBe(false);
+    expect(canTransition("posted", "needs_review")).toBe(true);
   });
   it("cannot skip review", () => {
     expect(canTransition("extracting", "approved")).toBe(false);

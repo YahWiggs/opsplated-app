@@ -75,10 +75,10 @@ export type InvoiceStatus = (typeof INVOICE_STATUSES)[number];
 
 const TRANSITIONS: Record<InvoiceStatus, InvoiceStatus[]> = {
   uploaded: ["extracting", "duplicate", "failed"],
-  extracting: ["needs_review", "failed"],
+  extracting: ["needs_review", "duplicate", "failed"],
   needs_review: ["approved", "duplicate", "failed"],
   approved: ["posted", "needs_review"],
-  posted: [],
+  posted: ["needs_review"], // reopen: posts reversals first
   failed: ["extracting"], // retry
   duplicate: ["needs_review"], // manager-approved exception
 };

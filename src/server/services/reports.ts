@@ -1,0 +1,183 @@
+import { and, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import type { DbOrTx } from "@/db/client";
+import { invoices, locations, purchasePostings, salesPeriods, vendors } from "@/db/schema";
+import { businessDate, recentWeeks } from "@/domain/calendar";
+import { Metric, PeriodTotals, purchasingRatio, rollingPurchasingRatio, SpendCategory } from "@/domain/costEngine";
+import { D, Decimal, ZERO } from "@/domain/money";
+import { addDays } from "@/domain/sales/sales";
+import { LocationContext, requirePermission } from "../access";
+
+/**
+ * Purchasing dashboard (P1). Everything here is a purchasing ratio, never
+ * food cost: food cost needs physical counts, which arrive in P2.
+ */
+
+const PENDING_STATUSES = ["uploaded", "extracting", "needs_review", "duplicate", "failed"] as const;
+
+export interface WeekRow {
+  start: string;
+  end: string;
+  purchases: string;
+  sales: string | null;
+  missingSalesDates: string[];
+  misalignedWeeklyReports: number;
+  pendingInvoices: number;
+  inProgress: boolean;
+  ratio: SerializedMetric;
+  rolling4: SerializedMetric;
+  rolling8: SerializedMetric;
+  rolling12: SerializedMetric;
+}
+
+export interface SerializedMetric {
+  value: string | null;
+  status: Metric["status"];
+  warnings: string[];
+}
+
+function ser(m: Metric): SerializedMetric {
+  return { value: m.value?.toFixed(2) ?? null, status: m.status, warnings: m.warnings };
+}
+
+export async function purchasingDashboard(db: DbOrTx, ctx: LocationContext, opts: { weeks?: number; now?: Date } = {}) {
+  requirePermission(ctx, "reports:read");
+  const shown = Math.min(Math.max(opts.weeks ?? 12, 1), 52);
+  const [loc] = await db.select().from(locations).where(eq(locations.id, ctx.locationId));
+  const today = businessDate(opts.now ?? new Date(), loc.timezone, loc.businessDayCutoff);
+  const weeks = recentWeeks(today, loc.weekStart, shown + 11); // extra history for 12-week rolling
+  const from = weeks[0].start;
+  const to = weeks[weeks.length - 1].end;
+  const categories = loc.cogsCategories as SpendCategory[];
+
+  const postings = await db
+    .select({ date: purchasePostings.businessDate, category: purchasePostings.category, amount: purchasePostings.amount, vendorId: purchasePostings.vendorId })
+    .from(purchasePostings)
+    .where(and(eq(purchasePostings.locationId, ctx.locationId), eq(purchasePostings.organizationId, ctx.organizationId), gte(purchasePostings.businessDate, from), lte(purchasePostings.businessDate, to)));
+
+  const periods = await db
+    .select()
+    .from(salesPeriods)
+    .where(and(eq(salesPeriods.locationId, ctx.locationId), eq(salesPeriods.organizationId, ctx.organizationId), eq(salesPeriods.active, true), lte(salesPeriods.startDate, to), gte(salesPeriods.endDate, from)));
+
+  const pending = await db
+    .select({ date: invoices.deliveryDate, n: sql<number>`count(*)::int` })
+    .from(invoices)
+    .where(and(eq(invoices.locationId, ctx.locationId), eq(invoices.organizationId, ctx.organizationId), inArray(invoices.status, [...PENDING_STATUSES])))
+    .groupBy(invoices.deliveryDate);
+  const undatedPending = pending.filter((p) => p.date === null).reduce((s, p) => s + p.n, 0);
+
+  const totals: (PeriodTotals & { row: Omit<WeekRow, "ratio" | "rolling4" | "rolling8" | "rolling12"> })[] = weeks.map((w) => {
+    const purchases = postings
+      .filter((p) => p.date >= w.start && p.date <= w.end && categories.includes(p.category))
+      .reduce((s, p) => s.plus(p.amount), ZERO);
+
+    const inProgress = w.end >= today;
+    const lastDate = inProgress ? addDays(today, -1) : w.end;
+    const covered = new Set<string>();
+    let sales: Decimal | null = ZERO;
+    let misaligned = 0;
+    let foodMissing = false;
+    for (const p of periods) {
+      if (p.endDate < w.start || p.startDate > w.end) continue;
+      if (p.granularity === "weekly" && (p.startDate !== w.start || p.endDate !== w.end)) {
+        misaligned++;
+        continue; // never split a weekly report across weeks
+      }
+      if (p.netFoodSales === null) foodMissing = true;
+      else sales = sales!.plus(p.netFoodSales);
+      for (let d = p.startDate; d <= p.endDate; d = addDays(d, 1)) covered.add(d);
+    }
+    const missing: string[] = [];
+    for (let d = w.start; d <= lastDate; d = addDays(d, 1)) if (!covered.has(d)) missing.push(d);
+    const pendingInvoices = pending.filter((p) => p.date && p.date >= w.start && p.date <= w.end).reduce((s, p) => s + p.n, 0);
+    const salesComplete = missing.length === 0 && misaligned === 0 && !foodMissing && covered.size > 0;
+    if (foodMissing) sales = null;
+
+    return {
+      purchases,
+      sales: sales ?? ZERO,
+      salesComplete,
+      purchasesComplete: pendingInvoices === 0,
+      partial: inProgress,
+      row: {
+        start: w.start,
+        end: w.end,
+        purchases: purchases.toFixed(2),
+        sales: sales === null ? null : sales.toFixed(2),
+        missingSalesDates: missing,
+        misalignedWeeklyReports: misaligned,
+        pendingInvoices,
+        inProgress,
+      },
+    };
+  });
+
+  const r4 = rollingPurchasingRatio(totals, 4);
+  const r8 = rollingPurchasingRatio(totals, 8);
+  const r12 = rollingPurchasingRatio(totals, 12);
+  const rows: WeekRow[] = totals.map((t, i) => ({
+    ...t.row,
+    ratio: ser(purchasingRatio(t)),
+    rolling4: ser(r4[i]),
+    rolling8: ser(r8[i]),
+    rolling12: ser(r12[i]),
+  }));
+  const visible = rows.slice(-shown);
+
+  // Category and vendor spend over the visible range.
+  const rangeStart = visible[0].start;
+  const inRange = postings.filter((p) => p.date >= rangeStart);
+  const byCategory = new Map<string, Decimal>();
+  const byVendor = new Map<string, Decimal>();
+  for (const p of inRange) {
+    byCategory.set(p.category, (byCategory.get(p.category) ?? ZERO).plus(p.amount));
+    if (p.vendorId) byVendor.set(p.vendorId, (byVendor.get(p.vendorId) ?? ZERO).plus(p.amount));
+  }
+  const vendorNames = byVendor.size
+    ? await db.select({ id: vendors.id, name: vendors.name }).from(vendors).where(and(eq(vendors.organizationId, ctx.organizationId), inArray(vendors.id, [...byVendor.keys()])))
+    : [];
+
+  const reviewQueue = pending.reduce((s, p) => s + p.n, 0);
+  return {
+    generatedAt: new Date().toISOString(),
+    today,
+    location: { id: loc.id, name: loc.name, timezone: loc.timezone, weekStart: loc.weekStart, cogsCategories: categories, foodTargetPercent: loc.foodTargetPercent },
+    weeks: visible.reverse(),
+    categorySpend: [...byCategory.entries()].map(([category, amount]) => ({ category, amount: amount.toFixed(2) })).sort((a, b) => D(b.amount).cmp(a.amount)),
+    vendorSpend: [...byVendor.entries()]
+      .map(([id, amount]) => ({ id, name: vendorNames.find((v) => v.id === id)?.name ?? "Unknown vendor", amount: amount.toFixed(2) }))
+      .sort((a, b) => D(b.amount).cmp(a.amount)),
+    reviewQueue,
+    undatedPending,
+  };
+}
+
+/** Drill-down: every ledger row and sales period behind one week's numbers. */
+export async function weekDetail(db: DbOrTx, ctx: LocationContext, start: string) {
+  requirePermission(ctx, "reports:read");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) throw new Error("Invalid week");
+  const end = addDays(start, 6);
+  const [loc] = await db.select().from(locations).where(and(eq(locations.id, ctx.locationId), isNull(locations.deletedAt)));
+  const postings = await db
+    .select({
+      id: purchasePostings.id,
+      date: purchasePostings.businessDate,
+      category: purchasePostings.category,
+      kind: purchasePostings.kind,
+      amount: purchasePostings.amount,
+      invoiceId: purchasePostings.invoiceId,
+      invoiceNumber: invoices.invoiceNumber,
+      vendorName: vendors.name,
+    })
+    .from(purchasePostings)
+    .innerJoin(invoices, eq(invoices.id, purchasePostings.invoiceId))
+    .leftJoin(vendors, eq(vendors.id, purchasePostings.vendorId))
+    .where(and(eq(purchasePostings.locationId, ctx.locationId), eq(purchasePostings.organizationId, ctx.organizationId), gte(purchasePostings.businessDate, start), lte(purchasePostings.businessDate, end)))
+    .orderBy(purchasePostings.businessDate);
+  const periods = await db
+    .select()
+    .from(salesPeriods)
+    .where(and(eq(salesPeriods.locationId, ctx.locationId), eq(salesPeriods.organizationId, ctx.organizationId), eq(salesPeriods.active, true), lte(salesPeriods.startDate, end), gte(salesPeriods.endDate, start)))
+    .orderBy(salesPeriods.startDate);
+  return { start, end, cogsCategories: loc.cogsCategories, postings, periods };
+}
