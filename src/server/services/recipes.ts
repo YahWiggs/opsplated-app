@@ -464,3 +464,63 @@ export async function resolvePosNames(db: DbOrTx, ctx: LocationContext) {
   for (const a of aliases) out.set(a.alias, { menuItemId: a.menuItemId, modifierId: a.modifierId, ignored: a.ignored });
   return out;
 }
+
+/** Most POS names one bulk action may name. */
+export const MAX_BULK_POS_NAMES = 500;
+
+function cleanNames(rawNames: string[]) {
+  if (!Array.isArray(rawNames) || rawNames.some((n) => typeof n !== "string")) throw new AppError("bad_request", "Invalid selection.");
+  const byAlias = new Map<string, string>();
+  for (const n of rawNames) {
+    const a = normalizeAlias(n);
+    if (a && !byAlias.has(a)) byAlias.set(a, n.trim().replace(/\s+/g, " "));
+  }
+  if (byAlias.size > MAX_BULK_POS_NAMES) throw new AppError("bad_request", `Select ${MAX_BULK_POS_NAMES} or fewer names at a time.`);
+  return byAlias;
+}
+
+/**
+ * Create a menu item for each POS name (named exactly as the POS prints it) and link
+ * the name to it. A menu item with that name already existing is reused. The items
+ * start without a recipe; they count toward theoretical cost once one is attached.
+ */
+export async function createMenuItemsForPosNames(db: Db, ctx: LocationContext, rawNames: string[]) {
+  requirePermission(ctx, "inventory:manage");
+  const names = cleanNames(rawNames);
+  return db.transaction(async (tx) => {
+    let created = 0;
+    for (const [alias, name] of names) {
+      const inserted = await tx
+        .insert(menuItems)
+        .values({ organizationId: ctx.organizationId, name, salesCategory: "food" })
+        .onConflictDoNothing()
+        .returning({ id: menuItems.id });
+      const [item] = inserted.length
+        ? inserted
+        : await tx.select({ id: menuItems.id }).from(menuItems).where(and(eq(menuItems.organizationId, ctx.organizationId), sql`lower(${menuItems.name}) = ${name.toLowerCase()}`));
+      if (inserted.length) created++;
+      await tx
+        .insert(posAliases)
+        .values({ organizationId: ctx.organizationId, alias, menuItemId: item.id, modifierId: null, ignored: false })
+        .onConflictDoUpdate({ target: [posAliases.organizationId, posAliases.alias], set: { menuItemId: item.id, modifierId: null, ignored: false } });
+    }
+    await audit(tx, ctx, "menu_item.bulk_created_from_pos", "organization", ctx.organizationId, { names: names.size, created });
+    return { linked: names.size, created };
+  });
+}
+
+/** Mark several POS names as not food (left out of theoretical usage). */
+export async function ignorePosNames(db: Db, ctx: LocationContext, rawNames: string[]) {
+  requirePermission(ctx, "inventory:manage");
+  const names = cleanNames(rawNames);
+  return db.transaction(async (tx) => {
+    for (const alias of names.keys()) {
+      await tx
+        .insert(posAliases)
+        .values({ organizationId: ctx.organizationId, alias, menuItemId: null, modifierId: null, ignored: true })
+        .onConflictDoUpdate({ target: [posAliases.organizationId, posAliases.alias], set: { menuItemId: null, modifierId: null, ignored: true } });
+    }
+    await audit(tx, ctx, "pos_name.bulk_ignored", "organization", ctx.organizationId, { names: names.size });
+    return { ignored: names.size };
+  });
+}

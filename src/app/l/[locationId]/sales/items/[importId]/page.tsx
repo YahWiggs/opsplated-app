@@ -22,12 +22,17 @@ export default async function ItemSalesImport({ params }: PageProps<"/l/[locatio
     { value: "ignore:", label: "Not food (ignore)" },
   ];
   for (const o of options) label.set(o.value, o.label);
-  const rows = view.names.map((n) => {
+  const totalSales = view.names.reduce((s, n) => s + (n.netSales ?? 0), 0);
+  const runningTotals = view.names.reduce<number[]>((acc, n) => [...acc, (acc.at(-1) ?? 0) + (n.netSales ?? 0)], []);
+  const rows = view.names.map((n, i) => {
     const t = n.target;
     const target = t ? (t.ignored ? "ignore:" : t.menuItemId ? `menu:${t.menuItemId}` : `modifier:${t.modifierId}`) : null;
-    return { alias: n.alias, rawName: n.rawName, quantity: n.quantity, target, label: target ? label.get(target) ?? null : null };
+    const runningPct = totalSales > 0 && n.netSales !== null ? (100 * runningTotals[i]) / totalSales : null;
+    return { alias: n.alias, rawName: n.rawName, quantity: n.quantity, netSales: n.netSales, runningPct, target, label: target ? label.get(target) ?? null : null };
   });
   const unlinked = rows.filter((r) => !r.target).length;
+  const linkedSales = rows.filter((r) => r.target && r.target !== "ignore:").reduce((s, r) => s + (r.netSales ?? 0), 0);
+  const foodSales = rows.filter((r) => r.target !== "ignore:").reduce((s, r) => s + (r.netSales ?? 0), 0);
   const imp = view.import;
   return (
     <div className="stack">
@@ -36,7 +41,10 @@ export default async function ItemSalesImport({ params }: PageProps<"/l/[locatio
         <h1>Item sales {shortDate(imp.startDate)}{imp.endDate !== imp.startDate ? ` – ${shortDate(imp.endDate)}` : ""}</h1>
         <StatusPill status={imp.status} />
       </div>
-      <p className="small muted">{view.lineCount} rows · {rows.length} different items{unlinked ? ` · ${unlinked} not linked to a menu item` : ""}</p>
+      <p className="small muted">
+        {view.lineCount} rows · {rows.length} different items{unlinked ? ` · ${unlinked} not linked to a menu item` : ""}
+        {foodSales > 0 && <> · <strong>{((100 * linkedSales) / foodSales).toFixed(1)}% of food sales linked</strong></>}
+      </p>
       {unlinked > 0 && <p className="notice warn">Link each POS name to a menu item, a modifier, or mark it as not food. Unlinked items lower theoretical cost coverage. You can still approve now and link later.</p>}
       <NameMapper locationId={locationId} rows={rows} options={options} canMap={can(ctx.role, "inventory:manage")} />
       {imp.status === "needs_review" && can(ctx.role, "sales:approve") && (

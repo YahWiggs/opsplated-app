@@ -209,10 +209,11 @@ export async function getItemSalesImport(db: DbOrTx, ctx: LocationContext, id: s
   const imp = await getImport(db, ctx, id);
   const lines = await db.select().from(itemSalesLines).where(eq(itemSalesLines.importId, imp.id)).orderBy(asc(itemSalesLines.lineNumber));
   const names = await resolvePosNames(db, ctx);
-  const groups = new Map<string, { alias: string; rawName: string; quantity: number; lines: number; target: ReturnType<typeof names.get> }>();
+  const groups = new Map<string, { alias: string; rawName: string; quantity: number; netSales: number | null; lines: number; target: ReturnType<typeof names.get> }>();
   for (const l of lines) {
-    const g = groups.get(l.alias) ?? { alias: l.alias, rawName: l.rawName, quantity: 0, lines: 0, target: names.get(l.alias) };
+    const g = groups.get(l.alias) ?? { alias: l.alias, rawName: l.rawName, quantity: 0, netSales: null, lines: 0, target: names.get(l.alias) };
     g.quantity += Number(l.quantity);
+    if (l.netSales !== null) g.netSales = (g.netSales ?? 0) + Number(l.netSales); // display and sorting only
     g.lines++;
     groups.set(l.alias, g);
   }
@@ -220,7 +221,7 @@ export async function getItemSalesImport(db: DbOrTx, ctx: LocationContext, id: s
     .select({ id: itemSalesImports.id, startDate: itemSalesImports.startDate, endDate: itemSalesImports.endDate })
     .from(itemSalesImports)
     .where(and(eq(itemSalesImports.locationId, ctx.locationId), eq(itemSalesImports.active, true), lte(itemSalesImports.startDate, imp.endDate), gte(itemSalesImports.endDate, imp.startDate)));
-  return { import: imp, names: [...groups.values()].sort((a, b) => b.quantity - a.quantity), lineCount: lines.length, overlaps: overlaps.filter((o) => o.id !== imp.id) };
+  return { import: imp, names: [...groups.values()].sort((a, b) => (b.netSales ?? 0) - (a.netSales ?? 0) || b.quantity - a.quantity), lineCount: lines.length, overlaps: overlaps.filter((o) => o.id !== imp.id) };
 }
 
 export async function approveItemSales(db: Db, ctx: LocationContext, id: string, opts: { expectedVersion: number; replaceOverlapping?: boolean }) {

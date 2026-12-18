@@ -243,3 +243,17 @@ describe("remembered categories", () => {
     expect(lineC.category).toBe("food");
   });
 });
+
+describe("linking POS names in bulk", () => {
+  it("creates menu items named like the POS, reuses existing ones, and marks names not food", async () => {
+    const { createMenuItemsForPosNames, ignorePosNames, resolvePosNames, createMenuItem } = await import("@/server/services/recipes");
+    await createMenuItem(db, owner, { name: "Test Bulk Sourdough" });
+    const r = await createMenuItemsForPosNames(db, owner, ["Test Bulk Sourdough", "Test  Bulk Soda", "test bulk soda"]);
+    expect(r).toEqual({ linked: 2, created: 1 });
+    await ignorePosNames(db, owner, ["No Test Mayo"]);
+    const names = await resolvePosNames(db, owner);
+    expect(names.get("test bulk sourdough")?.menuItemId).toBeTruthy();
+    expect(names.get("test bulk soda")?.menuItemId).toBeTruthy();
+    expect(names.get("no test mayo")?.ignored).toBe(true);
+  });
+});

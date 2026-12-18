@@ -2,7 +2,7 @@
 import { refresh } from "next/cache";
 import { isAppError } from "@/server/errors";
 import { approveItemSales, rejectItemSales } from "@/server/services/itemSales";
-import { mapPosName } from "@/server/services/recipes";
+import { createMenuItemsForPosNames, ignorePosNames, mapPosName } from "@/server/services/recipes";
 import { requireLocationCtx } from "@/server/session";
 
 export type ItemActionResult = { ok: true } | { ok: false; message: string; details?: unknown } | null;
@@ -39,6 +39,28 @@ export async function rejectItemSalesAction(locationId: string, id: string): Pro
   const { ctx, db } = await requireLocationCtx(locationId, "sales:approve");
   try {
     await rejectItemSales(db, ctx, id);
+    refresh();
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+export async function createMenuItemsAction(locationId: string, rawNames: string[]): Promise<ItemActionResult> {
+  const { ctx, db } = await requireLocationCtx(locationId, "inventory:manage");
+  try {
+    await createMenuItemsForPosNames(db, ctx, rawNames);
+    refresh();
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+export async function ignoreNamesAction(locationId: string, rawNames: string[]): Promise<ItemActionResult> {
+  const { ctx, db } = await requireLocationCtx(locationId, "inventory:manage");
+  try {
+    await ignorePosNames(db, ctx, rawNames);
     refresh();
     return { ok: true };
   } catch (e) {
