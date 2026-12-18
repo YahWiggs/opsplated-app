@@ -74,6 +74,8 @@ export default async function InvoicePage({ params }: PageProps<"/l/[locationId]
       <div className="review">
         <div className="doc">{preview}</div>
         <ReviewEditor
+          // Remount after each save so server-filled values (e.g. known categories) show up.
+          key={`${inv.id}:${inv.version}`}
           locationId={locationId}
           editable={editable}
           canApprove={can(ctx.role, "invoice:approve")}

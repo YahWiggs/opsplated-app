@@ -199,3 +199,47 @@ describe("bulk delete", () => {
     expect((await db.select().from(invoices).where(eq(invoices.id, posted.id)))[0].status).toBe("posted");
   });
 });
+
+describe("remembered categories", () => {
+  it("fills categories on a vendor's other drafts from what was approved before", async () => {
+    const head = "Invoice #,Vendor,Delivery Date,SKU,Description,Qty,Unit Price,Extended,Invoice Total\n";
+    const a = Buffer.from(head + "C-1,Category Test Foods,12/01/2026,7001,TEST FLOUR,1,10.00,10.00,15.00\nC-1,Category Test Foods,12/01/2026,,TEST NAPKINS,1,5.00,5.00,15.00\n");
+    const b = Buffer.from(head + "C-2,Category Test Foods,12/08/2026,7001,TEST FLOUR,2,10.00,20.00,29.00\nC-2,Category Test Foods,12/08/2026,,test napkins ,1,5.00,5.00,29.00\nC-2,Category Test Foods,12/08/2026,7002,TEST NEW ITEM,1,4.00,4.00,29.00\n");
+    const upA = await uploadInvoiceDocument(db, storage, owner, { bytes: a, name: "cat-a.csv" });
+    const upB = await uploadInvoiceDocument(db, storage, owner, { bytes: b, name: "cat-b.csv" });
+    await runPendingJobs(db, storage);
+    const [invA] = await fileInvoices(upA.documentId);
+    const [invB] = await fileInvoices(upB.documentId);
+
+    const view = await getInvoiceForReview(db, storage, owner, invA.id);
+    const saved = await saveInvoiceReview(db, owner, invA.id, {
+      expectedVersion: view.invoice.version,
+      vendorId: null,
+      newVendorName: "Category Test Foods",
+      invoiceNumber: view.invoice.invoiceNumber,
+      deliveryDate: view.invoice.deliveryDate,
+      subtotal: null,
+      tax: null,
+      fees: null,
+      discount: null,
+      total: view.invoice.total,
+      isCreditMemo: false,
+      lines: view.lines.map((l) => ({ lineNumber: l.lineNumber, sku: l.sku, description: l.description, quantity: l.quantity, unit: l.unit, packSize: l.packSize, unitPrice: l.unitPrice, lineTotal: l.lineTotal, category: l.sku ? "food" : "packaging" })),
+    });
+    await approveAndPostInvoice(db, owner, invA.id, { expectedVersion: saved.version });
+
+    const linesB = await db.select().from(invoiceLines).where(eq(invoiceLines.invoiceId, invB.id));
+    const cat = (d: string) => linesB.find((l) => l.description?.trim().toLowerCase() === d)!.category;
+    expect(cat("test flour")).toBe("food"); // same SKU
+    expect(cat("test napkins")).toBe("packaging"); // no SKU, same description
+    expect(cat("test new item")).toBeNull(); // never seen: left for the reviewer
+
+    // A later upload from the same vendor is filled as soon as it is read.
+    const c = Buffer.from(head + "C-3,Category Test Foods,12/15/2026,7001,TEST FLOUR,1,10.00,10.00,10.00\n");
+    const upC = await uploadInvoiceDocument(db, storage, owner, { bytes: c, name: "cat-c.csv" });
+    await runPendingJobs(db, storage);
+    const [invC] = await fileInvoices(upC.documentId);
+    const [lineC] = await db.select().from(invoiceLines).where(eq(invoiceLines.invoiceId, invC.id));
+    expect(lineC.category).toBe("food");
+  });
+});

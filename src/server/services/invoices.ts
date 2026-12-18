@@ -180,6 +180,7 @@ export async function applyExtraction(db: Db, invoiceId: string, extraction: Ext
         updatedAt: new Date(),
       })
       .where(eq(invoices.id, inv.id));
+    if (vendorId) await fillKnownCategories(tx, inv.organizationId, vendorId, [inv.id]);
   });
 }
 
@@ -451,7 +452,10 @@ export async function saveInvoiceReview(db: Db, ctx: LocationContext, invoiceId:
       .where(eq(invoices.id, inv.id))
       .returning();
     await audit(tx, ctx, "invoice.edited", "invoice", inv.id, { version: updated.version });
-    if (vendorId) await linkMatchingDrafts(tx, ctx, vendorId, inv.vendorNameRaw, inv.id);
+    if (vendorId) {
+      await fillKnownCategories(tx, ctx.organizationId, vendorId, [inv.id]);
+      await linkMatchingDrafts(tx, ctx, vendorId, inv.vendorNameRaw, inv.id);
+    }
     return updated;
   });
 }
@@ -498,7 +502,10 @@ async function linkMatchingDrafts(tx: DbOrTx, ctx: LocationContext, vendorId: st
       })
       .where(and(eq(invoices.id, c.id), eq(invoices.status, "needs_review"), sql`${invoices.vendorId} is null`));
   }
-  if (matches.length) await audit(tx, ctx, "invoice.vendor_linked", "vendor", vendorId, { invoices: matches.length });
+  if (matches.length) {
+    await fillKnownCategories(tx, ctx.organizationId, vendorId, matches.map((m) => m.id));
+    await audit(tx, ctx, "invoice.vendor_linked", "vendor", vendorId, { invoices: matches.length });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -641,6 +648,8 @@ export async function approveAndPostInvoice(
       stockMovements: stock.posted,
       stockProblems: stock.problems,
     });
+    // Categories chosen here now fill the same products on this vendor's other open drafts.
+    await fillKnownCategories(tx, ctx.organizationId, inv.vendorId);
     return posted;
   });
 }
@@ -912,4 +921,42 @@ export async function deleteInvoiceUploads(db: Db, storage: Storage, ctx: Locati
     }
   }
   return { filesDeleted, invoicesDeleted, skipped };
+}
+
+/**
+ * Fill in categories nobody has chosen yet on open drafts from a vendor, from what
+ * was chosen before for the same product: first the saved vendor SKU, then (for
+ * lines without a SKU) the most recent posted line with the same description.
+ * Never overwrites a category already on a line. Returns how many lines it filled.
+ */
+export async function fillKnownCategories(tx: DbOrTx, organizationId: string, vendorId: string, invoiceIds?: string[]) {
+  if (invoiceIds && invoiceIds.length === 0) return 0;
+  const onlyThese = invoiceIds ? sql`and i.id in (${sql.join(invoiceIds.map((id) => sql`${id}::uuid`), sql`, `)})` : sql``;
+  const bySku = await tx.execute(sql`
+    update invoice_lines l
+       set category = vp.category, vendor_product_id = vp.id, updated_at = now()
+      from invoices i, vendor_products vp
+     where l.invoice_id = i.id
+       and i.organization_id = ${organizationId} and i.vendor_id = ${vendorId}
+       and i.status in ('needs_review', 'duplicate') ${onlyThese}
+       and l.category is null and l.sku is not null
+       and vp.vendor_id = ${vendorId} and vp.organization_id = ${organizationId} and vp.sku = l.sku
+  `);
+  const byDescription = await tx.execute(sql`
+    update invoice_lines l
+       set category = src.category, updated_at = now()
+      from invoices i,
+           (select distinct on (lower(btrim(pl.description))) lower(btrim(pl.description)) as d, pl.category
+              from invoice_lines pl
+              join invoices pi on pi.id = pl.invoice_id
+             where pi.organization_id = ${organizationId} and pi.vendor_id = ${vendorId} and pi.status = 'posted'
+               and pl.category is not null and pl.description is not null and not pl.removed
+             order by lower(btrim(pl.description)), pi.updated_at desc) src
+     where l.invoice_id = i.id
+       and i.organization_id = ${organizationId} and i.vendor_id = ${vendorId}
+       and i.status in ('needs_review', 'duplicate') ${onlyThese}
+       and l.category is null and l.description is not null
+       and lower(btrim(l.description)) = src.d
+  `);
+  return (bySku.rowCount ?? 0) + (byDescription.rowCount ?? 0);
 }
