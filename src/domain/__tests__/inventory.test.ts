@@ -69,6 +69,9 @@ describe("pack sizes", () => {
     ["5 GAL", "1", "5", "gal", false],
     ["6/#10", "6", "1", "#10 can", false],
     ["10-12 lb", "1", "11", "lb", true],
+    ["4/1 GA", "4", "1", "gal", false],
+    ["4/3 LT", "4", "3", "l", false],
+    ["500/5.5 GM", "500", "5.5", "g", false],
   ];
   it.each(cases)("parses %s", (raw, count, size, unit, cw) => {
     const p = parsePackSize(raw)!;

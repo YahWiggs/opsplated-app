@@ -35,19 +35,19 @@ const FACTORS: Record<string, { dim: Dimension; factor: string }> = {
 };
 
 const SYNONYMS: Record<string, string> = {
-  gram: "g", grams: "g", gr: "g",
+  gram: "g", grams: "g", gr: "g", gm: "g",
   kilogram: "kg", kilograms: "kg", kgs: "kg",
   ounce: "oz", ounces: "oz", "wt oz": "oz",
   pound: "lb", pounds: "lb", lbs: "lb", "#": "lb",
   milliliter: "ml", milliliters: "ml", millilitre: "ml", millilitres: "ml",
-  liter: "l", liters: "l", litre: "l", litres: "l", ltr: "l",
+  liter: "l", liters: "l", litre: "l", litres: "l", ltr: "l", lt: "l",
   teaspoon: "tsp", teaspoons: "tsp", t: "tsp",
   tablespoon: "tbsp", tablespoons: "tbsp", tbs: "tbsp", tbl: "tbsp",
   floz: "fl oz", "fl. oz": "fl oz", "fluid ounce": "fl oz", "fluid ounces": "fl oz",
   cups: "cup", c: "cup",
   pint: "pt", pints: "pt",
   quart: "qt", quarts: "qt",
-  gallon: "gal", gallons: "gal",
+  gallon: "gal", gallons: "gal", ga: "gal",
   ea: "each", ct: "each", count: "each", pc: "each", pcs: "each", piece: "each", pieces: "each", unit: "each", units: "each",
   dozen: "dz", doz: "dz",
 };

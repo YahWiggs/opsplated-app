@@ -36,6 +36,13 @@
       "when": 1797541224061,
       "tag": "0004_p2_guards",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797565994340,
+      "tag": "0005_p2_franchise_templates",
+      "breakpoints": true
     }
   ]
 }

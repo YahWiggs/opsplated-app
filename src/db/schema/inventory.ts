@@ -345,3 +345,39 @@ export const itemSalesLines = pgTable(
     index("item_sales_lines_alias_idx").on(t.organizationId, t.alias),
   ],
 );
+
+// ---------------------------------------------------------------------------
+// Franchise recipe sets
+// ---------------------------------------------------------------------------
+
+export interface FranchiseTemplateIngredient {
+  name: string;
+  category: string;
+  baseUnit: string;
+  densityGPerMl: string | null;
+  eachWeightG: string | null;
+  customUnits: Record<string, string>;
+  /** Distributor item number used to link a store's purchased products automatically. */
+  itemNumber: string | null;
+  /** Pack notation for that item, e.g. "4/5 LB", used when linking. */
+  pack: string | null;
+}
+
+/**
+ * Brand-wide starter catalogs (ingredients + recipes) that a store can copy into its own
+ * organization. Platform-level, not tenant data: applying one copies rows into the tenant,
+ * and nothing in a tenant ever points back here. Content is uploaded by platform admins
+ * and never lives in the code repository.
+ */
+export const franchiseTemplates = pgTable("franchise_templates", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  key: text("key").notNull().unique(),
+  name: text("name").notNull(),
+  ingredients: jsonb("ingredients").$type<FranchiseTemplateIngredient[]>().notNull().default([]),
+  recipesCsv: text("recipes_csv").notNull().default(""),
+  version: integer("version").notNull().default(1),
+  active: boolean("active").notNull().default(true),
+  updatedBy: text("updated_by").references(() => user.id),
+  createdAt: created(),
+  updatedAt: updated(),
+});

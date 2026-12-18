@@ -2,6 +2,7 @@
 import { refresh } from "next/cache";
 import { isAppError } from "@/server/errors";
 import { addRecipeVersion, createMenuItem, createModifier, createRecipe, RecipeVersionInput, setMenuItemRecipe } from "@/server/services/recipes";
+import { applyTemplate } from "@/server/services/franchiseTemplates";
 import { requireLocationCtx } from "@/server/session";
 
 export type RecipeActionResult = { ok: true; id?: string; message?: string } | { ok: false; message: string } | null;
@@ -61,6 +62,23 @@ export async function setMenuItemRecipeAction(locationId: string, menuItemId: st
     await setMenuItemRecipe(db, ctx, menuItemId, recipeId);
     refresh();
     return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+export async function applyFranchiseTemplateAction(locationId: string, key: string): Promise<RecipeActionResult> {
+  const { ctx, db } = await requireLocationCtx(locationId, "inventory:manage");
+  try {
+    const r = await applyTemplate(db, ctx, key);
+    refresh();
+    const parts = [
+      `Added ${r.ingredientsCreated} ingredients${r.ingredientsExisting ? ` (${r.ingredientsExisting} you already had)` : ""}`,
+      `${r.recipesCreated} recipes${r.recipesSkipped ? ` (${r.recipesSkipped} already saved)` : ""}`,
+      `linked ${r.productsLinked} purchased products`,
+    ];
+    const notLinked = r.productsNotLinked.length ? ` ${r.productsNotLinked.length} products need linking by hand: ${r.productsNotLinked.slice(0, 5).map((p) => `${p.description} (${p.reason})`).join("; ")}.` : "";
+    return { ok: true, message: parts.join(", ") + "." + notLinked };
   } catch (e) {
     return fail(e);
   }

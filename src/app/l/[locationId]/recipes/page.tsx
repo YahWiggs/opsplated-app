@@ -7,10 +7,15 @@ import { usd } from "@/lib/format";
 import { unitChoicesFor } from "@/lib/units";
 import { can } from "@/server/access";
 import { listIngredients, unitsOf } from "@/server/services/inventory";
+import { isPlatformAdmin, listTemplates } from "@/server/services/franchiseTemplates";
 import { listMenuItems, listModifiers, listRecipes } from "@/server/services/recipes";
 import { requireLocationCtx } from "@/server/session";
 import { Uploader } from "@/components/Uploader";
+import { ApplyFranchiseSet } from "./FranchiseSets";
 import { MenuItemRecipeSelect, NewMenuItemForm, NewModifierForm } from "./MenuAndModifiers";
+
+// Adding a franchise recipe set can take a while on a cold database.
+export const maxDuration = 300;
 
 export const metadata: Metadata = { title: "Recipes" };
 
@@ -19,7 +24,8 @@ export default async function Recipes({ params }: PageProps<"/l/[locationId]/rec
   const { ctx, db } = await requireLocationCtx(locationId);
   const [loc] = await db.select().from(locations).where(eq(locations.id, ctx.locationId));
   const today = businessDate(new Date(), loc.timezone, loc.businessDayCutoff);
-  const [rs, items, mods, ings] = await Promise.all([listRecipes(db, ctx, today), listMenuItems(db, ctx), listModifiers(db, ctx), listIngredients(db, ctx)]);
+  const [rs, items, mods, ings, sets] = await Promise.all([listRecipes(db, ctx, today), listMenuItems(db, ctx), listModifiers(db, ctx), listIngredients(db, ctx), listTemplates(db)]);
+  const admin = isPlatformAdmin(ctx.userId);
   const manage = can(ctx.role, "inventory:manage");
   const menuRecipes = rs.filter((r) => r.kind === "menu").map((r) => ({ id: r.id, name: r.name }));
   const ingName = new Map(ings.map((i) => [i.id, i.name]));
@@ -83,6 +89,32 @@ export default async function Recipes({ params }: PageProps<"/l/[locationId]/rec
         </ul>
       )}
       {manage && <NewModifierForm locationId={locationId} ingredients={ings.map((i) => ({ id: i.id, name: i.name, units: unitChoicesFor({ ...unitsOf(i), displayUnit: i.displayUnit }) }))} />}
+      {manage && (sets.length > 0 || admin) && (
+        <>
+          <h2>Franchise recipe sets</h2>
+          <div className="card stack">
+            <p className="small muted">
+              Start from your brand&apos;s ingredients and recipes instead of typing them in. Adding a set never changes recipes you already have,
+              and it links purchased products by distributor item number. Run it again after new invoices to link more products.
+            </p>
+            {sets.length === 0 && <span className="muted small">No recipe sets yet.</span>}
+            {sets.map((t) => (
+              <div key={t.id} className="stack">
+                <b>{t.name}</b>
+                <span className="small muted">{t.ingredientCount} ingredients · {t.recipeCount} recipes · version {t.version}</span>
+                {t.recipeCount > 0 && <ApplyFranchiseSet locationId={locationId} setKey={t.key} name={t.name} hasRecipes={rs.length > 0} />}
+              </div>
+            ))}
+            {admin && (
+              <details>
+                <summary className="small">Upload or update a recipe set (platform admin)</summary>
+                <p className="small muted">Upload the ingredient list first, then the recipe CSV. Uploading again replaces that file and bumps the version.</p>
+                <Uploader endpoint={`/api/locations/${locationId}/franchise-templates`} accept=".csv" extraFields={{ key: "schlotzskys", name: "Schlotzsky's" }} label="Upload Schlotzsky's set files" />
+              </details>
+            )}
+          </div>
+        </>
+      )}
       {manage && (
         <>
           <h2>Import recipes</h2>
