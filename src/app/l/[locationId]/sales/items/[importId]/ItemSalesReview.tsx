@@ -88,23 +88,15 @@ export function NameMapper({ locationId, rows, options, canMap }: { locationId: 
                 <td className="num small muted">{r.runningPct === null ? "—" : `${r.runningPct.toFixed(1)}%`}</td>
                 <td>
                   {canMap ? (
-                    <select
-                      key={r.target ?? "none"}
-                      aria-label={`Map ${r.rawName}`}
-                      defaultValue={r.target ?? ""}
+                    <TargetPicker
+                      row={r}
+                      options={options}
                       disabled={pending}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        if (!v) return;
+                      onPick={(v) => {
                         if (v === "create:") run(() => createMenuItemsAction(locationId, [r.rawName]));
                         else run(() => mapNameAction(locationId, r.rawName, v));
                       }}
-                      style={{ borderColor: r.target ? undefined : "var(--warn)" }}
-                    >
-                      <option value="">Not linked</option>
-                      {!r.target && <option value="create:">+ Create menu item &quot;{r.rawName}&quot;</option>}
-                      {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                    </select>
+                    />
                   ) : (r.label ?? <span className="pill warn">Not linked</span>)}
                 </td>
               </tr>
@@ -114,6 +106,47 @@ export function NameMapper({ locationId, rows, options, canMap }: { locationId: 
       </div>
       {err && <p className="notice bad" role="alert">{err}</p>}
     </div>
+  );
+}
+
+/**
+ * The full option list (every menu item and modifier) is only rendered for the row
+ * being edited. Rendering it on every row made long product mixes slow.
+ */
+function TargetPicker({ row, options, disabled, onPick }: { row: NameRow; options: { value: string; label: string }[]; disabled: boolean; onPick: (value: string) => void }) {
+  const [open, setOpen] = useState(false);
+  if (!open) {
+    return (
+      <button
+        type="button"
+        className={`btn secondary small${row.target ? "" : " warn"}`}
+        style={{ borderColor: row.target ? undefined : "var(--warn)", textAlign: "left", maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+        aria-label={`Change what ${row.rawName} counts as`}
+        disabled={disabled}
+        onClick={() => setOpen(true)}
+      >
+        {row.label ?? "Not linked"} ▾
+      </button>
+    );
+  }
+  return (
+    <select
+      autoFocus
+      aria-label={`Map ${row.rawName}`}
+      defaultValue={row.target ?? ""}
+      disabled={disabled}
+      onBlur={() => setOpen(false)}
+      onChange={(e) => {
+        const v = e.target.value;
+        setOpen(false);
+        if (v) onPick(v);
+      }}
+      style={{ borderColor: row.target ? undefined : "var(--warn)" }}
+    >
+      <option value="">Not linked</option>
+      {!row.target && <option value="create:">+ Create menu item &quot;{row.rawName}&quot;</option>}
+      {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+    </select>
   );
 }
 
