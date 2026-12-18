@@ -29,6 +29,16 @@ export interface WeekRow {
   rolling12: SerializedMetric;
 }
 
+/** Purchasing ratio over one multi-day POS period, on its own dates (never split into weeks). */
+export interface PeriodRow {
+  start: string;
+  end: string;
+  purchases: string;
+  sales: string | null;
+  pendingInvoices: number;
+  ratio: SerializedMetric;
+}
+
 export interface SerializedMetric {
   value: string | null;
   status: Metric["status"];
@@ -137,8 +147,33 @@ export async function purchasingDashboard(db: DbOrTx, ctx: LocationContext, opts
     ? await db.select({ id: vendors.id, name: vendors.name }).from(vendors).where(and(eq(vendors.organizationId, ctx.organizationId), inArray(vendors.id, [...byVendor.keys()])))
     : [];
 
+  // Multi-day POS periods (e.g. QU's 15-day Summary Report) don't fit inside a week,
+  // so they get their own purchasing ratio over their own dates.
+  const lookback = addDays(today, -186);
+  const longPeriods = await db
+    .select()
+    .from(salesPeriods)
+    .where(and(eq(salesPeriods.locationId, ctx.locationId), eq(salesPeriods.organizationId, ctx.organizationId), eq(salesPeriods.active, true), eq(salesPeriods.granularity, "period"), gte(salesPeriods.endDate, lookback), lte(salesPeriods.endDate, today)));
+  let periodRows: PeriodRow[] = [];
+  if (longPeriods.length) {
+    const pFrom = longPeriods.reduce((m, p) => (p.startDate < m ? p.startDate : m), longPeriods[0].startDate);
+    const pPostings = await db
+      .select({ date: purchasePostings.businessDate, category: purchasePostings.category, amount: purchasePostings.amount })
+      .from(purchasePostings)
+      .where(and(eq(purchasePostings.locationId, ctx.locationId), eq(purchasePostings.organizationId, ctx.organizationId), gte(purchasePostings.businessDate, pFrom), lte(purchasePostings.businessDate, today)));
+    periodRows = longPeriods
+      .sort((a, b) => (a.startDate < b.startDate ? 1 : -1))
+      .map((p) => {
+        const purchases = pPostings.filter((x) => x.date >= p.startDate && x.date <= p.endDate && categories.includes(x.category)).reduce((s, x) => s.plus(x.amount), ZERO);
+        const pendingInvoices = pending.filter((x) => x.date && x.date >= p.startDate && x.date <= p.endDate).reduce((s, x) => s + x.n, 0);
+        const ratio = purchasingRatio({ purchases, sales: p.netFoodSales === null ? ZERO : D(p.netFoodSales), salesComplete: p.netFoodSales !== null, purchasesComplete: pendingInvoices === 0, partial: false });
+        return { start: p.startDate, end: p.endDate, purchases: purchases.toFixed(2), sales: p.netFoodSales === null ? null : D(p.netFoodSales).toFixed(2), pendingInvoices, ratio: ser(ratio) };
+      });
+  }
+
   const reviewQueue = pending.reduce((s, p) => s + p.n, 0);
   return {
+    periods: periodRows,
     generatedAt: new Date().toISOString(),
     today,
     location: { id: loc.id, name: loc.name, timezone: loc.timezone, weekStart: loc.weekStart, cogsCategories: categories, foodTargetPercent: loc.foodTargetPercent },

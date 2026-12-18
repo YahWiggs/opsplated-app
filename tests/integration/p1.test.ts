@@ -256,6 +256,9 @@ describe("QU Summary Report import", () => {
     });
     const dayDetail = await getSalesReport(db, ownerB, day.id);
     expect(dayDetail.conflicts.map((c) => c.kind)).toEqual(["daily_inside_weekly"]);
+    const dash = await purchasingDashboard(db, ownerB, { weeks: 4, now: new Date("2026-12-16T15:00:00Z") });
+    expect(dash.periods).toHaveLength(1);
+    expect(dash.periods[0]).toMatchObject({ start: "2026-11-01", end: "2026-11-15", sales: "18750.00" });
   });
 });
 
