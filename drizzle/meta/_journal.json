@@ -43,6 +43,13 @@
       "when": 1797565994340,
       "tag": "0005_p2_franchise_templates",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797567798624,
+      "tag": "0006_p2_sales_period",
+      "breakpoints": true
     }
   ]
 }

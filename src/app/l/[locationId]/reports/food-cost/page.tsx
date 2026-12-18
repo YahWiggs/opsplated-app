@@ -59,7 +59,7 @@ export default async function FoodCost({ params }: PageProps<"/l/[locationId]/re
             </div>
             {[...p.cogs.warnings, ...p.actualPercent.warnings].length > 0 && <p className="notice warn">{[...new Set([...p.cogs.warnings, ...p.actualPercent.warnings])].join(" ")}</p>}
             {p.missingSalesDates.length > 0 && <p className="notice warn">No sales report for {p.missingSalesDates.map(shortDate).join(", ")}.</p>}
-            {p.misalignedWeeklyReports > 0 && <p className="notice warn">A weekly sales report does not line up with these count dates. Weekly totals are never split, so count on the last day of your sales week.</p>}
+            {p.misalignedWeeklyReports > 0 && <p className="notice warn">A weekly or multi-day sales report does not line up with these count dates. Those totals are never split into days, so count on the last day of the sales period.</p>}
             {(p.theoretical.unmappedNames.length > 0 || p.theoretical.noRecipeItems.length > 0 || p.theoretical.missingCostIngredients.length > 0 || p.theoretical.warnings.length > 0 || p.theoretical.missingItemSalesDates.length > 0) && (
               <details>
                 <summary>What is missing from theoretical cost</summary>

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { StatusPill, shortDate, usd } from "@/lib/format";
+import { StatusPill, shortDate, usd, periodLabel } from "@/lib/format";
 import { can } from "@/server/access";
 import { getSalesReport } from "@/server/services/sales";
 import { requireLocationCtx } from "@/server/session";
@@ -10,8 +10,8 @@ export const metadata: Metadata = { title: "Sales report" };
 
 const KIND: Record<string, string> = {
   same_period: "The same period is already approved.",
-  daily_inside_weekly: "A weekly report already covers this day.",
-  weekly_covers_daily: "Daily reports already cover days in this week.",
+  daily_inside_weekly: "A weekly or multi-day report already covers this day.",
+  weekly_covers_daily: "Daily reports already cover days in this period.",
   partial: "Overlaps an approved report.",
 };
 
@@ -35,9 +35,9 @@ export default async function SalesReport({ params }: PageProps<"/l/[locationId]
       )}
       {comparisons.length > 0 && (
         <div className="card stack">
-          <h3>Weekly vs daily check</h3>
+          <h3>Period vs daily check</h3>
           <table>
-            <thead><tr><th>Week</th><th className="num">Weekly total</th><th className="num">Days ({"sum"})</th><th className="num">Difference</th><th></th></tr></thead>
+            <thead><tr><th>Period</th><th className="num">Period total</th><th className="num">Days ({"sum"})</th><th className="num">Difference</th><th></th></tr></thead>
             <tbody>{comparisons.map((c, i) => (
               <tr key={i}><td>{c.week}</td><td className="num">{usd(c.weekNetSales)}</td><td className="num">{usd(c.daysSum)} <span className="muted small">({c.daysPresent} days)</span></td><td className="num">{usd(c.difference)}</td><td>{c.matches ? <span className="pill ok">Matches</span> : <span className="pill bad">Differs</span>}</td></tr>
             ))}</tbody>
@@ -50,7 +50,7 @@ export default async function SalesReport({ params }: PageProps<"/l/[locationId]
           <tbody>
             {periods.map((p) => (
               <tr key={p.id}>
-                <td>{p.granularity === "weekly" ? `Week ${shortDate(p.startDate)}–${shortDate(p.endDate)}` : shortDate(p.startDate)}</td>
+                <td>{periodLabel(p)}</td>
                 <td className="num">{usd(p.netFoodSales)}</td><td className="num">{usd(p.netBeverageSales)}</td><td className="num">{usd(p.netOtherSales)}</td>
                 <td className="num"><b>{usd(p.netSales)}</b></td><td className="num">{usd(p.discounts)}</td><td className="num">{usd(p.refunds)}</td>
                 <td className="num muted">{usd(p.tax)}</td><td className="num muted">{usd(p.tips)}</td><td className="num muted">{usd(p.giftCardSold)}</td>

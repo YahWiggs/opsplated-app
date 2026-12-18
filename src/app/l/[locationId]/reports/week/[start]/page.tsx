@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { shortDate, usd } from "@/lib/format";
+import { shortDate, usd, periodLabel } from "@/lib/format";
 import { sum } from "@/domain/money";
 import { can } from "@/server/access";
 import { weekDetail } from "@/server/services/reports";
@@ -41,7 +41,7 @@ export default async function Week({ params }: PageProps<"/l/[locationId]/report
             {d.periods.length === 0 && <tr><td colSpan={5} className="muted">No approved sales this week.</td></tr>}
             {d.periods.map((p) => (
               <tr key={p.id}>
-                <td>{p.granularity === "weekly" ? `Week ${shortDate(p.startDate)}–${shortDate(p.endDate)}` : shortDate(p.startDate)}</td>
+                <td>{periodLabel(p)}</td>
                 <td className="num">{usd(p.netFoodSales)}</td><td className="num">{usd(p.netBeverageSales)}</td><td className="num">{usd(p.netSales)}</td>
                 <td><Link href={`/l/${locationId}/sales/${p.reportId}`}>Open</Link></td>
               </tr>

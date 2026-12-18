@@ -25,12 +25,13 @@ export default async function Sales({ params }: PageProps<"/l/[locationId]/sales
           <Uploader
             endpoint={`/api/locations/${locationId}/sales`}
             accept=".csv,.xlsx"
-            label="Upload a daily or weekly sales summary"
+            label="Upload a sales summary (daily, weekly, or a QU Summary Report)"
             next={{ key: "report", prefix: `/l/${locationId}/sales` }}
           />
           <p className="small muted">
             Use the <a href={`/api/locations/${locationId}/sales/template`}>OpsPlated sales template (CSV)</a>. One row per day, or one row per week with a start and end date.
-            Weekly totals stay weekly. We never split them into days. Direct QU POS imports come once we have sample exports to test against.
+            QU POS: export the Summary Report as CSV and upload it as is. It imports as one period for its date range.
+            Weekly and multi-day totals stay as one block. We never split them into days. For daily food cost, run the QU Summary Report one day at a time.
           </p>
           <ManualSalesForm locationId={locationId} />
         </>

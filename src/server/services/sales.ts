@@ -15,14 +15,15 @@ import {
   OverlapConflict,
   reconcileWeekAgainstDays,
 } from "@/domain/sales/sales";
+import { isQuSummaryReport, parseQuSummaryReport } from "@/domain/sales/quSummary";
 import { parseCsvTable, parseXlsxTable } from "@/domain/spreadsheets";
 import { audit, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
 import type { Storage } from "../storage";
 
 /**
- * Sales summary imports. The OpsPlated CSV template is the supported format
- * until real QU POS exports are available to build a dedicated mapping.
+ * Sales summary imports: the OpsPlated CSV template, and the QU POS
+ * "Summary Report" CSV (one multi-day period, see domain/sales/quSummary).
  */
 
 export const SALES_TEMPLATE_COLUMNS = [
@@ -197,9 +198,22 @@ export async function importSalesFile(
     .where(and(eq(documents.locationId, ctx.locationId), eq(documents.kind, "sales"), eq(documents.sha256, sha256)));
   if (dupe) throw new AppError("duplicate", "This exact sales file was already uploaded.");
 
-  const known = [...SALES_TEMPLATE_COLUMNS, ...Object.keys(ALIASES)];
-  const table = check.type === "csv" ? parseCsvTable(file.bytes, known) : await parseXlsxTable(file.bytes, known);
-  const parsed = parseSalesTable(table.headers, table.rows, table.firstRowNumber, opts);
+  let parsed: ParsedSalesRow[];
+  if (check.type === "csv" && isQuSummaryReport(file.bytes)) {
+    // QU Summary Report: one multi-day period, never split into days.
+    try {
+      const qu = parseQuSummaryReport(file.bytes);
+      const raw: Record<string, string> = { format: "QU Summary Report" };
+      for (const g of qu.groups) raw[`item group: ${g.name}`] = `${g.amount} (${g.bucket})`;
+      parsed = [{ sourceRow: 1, normalized: qu.normalized, errors: [], raw }];
+    } catch (e) {
+      throw new AppError("bad_request", `This QU Summary Report could not be read: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  } else {
+    const known = [...SALES_TEMPLATE_COLUMNS, ...Object.keys(ALIASES)];
+    const table = check.type === "csv" ? parseCsvTable(file.bytes, known) : await parseXlsxTable(file.bytes, known);
+    parsed = parseSalesTable(table.headers, table.rows, table.firstRowNumber, opts);
+  }
   const bad = parsed.filter((p) => p.errors.length);
   if (bad.length) {
     throw new AppError("bad_request", "Some rows could not be read. Fix them and upload again.", {

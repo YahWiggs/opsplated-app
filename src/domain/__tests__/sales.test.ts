@@ -32,7 +32,9 @@ describe("summary normalization", () => {
   });
 
   it("rejects periods that are neither a day nor a week", () => {
-    expect(() => granularityOf("2026-12-01", "2026-12-03")).toThrow();
+    expect(granularityOf("2026-12-01", "2026-12-03")).toBe("period");
+    expect(granularityOf("2026-08-17", "2026-08-31")).toBe("period");
+    expect(() => granularityOf("2026-08-01", "2026-09-15")).toThrow();
   });
 
   it("warns when there is no food split", () => {

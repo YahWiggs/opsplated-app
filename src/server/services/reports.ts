@@ -79,9 +79,9 @@ export async function purchasingDashboard(db: DbOrTx, ctx: LocationContext, opts
     let foodMissing = false;
     for (const p of periods) {
       if (p.endDate < w.start || p.startDate > w.end) continue;
-      if (p.granularity === "weekly" && (p.startDate !== w.start || p.endDate !== w.end)) {
+      if (p.granularity !== "daily" && (p.startDate < w.start || p.endDate > w.end)) {
         misaligned++;
-        continue; // never split a weekly report across weeks
+        continue; // never split a weekly or multi-day report across weeks
       }
       if (p.netFoodSales === null) foodMissing = true;
       else sales = sales!.plus(p.netFoodSales);
