@@ -225,6 +225,7 @@ export async function listInvoices(db: DbOrTx, ctx: LocationContext, opts: { sta
       createdAt: invoices.createdAt,
       fileName: documents.originalName,
       uploadedBy: documents.uploadedBy,
+      documentId: invoices.documentId,
       fileInvoiceCount: sql<number>`(select count(*)::int from ${invoices} f where f.document_id = ${documents.id})`,
     })
     .from(invoices)
@@ -868,4 +869,47 @@ export async function deleteInvoiceUpload(db: Db, storage: Storage, ctx: Locatio
   // The database no longer points at the file; removing the object itself is best effort.
   await storage.delete(removed.storageKey).catch((e) => console.error("[storage] delete failed", removed.storageKey, e));
   return { drafts: removed.drafts, fileName: removed.fileName };
+}
+
+/** Most invoices one bulk delete may name. */
+export const MAX_BULK_DELETE = 200;
+
+/**
+ * Delete the uploads behind several invoices (e.g. a batch uploaded by mistake).
+ * Each file is deleted on its own, with the same rules as a single delete; files
+ * that can't be deleted are skipped and reported, never partly removed.
+ */
+export async function deleteInvoiceUploads(db: Db, storage: Storage, ctx: LocationContext, invoiceIds: string[]) {
+  requirePermission(ctx, "invoice:upload");
+  const ids = [...new Set(invoiceIds)];
+  if (ids.length > MAX_BULK_DELETE) throw new AppError("bad_request", `Select ${MAX_BULK_DELETE} or fewer invoices at a time.`);
+  // Resolve each invoice to its file first, so several invoices from one file delete it once.
+  const rows = ids.length
+    ? await db
+        .select({ id: invoices.id, documentId: invoices.documentId })
+        .from(invoices)
+        .where(and(inArray(invoices.id, ids.filter((i) => /^[0-9a-f-]{36}$/i.test(i))), eq(invoices.organizationId, ctx.organizationId), eq(invoices.locationId, ctx.locationId)))
+    : [];
+  const byDocument = new Map<string, string>();
+  for (const r of rows) if (!byDocument.has(r.documentId)) byDocument.set(r.documentId, r.id);
+
+  let filesDeleted = 0;
+  let invoicesDeleted = 0;
+  const skipped: { fileName: string | null; reason: string }[] = [];
+  for (const invoiceId of byDocument.values()) {
+    try {
+      const r = await deleteInvoiceUpload(db, storage, ctx, invoiceId);
+      filesDeleted++;
+      invoicesDeleted += r.drafts;
+    } catch (e) {
+      if (!(e instanceof AppError)) throw e;
+      const [doc] = await db
+        .select({ name: documents.originalName })
+        .from(documents)
+        .innerJoin(invoices, eq(invoices.documentId, documents.id))
+        .where(eq(invoices.id, invoiceId));
+      skipped.push({ fileName: doc?.name ?? null, reason: e.message });
+    }
+  }
+  return { filesDeleted, invoicesDeleted, skipped };
 }

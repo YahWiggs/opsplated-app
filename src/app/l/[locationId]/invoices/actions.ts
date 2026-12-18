@@ -4,7 +4,7 @@ import { after } from "next/server";
 import { getDb } from "@/db/client";
 import { requeueExtraction, runPendingJobs } from "@/server/jobs";
 import { isAppError } from "@/server/errors";
-import { approveAndPostInvoice, deleteInvoiceUpload, reopenInvoice, rereadInvoiceDocument, rereadUntouchedDocuments, ReviewInput, saveInvoiceReview } from "@/server/services/invoices";
+import { approveAndPostInvoice, deleteInvoiceUpload, deleteInvoiceUploads, reopenInvoice, rereadInvoiceDocument, rereadUntouchedDocuments, ReviewInput, saveInvoiceReview } from "@/server/services/invoices";
 import { requireLocationCtx } from "@/server/session";
 import { getStorage } from "@/server/storage";
 
@@ -85,4 +85,18 @@ export async function deleteUploadAction(locationId: string, invoiceId: string):
     await deleteInvoiceUpload(db, getStorage(), ctx, invoiceId);
     return { ok: true };
   });
+}
+
+export async function deleteUploadsAction(
+  locationId: string,
+  invoiceIds: string[],
+): Promise<ActionResult & { filesDeleted?: number; invoicesDeleted?: number; skipped?: { fileName: string | null; reason: string }[] }> {
+  let result: Awaited<ReturnType<typeof deleteInvoiceUploads>> | undefined;
+  const r = await guard(async () => {
+    const { ctx, db } = await requireLocationCtx(locationId, "invoice:upload");
+    if (!Array.isArray(invoiceIds) || invoiceIds.some((i) => typeof i !== "string")) return { ok: false, message: "Invalid selection." };
+    result = await deleteInvoiceUploads(db, getStorage(), ctx, invoiceIds);
+    return { ok: true };
+  });
+  return r.ok && result ? { ...r, ...result } : r;
 }

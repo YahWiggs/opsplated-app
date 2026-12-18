@@ -10,6 +10,7 @@ import { createOrganizationWithLocation } from "@/server/services/onboarding";
 import {
   approveAndPostInvoice,
   deleteInvoiceUpload,
+  deleteInvoiceUploads,
   findRereadableDocuments,
   getInvoiceForReview,
   rereadInvoiceDocument,
@@ -177,5 +178,24 @@ describe("deleting a mistaken upload", () => {
     const all = await db.select().from(invoices).where(eq(invoices.status, "posted"));
     expect(all.length).toBeGreaterThan(0);
     await expect(deleteInvoiceUpload(db, storage, owner, all[0].id)).rejects.toBeInstanceOf(AppError);
+  });
+});
+
+describe("bulk delete", () => {
+  it("deletes each selected file once and skips files that can't be deleted", async () => {
+    const one = await uploadInvoiceDocument(db, storage, owner, { bytes: Buffer.concat([csv, Buffer.from("\n\n\n\n")]), name: "batch-1.csv" });
+    const two = await uploadInvoiceDocument(db, storage, owner, { bytes: Buffer.from("Invoice #,Vendor,Description,Qty,Unit Price,Extended\nZ-9,Bulk Produce,TEST BEET,1,1.00,1.00\n"), name: "batch-2.csv" });
+    await runPendingJobs(db, storage);
+    const oneDrafts = await fileInvoices(one.documentId);
+    const [twoDraft] = await fileInvoices(two.documentId);
+    const [posted] = await db.select().from(invoices).where(eq(invoices.status, "posted"));
+
+    const res = await deleteInvoiceUploads(db, storage, owner, [...oneDrafts.map((d) => d.id), twoDraft.id, posted.id]);
+    expect(res.filesDeleted).toBe(2);
+    expect(res.invoicesDeleted).toBe(oneDrafts.length + 1);
+    expect(res.skipped).toHaveLength(1);
+    expect(await fileInvoices(one.documentId)).toHaveLength(0);
+    expect(await fileInvoices(two.documentId)).toHaveLength(0);
+    expect((await db.select().from(invoices).where(eq(invoices.id, posted.id)))[0].status).toBe("posted");
   });
 });
