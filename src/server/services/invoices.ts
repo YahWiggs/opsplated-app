@@ -20,7 +20,7 @@ import { DraftHeader, DraftLine, reconcileInvoice } from "@/domain/invoices/reco
 import { TEMPLATES_UPDATED_AT } from "@/domain/invoices/tabularExtractor";
 import { assertTransition, ExtractedInvoice, InvoiceStatus } from "@/domain/invoices/types";
 import { D, parseAmount, ZERO } from "@/domain/money";
-import { audit, LocationContext, requirePermission } from "../access";
+import { audit, can, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
 import { postInvoiceReceipts, reverseMovements } from "./inventory";
 import type { Storage } from "../storage";
@@ -224,6 +224,8 @@ export async function listInvoices(db: DbOrTx, ctx: LocationContext, opts: { sta
       isCreditMemo: invoices.isCreditMemo,
       createdAt: invoices.createdAt,
       fileName: documents.originalName,
+      uploadedBy: documents.uploadedBy,
+      fileInvoiceCount: sql<number>`(select count(*)::int from ${invoices} f where f.document_id = ${documents.id})`,
     })
     .from(invoices)
     .innerJoin(documents, eq(documents.id, invoices.documentId))
@@ -265,7 +267,7 @@ export async function getInvoiceForReview(db: DbOrTx, storage: Storage, ctx: Loc
     invoice: inv,
     lines,
     vendors: vendorList,
-    document: { name: doc.originalName, mime: doc.mime, storageKey: doc.storageKey, url: await storage.signedUrl(doc.storageKey, 600), invoiceCount: fromSameFile },
+    document: { name: doc.originalName, uploadedBy: doc.uploadedBy, mime: doc.mime, storageKey: doc.storageKey, url: await storage.signedUrl(doc.storageKey, 600), invoiceCount: fromSameFile },
     reconciliation: {
       ...reconciliation,
       computedSubtotal: reconciliation.computedSubtotal.toFixed(2),
@@ -698,6 +700,12 @@ export async function reopenInvoice(db: Db, ctx: LocationContext, invoiceId: str
 /** Invoice statuses that have touched the ledgers; their file can't be re-read until they are reopened. */
 const LOCKED_STATUSES: InvoiceStatus[] = ["approved", "posted"];
 
+/** Whether the delete-upload control should be offered for this invoice (the server re-checks everything). */
+export function canOfferUploadDelete(ctx: LocationContext, status: InvoiceStatus, uploadedBy: string) {
+  if (LOCKED_STATUSES.includes(status) || status === "extracting") return false;
+  return can(ctx.role, "invoice:review") || (can(ctx.role, "invoice:upload") && uploadedBy === ctx.userId);
+}
+
 /**
  * Throw away the drafts made from an uploaded file and read the file again,
  * e.g. after the reader learned a new vendor format. Only allowed while no
@@ -807,4 +815,57 @@ export async function rereadUntouchedDocuments(db: Db, ctx: LocationContext, rea
     }
   }
   return queued;
+}
+
+/**
+ * Delete a mistaken upload: the file, every draft read from it, and its read jobs,
+ * so it can simply be uploaded again. Refused once any invoice from the file has
+ * been approved or posted (even if later reopened), because the ledgers reference
+ * it; those are corrected by reopening instead. Reviewers may delete any upload;
+ * people who can only upload may delete their own.
+ */
+export async function deleteInvoiceUpload(db: Db, storage: Storage, ctx: LocationContext, invoiceId: string) {
+  requirePermission(ctx, "invoice:upload");
+  const removed = await db.transaction(async (tx) => {
+    const inv = await loadInvoice(tx, ctx, invoiceId);
+    const [doc] = await tx
+      .select()
+      .from(documents)
+      .where(and(eq(documents.id, inv.documentId), eq(documents.locationId, ctx.locationId)))
+      .for("update");
+    if (!doc) throw new AppError("not_found", "Upload not found.");
+    if (doc.uploadedBy !== ctx.userId) requirePermission(ctx, "invoice:review");
+
+    const drafts = await tx
+      .select()
+      .from(invoices)
+      .where(and(eq(invoices.documentId, doc.id), eq(invoices.locationId, ctx.locationId)))
+      .for("update");
+    const ids = drafts.map((d) => d.id);
+    if (drafts.some((d) => LOCKED_STATUSES.includes(d.status))) {
+      throw new AppError("invalid_state", "An invoice from this file is approved, so the file can't be deleted. Reopen the invoice to correct it.");
+    }
+    const [running] = await tx
+      .select({ id: importJobs.id })
+      .from(importJobs)
+      .where(and(eq(importJobs.documentId, doc.id), eq(importJobs.status, "running")))
+      .limit(1);
+    if (running || drafts.some((d) => d.status === "extracting")) {
+      throw new AppError("invalid_state", "This file is being read right now. Try again in a few seconds.");
+    }
+    const [posted] = await tx.select({ id: purchasePostings.id }).from(purchasePostings).where(inArray(purchasePostings.invoiceId, ids)).limit(1);
+    if (posted) {
+      throw new AppError("invalid_state", "An invoice from this file was posted before, so its history must be kept. Edit and approve it again instead.");
+    }
+
+    await tx.update(invoices).set({ duplicateOfId: null }).where(and(inArray(invoices.duplicateOfId, ids), eq(invoices.locationId, ctx.locationId)));
+    await tx.delete(invoices).where(inArray(invoices.id, ids)); // lines cascade
+    await tx.delete(importJobs).where(eq(importJobs.documentId, doc.id));
+    await tx.delete(documents).where(eq(documents.id, doc.id));
+    await audit(tx, ctx, "invoice.upload_deleted", "document", doc.id, { fileName: doc.originalName, sha256: doc.sha256, drafts: ids.length });
+    return { storageKey: doc.storageKey, drafts: ids.length, fileName: doc.originalName };
+  });
+  // The database no longer points at the file; removing the object itself is best effort.
+  await storage.delete(removed.storageKey).catch((e) => console.error("[storage] delete failed", removed.storageKey, e));
+  return { drafts: removed.drafts, fileName: removed.fileName };
 }

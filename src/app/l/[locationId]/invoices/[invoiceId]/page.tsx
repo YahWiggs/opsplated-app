@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { can } from "@/server/access";
-import { getInvoiceForReview } from "@/server/services/invoices";
+import { canOfferUploadDelete, getInvoiceForReview } from "@/server/services/invoices";
 import { requireLocationCtx } from "@/server/session";
 import { getStorage } from "@/server/storage";
 import { StatusPill } from "@/lib/format";
 import { ReviewEditor } from "./ReviewEditor";
 import { InvoiceActions } from "./InvoiceActions";
+import { DeleteUploadButton } from "../DeleteUploadButton";
 
 export const metadata: Metadata = { title: "Review invoice" };
 
@@ -53,6 +54,15 @@ export default async function InvoicePage({ params }: PageProps<"/l/[locationId]
           fileName={view.document.name}
           invoiceCount={view.document.invoiceCount}
         />
+        {canOfferUploadDelete(ctx, inv.status, view.document.uploadedBy) && (
+          <DeleteUploadButton
+            locationId={locationId}
+            invoiceId={inv.id}
+            fileName={view.document.name}
+            invoiceCount={view.document.invoiceCount}
+            redirectTo={`/l/${locationId}/invoices`}
+          />
+        )}
       </div>
       {inv.extractionError && <div className="notice warn">{inv.extractionError}</div>}
       {(inv.status === "uploaded" || inv.status === "extracting") && <div className="notice info">Reading this file. Refresh in a few seconds.</div>}

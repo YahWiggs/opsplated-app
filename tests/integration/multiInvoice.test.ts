@@ -2,13 +2,14 @@ import { eq } from "drizzle-orm";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Db } from "@/db/client";
-import { invoiceLines, invoices } from "@/db/schema";
+import { documents, importJobs, invoiceLines, invoices } from "@/db/schema";
 import { LocationContext, resolveLocationAccess } from "@/server/access";
 import { AppError } from "@/server/errors";
 import { runPendingJobs } from "@/server/jobs";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
 import {
   approveAndPostInvoice,
+  deleteInvoiceUpload,
   findRereadableDocuments,
   getInvoiceForReview,
   rereadInvoiceDocument,
@@ -147,5 +148,34 @@ describe("bulk re-read after a new vendor format", () => {
     expect(aInv.status).toBe("needs_review");
     expect(aInv.invoiceNumber).toBe("B-1");
     expect((await fileInvoices(b.documentId))[0].id).toBe(bInv.id);
+  });
+});
+
+describe("deleting a mistaken upload", () => {
+  it("removes the file, all its drafts and jobs, and allows uploading it again", async () => {
+    const bytes = Buffer.concat([csv, Buffer.from("\n\n")]); // same invoices, a file not uploaded before
+    const up = await uploadInvoiceDocument(db, storage, owner, { bytes, name: "mistake.csv" });
+    await runPendingJobs(db, storage);
+    const drafts = await fileInvoices(up.documentId);
+    expect(drafts.length).toBe(3);
+    const [doc] = await db.select().from(documents).where(eq(documents.id, up.documentId));
+    expect(storage.files.has(doc.storageKey)).toBe(true);
+
+    const res = await deleteInvoiceUpload(db, storage, owner, drafts[1].id);
+    expect(res.drafts).toBe(3);
+    expect(await fileInvoices(up.documentId)).toHaveLength(0);
+    expect(await db.select().from(documents).where(eq(documents.id, up.documentId))).toHaveLength(0);
+    expect(await db.select().from(importJobs).where(eq(importJobs.documentId, up.documentId))).toHaveLength(0);
+    expect(storage.files.has(doc.storageKey)).toBe(false);
+
+    // The same file can be uploaded again.
+    const again = await uploadInvoiceDocument(db, storage, owner, { bytes, name: "mistake.csv" });
+    expect(again.documentId).not.toBe(up.documentId);
+  });
+
+  it("refuses once an invoice from the file is approved", async () => {
+    const all = await db.select().from(invoices).where(eq(invoices.status, "posted"));
+    expect(all.length).toBeGreaterThan(0);
+    await expect(deleteInvoiceUpload(db, storage, owner, all[0].id)).rejects.toBeInstanceOf(AppError);
   });
 });

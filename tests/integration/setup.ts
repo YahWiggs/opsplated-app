@@ -31,6 +31,9 @@ export class MemoryStorage implements Storage {
   async signedUrl(key: string) {
     return `memory://${key}`;
   }
+  async delete(key: string) {
+    this.files.delete(key);
+  }
 }
 
 export async function createUser(db: Db, name: string) {

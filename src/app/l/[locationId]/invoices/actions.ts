@@ -4,7 +4,7 @@ import { after } from "next/server";
 import { getDb } from "@/db/client";
 import { requeueExtraction, runPendingJobs } from "@/server/jobs";
 import { isAppError } from "@/server/errors";
-import { approveAndPostInvoice, reopenInvoice, rereadInvoiceDocument, rereadUntouchedDocuments, ReviewInput, saveInvoiceReview } from "@/server/services/invoices";
+import { approveAndPostInvoice, deleteInvoiceUpload, reopenInvoice, rereadInvoiceDocument, rereadUntouchedDocuments, ReviewInput, saveInvoiceReview } from "@/server/services/invoices";
 import { requireLocationCtx } from "@/server/session";
 import { getStorage } from "@/server/storage";
 
@@ -77,4 +77,12 @@ export async function rereadAllAction(locationId: string): Promise<ActionResult 
     return { ok: true };
   });
   return r.ok ? { ...r, queued } : r;
+}
+
+export async function deleteUploadAction(locationId: string, invoiceId: string): Promise<ActionResult> {
+  return guard(async () => {
+    const { ctx, db } = await requireLocationCtx(locationId, "invoice:upload");
+    await deleteInvoiceUpload(db, getStorage(), ctx, invoiceId);
+    return { ok: true };
+  });
 }

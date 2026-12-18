@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Uploader } from "@/components/Uploader";
 import { StatusPill, shortDate, usd } from "@/lib/format";
-import { findRereadableDocuments, listInvoices } from "@/server/services/invoices";
+import { canOfferUploadDelete, findRereadableDocuments, listInvoices } from "@/server/services/invoices";
+import { DeleteUploadButton } from "./DeleteUploadButton";
 import { can } from "@/server/access";
 import { RereadAllButton } from "./RereadAllButton";
 import { requireLocationCtx } from "@/server/session";
@@ -49,7 +50,7 @@ export default async function Invoices({ params, searchParams }: PageProps<"/l/[
         <div className="tablewrap">
           <table>
             <thead>
-              <tr><th>Status</th><th>Vendor</th><th>Invoice #</th><th>Delivered</th><th className="num">Total</th><th>File</th></tr>
+              <tr><th>Status</th><th>Vendor</th><th>Invoice #</th><th>Delivered</th><th className="num">Total</th><th>File</th><th><span className="sr-only">Actions</span></th></tr>
             </thead>
             <tbody>
               {rows.map((r) => (
@@ -60,6 +61,11 @@ export default async function Invoices({ params, searchParams }: PageProps<"/l/[
                   <td>{shortDate(r.deliveryDate)}</td>
                   <td className="num">{usd(r.total)}</td>
                   <td className="small muted">{r.fileName}</td>
+                  <td>
+                    {canOfferUploadDelete(ctx, r.status, r.uploadedBy) && (
+                      <DeleteUploadButton locationId={locationId} invoiceId={r.id} fileName={r.fileName} invoiceCount={r.fileInvoiceCount} compact />
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
