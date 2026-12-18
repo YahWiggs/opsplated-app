@@ -59,7 +59,29 @@ export interface ItemRow {
   netSales: string | null;
 }
 
-export function parseItemSalesTable(headers: string[], rows: Record<string, string>[], firstRow: number) {
+/**
+ * Report period printed above the table, e.g. Qu POS: "Date From: 08/17/2026 - Date To: 08/31/2026".
+ * Takes the "Label: value" pairs the spreadsheet reader found above the header row.
+ */
+export function periodFromPreamble(preamble: { label: string; value: string }[]): { start: string; end: string } | null {
+  for (const p of preamble) {
+    const text = `${p.label}: ${p.value}`;
+    const m = text.match(/(?:date\s*)?from:?\s*([\d/.-]+)\s*(?:-|–|to)\s*(?:date\s*)?(?:to:?\s*)?([\d/.-]+)/i);
+    if (!m) continue;
+    const start = normalizeDate(m[1]);
+    const end = normalizeDate(m[2]);
+    if (start && end) return { start, end };
+  }
+  return null;
+}
+
+export function parseItemSalesTable(
+  headers: string[],
+  rows: Record<string, string>[],
+  firstRow: number,
+  /** Period for the whole file when rows carry no dates (from the report heading). */
+  period: { start: string; end: string } | null = null,
+) {
   const map = new Map<string, Col>();
   for (const h of headers) {
     const c = columnFor(h);
@@ -77,7 +99,7 @@ export function parseItemSalesTable(headers: string[], rows: Record<string, stri
     for (const [h, c] of map) v[c] = (row[h] ?? "").trim();
     if (Object.values(v).every((x) => !x)) return;
     if (!v.item) return errors.push(`Row ${n}: item name is missing.`);
-    if (/^(total|grand total|subtotal)$/i.test(v.item)) return;
+    if (/^(totals?|grand totals?|sub\s*totals?)$/i.test(v.item)) return; // group and report total rows
     const qty = parseAmount(v.quantity);
     if (!qty) return errors.push(`Row ${n}: quantity is not a number.`);
     const voids = v.prepared_voids ? parseAmount(v.prepared_voids) : null;
@@ -110,6 +132,10 @@ export function parseItemSalesTable(headers: string[], rows: Record<string, stri
     start = ds[0];
     end = ds[ds.length - 1];
   }
+  if ((!start || !end) && period) {
+    start = period.start;
+    end = period.end;
+  }
   if (!start || !end) throw new AppError("bad_request", "Add a business_date to each row, or start_date and end_date for the period.");
   if (end < start) throw new AppError("bad_request", "End date is before start date.");
   return { rows: out, startDate: start as string, endDate: end as string };
@@ -127,7 +153,7 @@ export async function importItemSalesFile(db: Db, storage: Storage, ctx: Locatio
   if (dupe) throw new AppError("duplicate", "This exact file was already uploaded.");
   const known = [...ITEM_SALES_COLUMNS, ...Object.keys(ALIASES)];
   const table = check.type === "csv" ? parseCsvTable(file.bytes, known) : await parseXlsxTable(file.bytes, known);
-  const parsed = parseItemSalesTable(table.headers, table.rows, table.firstRowNumber);
+  const parsed = parseItemSalesTable(table.headers, table.rows, table.firstRowNumber, periodFromPreamble(table.preamble));
   const storageKey = `org/${ctx.organizationId}/loc/${ctx.locationId}/item-sales/${randomUUID()}.${check.type}`;
   await storage.put(storageKey, file.bytes, check.mime);
   return db.transaction(async (tx) => {
