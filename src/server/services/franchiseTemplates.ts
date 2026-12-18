@@ -207,7 +207,9 @@ export async function applyTemplate(db: Db, ctx: LocationContext, key: string): 
   const byItem = new Map(t.ingredients.filter((i) => i.itemNumber).map((i) => [i.itemNumber!.trim().toLowerCase(), i]));
   let productsLinked = 0;
   const productsNotLinked: ApplyResult["productsNotLinked"] = [];
-  for (const vp of await listVendorProducts(db, ctx, { unmappedOnly: true })) {
+  // Every category, not just food: cups, lids and portion cups are costed in drink and side recipes.
+  for (const vp of await listVendorProducts(db, ctx)) {
+    if (vp.ingredientId) continue;
     const ti = vp.sku ? byItem.get(vp.sku.trim().toLowerCase()) : undefined;
     if (!ti) continue;
     const ingredientId = have.get(ti.name.toLowerCase());

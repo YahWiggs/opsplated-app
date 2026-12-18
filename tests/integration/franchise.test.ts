@@ -18,7 +18,7 @@ let b: LocationContext;
 
 const INGREDIENTS = `ingredient,category,base_unit,density_g_per_ml,each_weight_g,custom_units,item_number,pack
 Test cheese sliced,food,g,,,"{""slice"": ""20""}",TC-100,4/5 LB
-Test bread roll,food,each,,,,TB-200,
+Test bread roll,food,each,,,,TB-200,12 CT
 Test sauce,food,ml,,,"{""ring"": ""4""}",,
 `;
 const RECIPES = `recipe,kind,effective_from,yield_quantity,yield_unit,item_type,item,quantity,unit,usable_yield
@@ -73,9 +73,10 @@ describe("franchise recipe sets", () => {
     await db.insert(menuItems).values({ organizationId: a.organizationId, name: "Synthetic Melt-Small" });
     const [v] = await db.insert(vendors).values({ organizationId: a.organizationId, name: "Synthetic Foods", normalizedName: "synthetic foods" }).returning();
     await db.insert(vendorProducts).values({ organizationId: a.organizationId, vendorId: v.id, sku: "TC-100", description: "CHEESE TEST SLCD", category: "food" });
+    await db.insert(vendorProducts).values({ organizationId: a.organizationId, vendorId: v.id, sku: "TB-200", description: "ROLL TEST (billed as packaging)", category: "packaging" });
     expect(await code(applyTemplate(db, { ...a, role: "employee" }, "synthetic"))).toBe("forbidden");
     const r = await applyTemplate(db, a, "synthetic");
-    expect(r).toMatchObject({ ingredientsCreated: 3, recipesCreated: 2, productsLinked: 1, productsNotLinked: [] });
+    expect(r).toMatchObject({ ingredientsCreated: 3, recipesCreated: 2, productsLinked: 2, productsNotLinked: [] });
     const [vp] = await db.select().from(vendorProducts).where(eq(vendorProducts.sku, "TC-100"));
     expect(Number(vp.baseQuantityPerPack)).toBeCloseTo(4 * 5 * 453.59237, 3);
     const [mi] = await db.select().from(menuItems).where(eq(menuItems.organizationId, a.organizationId));
