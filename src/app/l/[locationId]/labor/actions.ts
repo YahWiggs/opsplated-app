@@ -2,10 +2,11 @@
 import { refresh } from "next/cache";
 import { redirect } from "next/navigation";
 import { isAppError } from "@/server/errors";
-import { approveLaborReport, rejectLaborReport } from "@/server/services/labor";
+import { approveLaborReport, deleteLaborReport, rejectLaborReport } from "@/server/services/labor";
 import { addStaff, setStaffActive } from "@/server/services/staff";
 import { createTipPool, deleteTipPool, setTipPoolPaid, TipPoolInput } from "@/server/services/tips";
 import { requireLocationCtx } from "@/server/session";
+import { getStorage } from "@/server/storage";
 
 export type ActionResult = { ok: true; message?: string } | { ok: false; message: string } | null;
 
@@ -63,4 +64,9 @@ export async function deleteTipPoolAction(locationId: string, poolId: string): P
   const r = await attempt(() => deleteTipPool(db, ctx, poolId));
   if (r?.ok) redirect(`/l/${locationId}/tips`);
   return r;
+}
+
+export async function deleteLaborAction(locationId: string, reportId: string): Promise<ActionResult> {
+  const { ctx, db } = await requireLocationCtx(locationId, "labor:manage");
+  return attempt(() => deleteLaborReport(db, getStorage(), ctx, reportId));
 }

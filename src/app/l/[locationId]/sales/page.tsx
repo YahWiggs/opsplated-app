@@ -3,7 +3,8 @@ import Link from "next/link";
 import { Uploader } from "@/components/Uploader";
 import { StatusPill, shortDate } from "@/lib/format";
 import { can } from "@/server/access";
-import { countPeriodsMissingChecks, listSalesReports } from "@/server/services/sales";
+import { DeleteRecordButton } from "@/components/DeleteRecordButton";
+import { canOfferSalesDelete, countPeriodsMissingChecks, listSalesReports } from "@/server/services/sales";
 import { BackfillChecks } from "./BackfillChecks";
 import { requireLocationCtx } from "@/server/session";
 import { ManualSalesForm } from "./ManualSalesForm";
@@ -45,7 +46,7 @@ export default async function Sales({ params }: PageProps<"/l/[locationId]/sales
       {reports.length === 0 ? <div className="card muted">No sales reports yet.</div> : (
         <div className="tablewrap">
           <table>
-            <thead><tr><th>Status</th><th>Period</th><th>Source</th><th>Added</th></tr></thead>
+            <thead><tr><th>Status</th><th>Period</th><th>Source</th><th>Added</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
               {reports.map((r) => (
                 <tr key={r.id}>
@@ -53,6 +54,18 @@ export default async function Sales({ params }: PageProps<"/l/[locationId]/sales
                   <td><Link href={`/l/${locationId}/sales/${r.id}`}>{r.startDate === r.endDate ? shortDate(r.startDate) : `${shortDate(r.startDate)} – ${shortDate(r.endDate)}`}</Link></td>
                   <td>{r.source === "csv" ? "File" : r.source === "manual" ? "Typed in" : "QU POS"}</td>
                   <td className="small muted">{r.createdAt.toLocaleDateString("en-US")}</td>
+                  <td>
+                    {canOfferSalesDelete(ctx, r.status, r.createdBy) && (
+                      <DeleteRecordButton
+                        kind="sales"
+                        locationId={locationId}
+                        id={r.id}
+                        label={`sales for ${r.startDate === r.endDate ? shortDate(r.startDate) : `${shortDate(r.startDate)} – ${shortDate(r.endDate)}`}`}
+                        approved={r.status === "approved"}
+                        compact
+                      />
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

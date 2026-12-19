@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { shortDate, StatusPill, usd } from "@/lib/format";
 import { can } from "@/server/access";
+import { DeleteRecordButton } from "@/components/DeleteRecordButton";
 import { laborSummary, listLaborReports } from "@/server/services/labor";
 import { requireLocationCtx } from "@/server/session";
 import { LaborUpload } from "./LaborUpload";
@@ -94,7 +95,7 @@ export default async function Labor({ params }: PageProps<"/l/[locationId]/labor
       ) : (
         <div className="tablewrap">
           <table>
-            <thead><tr><th>Status</th><th>Period</th><th className="num">Hours</th><th className="num">Wages</th><th>Added</th></tr></thead>
+            <thead><tr><th>Status</th><th>Period</th><th className="num">Hours</th><th className="num">Wages</th><th>Added</th>{canManage && <th><span className="sr-only">Actions</span></th>}</tr></thead>
             <tbody>
               {reports.map((r) => (
                 <tr key={r.id}>
@@ -103,6 +104,11 @@ export default async function Labor({ params }: PageProps<"/l/[locationId]/labor
                   <td className="num">{Number(r.totalHours).toFixed(2)}</td>
                   <td className="num">{usd(r.totalPay)}</td>
                   <td className="small muted">{r.createdAt.toLocaleDateString("en-US")}</td>
+                  {canManage && (
+                    <td>
+                      <DeleteRecordButton kind="labor" locationId={locationId} id={r.id} label={`labor for ${range(r.startDate, r.endDate)}`} approved={r.status === "approved"} compact />
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

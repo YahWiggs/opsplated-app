@@ -17,7 +17,7 @@ import {
 } from "@/domain/sales/sales";
 import { isQuSummaryReport, parseQuSummaryReport } from "@/domain/sales/quSummary";
 import { parseCsvTable, parseXlsxTable } from "@/domain/spreadsheets";
-import { audit, LocationContext, requirePermission } from "../access";
+import { audit, can, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
 import type { Storage } from "../storage";
 
@@ -423,6 +423,12 @@ export async function rejectSalesReport(db: Db, ctx: LocationContext, reportId: 
   if (!r) throw new AppError("invalid_state", "Only reports waiting for review can be rejected.");
   await audit(db, ctx, "sales.rejected", "sales_report", r.id);
   return r;
+}
+
+/** Whether to offer deleting a sales or item sales upload (the server re-checks everything). */
+export function canOfferSalesDelete(ctx: LocationContext, status: string, createdBy: string) {
+  if (can(ctx.role, "sales:approve")) return true;
+  return can(ctx.role, "sales:import") && createdBy === ctx.userId && status !== "approved" && status !== "replaced";
 }
 
 /**
