@@ -36,6 +36,8 @@ export const staffMembers = pgTable(
     locationId: loc(),
     name: text("name").notNull(),
     jobTitle: text("job_title"),
+    /** Base hourly pay. Used to work out labor cost when a labor file has hours but no pay. */
+    hourlyRate: money("hourly_rate"),
     active: boolean("active").notNull().default(true),
     createdAt: created(),
     updatedAt: updated(),
@@ -90,6 +92,8 @@ export const laborEntries = pgTable(
     overtimeHours: hours("overtime_hours").notNull().default("0"),
     hourlyRate: money("hourly_rate"),
     totalPay: money("total_pay"),
+    /** True when total_pay was worked out from the staff member's pay rate rather than read from the file. */
+    payFromRate: boolean("pay_from_rate").notNull().default(false),
     employerTaxes: money("employer_taxes").notNull().default("0"),
     sourceRow: integer("source_row"),
     raw: jsonb("raw"),

@@ -3,8 +3,10 @@ import Link from "next/link";
 import { shortDate, StatusPill, usd } from "@/lib/format";
 import { can } from "@/server/access";
 import { laborSummary, listLaborReports } from "@/server/services/labor";
+import { listStaff } from "@/server/services/staff";
 import { requireLocationCtx } from "@/server/session";
 import { LaborUpload } from "./LaborUpload";
+import { RateInput } from "./RateInput";
 
 export const metadata: Metadata = { title: "Labor" };
 
@@ -15,7 +17,8 @@ function range(a: string, b: string) {
 export default async function Labor({ params }: PageProps<"/l/[locationId]/labor">) {
   const { locationId } = await params;
   const { ctx, db } = await requireLocationCtx(locationId, "labor:read");
-  const [summary, reports] = await Promise.all([laborSummary(db, ctx), listLaborReports(db, ctx)]);
+  const [summary, reports, staff] = await Promise.all([laborSummary(db, ctx), listLaborReports(db, ctx), listStaff(db, ctx)]);
+  const withRate = staff.filter((s) => s.hourlyRate !== null).length;
   const canManage = can(ctx.role, "labor:manage");
   const target = summary.target ? Number(summary.target) : null;
   const latest = summary.rows[0];
@@ -87,6 +90,27 @@ export default async function Labor({ params }: PageProps<"/l/[locationId]/labor
         </div>
       )}
       <p className="small muted">Labor % uses approved sales that fall inside the same dates. * means some days in the period have no approved sales, so the % is too high.</p>
+
+      {canManage && staff.length > 0 && (
+        <details className="card" open={withRate < staff.length}>
+          <summary><b>Pay rates</b> <span className="muted small">({withRate} of {staff.length} set)</span></summary>
+          <p className="small muted">Some labor files, like a Labor Summary of shifts, have hours but no pay. Their wages are worked out from these rates: hours × rate, with overtime at 1.5×. Changing a rate updates every labor file that uses it. Pay that comes from the file itself is never changed.</p>
+          <div className="tablewrap">
+            <table>
+              <thead><tr><th>Name</th><th>Job</th><th className="num">Hourly rate</th></tr></thead>
+              <tbody>
+                {staff.map((s) => (
+                  <tr key={s.id}>
+                    <td>{s.name}</td>
+                    <td className="muted">{s.jobTitle ?? ""}</td>
+                    <td className="num"><RateInput locationId={locationId} who={{ staffId: s.id }} rate={s.hourlyRate} label={`Hourly rate for ${s.name}`} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
 
       <h2>Uploaded files</h2>
       {reports.length === 0 ? (
