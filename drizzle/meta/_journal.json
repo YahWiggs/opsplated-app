@@ -50,6 +50,13 @@
       "when": 1797567798624,
       "tag": "0006_p2_sales_period",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797653903578,
+      "tag": "0008_ops_kitchen_tabs",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,545 @@
+import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import type { AnyPgColumn, PgTableWithColumns } from "drizzle-orm/pg-core";
+import { z } from "zod";
+import type { DbOrTx } from "@/db/client";
+import {
+  budgetItems,
+  employeeRequests,
+  locations,
+  prepEntries,
+  prepItems,
+  purchasePostings,
+  scheduleShifts,
+  tempCheckpoints,
+  tempReadings,
+  vendors,
+  wasteEntries,
+} from "@/db/schema";
+import { businessDate, dayOfWeek, startOfWeek } from "@/domain/calendar";
+import { parseAmount } from "@/domain/money";
+import { tempInRange } from "@/domain/ops";
+import { addDays } from "@/domain/sales/sales";
+import { audit, LocationContext, requirePermission } from "../access";
+import { AppError } from "../errors";
+
+/**
+ * Kitchen operations: temp logs, schedule, waste, employee requests, prep chart and budget.
+ * Every query is scoped to ctx.locationId; ids from the client are only ever matched
+ * together with the caller's location.
+ */
+
+const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a date");
+const TIME = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use a time");
+const optText = (max: number) =>
+  z.preprocess((v) => (typeof v === "string" && v.trim() === "" ? null : v), z.string().trim().max(max).nullable().optional());
+const optDate = z.preprocess((v) => (v === "" || v === undefined ? null : v), DATE.nullable());
+
+function amount(raw: unknown, field: string, opts: { required?: boolean; min?: number } = {}): string | null {
+  if (raw === null || raw === undefined || (typeof raw === "string" && raw.trim() === "")) {
+    if (opts.required) throw new AppError("bad_request", `Enter ${field}.`);
+    return null;
+  }
+  const d = parseAmount(raw);
+  if (!d) throw new AppError("bad_request", `${field[0].toUpperCase()}${field.slice(1)} must be a number.`);
+  if (opts.min !== undefined && d.lt(opts.min)) throw new AppError("bad_request", `${field[0].toUpperCase()}${field.slice(1)} can't be below ${opts.min}.`);
+  return d.toString();
+}
+
+function parse<T extends z.ZodType>(schema: T, input: unknown): z.infer<T> {
+  const r = schema.safeParse(input);
+  if (!r.success) {
+    const i = r.error.issues[0];
+    throw new AppError("bad_request", `Check ${i.path.join(".") || "the form"}: ${i.message}`);
+  }
+  return r.data;
+}
+
+export async function locationToday(db: DbOrTx, ctx: LocationContext) {
+  const [loc] = await db.select().from(locations).where(eq(locations.id, ctx.locationId));
+  const today = businessDate(new Date(), loc.timezone, loc.businessDayCutoff);
+  return { loc, today, weekStart: startOfWeek(today, loc.weekStart) };
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type LocationTable = PgTableWithColumns<any> & { id: AnyPgColumn; locationId: AnyPgColumn };
+
+/** Load a row by id only if it belongs to the caller's location. */
+async function owned<T extends LocationTable>(db: DbOrTx, table: T, id: string, ctx: LocationContext, what: string): Promise<T["$inferSelect"]> {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new AppError("not_found", `${what} not found.`);
+  const [row] = await db.select().from(table as LocationTable).where(and(eq(table.id, id), eq(table.locationId, ctx.locationId)));
+  if (!row) throw new AppError("not_found", `${what} not found.`);
+  return row;
+}
+
+// ---------------------------------------------------------------------------
+// Temp logs
+// ---------------------------------------------------------------------------
+
+const KINDS = ["cold_hold", "freezer", "hot_hold", "cooking", "receiving", "other"] as const;
+
+export async function listCheckpoints(db: DbOrTx, ctx: LocationContext, includeInactive = false) {
+  const rows = await db
+    .select()
+    .from(tempCheckpoints)
+    .where(eq(tempCheckpoints.locationId, ctx.locationId))
+    .orderBy(asc(tempCheckpoints.sortOrder), asc(tempCheckpoints.name));
+  return includeInactive ? rows : rows.filter((r) => r.active);
+}
+
+export async function saveCheckpoint(db: DbOrTx, ctx: LocationContext, id: string | null, input: Record<string, unknown>) {
+  requirePermission(ctx, "ops:manage");
+  const v = parse(z.object({ name: z.string().trim().min(1).max(80), kind: z.enum(KINDS), active: z.boolean() }), input);
+  const values = {
+    name: v.name,
+    kind: v.kind,
+    active: v.active,
+    minF: amount(input.minF, "the low limit"),
+    maxF: amount(input.maxF, "the high limit"),
+  };
+  if (values.minF && values.maxF && Number(values.minF) > Number(values.maxF)) throw new AppError("bad_request", "The low limit is above the high limit.");
+  if (id) {
+    await owned(db, tempCheckpoints, id, ctx, "Checkpoint");
+    await db.update(tempCheckpoints).set({ ...values, updatedAt: new Date() }).where(eq(tempCheckpoints.id, id));
+    return id;
+  }
+  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(tempCheckpoints).where(eq(tempCheckpoints.locationId, ctx.locationId));
+  const [row] = await db
+    .insert(tempCheckpoints)
+    .values({ ...values, organizationId: ctx.organizationId, locationId: ctx.locationId, sortOrder: n })
+    .returning({ id: tempCheckpoints.id });
+  return row.id;
+}
+
+export interface ReadingInput {
+  checkpointId: string;
+  tempF: string;
+  correctiveAction?: string | null;
+}
+
+/** Log several readings at once (one round of checks). Out-of-range readings need a corrective action. */
+export async function logReadings(db: DbOrTx, ctx: LocationContext, readings: ReadingInput[], initials: string | null) {
+  requirePermission(ctx, "ops:log");
+  const filled = readings.filter((r) => r.tempF.trim() !== "");
+  if (filled.length === 0) throw new AppError("bad_request", "Enter at least one temperature.");
+  const { loc } = await locationToday(db, ctx);
+  const now = new Date();
+  const date = businessDate(now, loc.timezone, loc.businessDayCutoff);
+  const cps = await listCheckpoints(db, ctx, true);
+  const out: { name: string; inRange: boolean }[] = [];
+  const values = filled.map((r) => {
+    const cp = cps.find((c) => c.id === r.checkpointId);
+    if (!cp) throw new AppError("not_found", "Checkpoint not found.");
+    const t = amount(r.tempF, `the ${cp.name} temperature`, { required: true })!;
+    const inRange = tempInRange(t, cp.minF, cp.maxF);
+    const action = r.correctiveAction?.trim() || null;
+    if (!inRange && !action) throw new AppError("bad_request", `${cp.name} is out of range. Say what was done about it (moved product, adjusted unit, discarded…).`);
+    out.push({ name: cp.name, inRange });
+    return {
+      organizationId: ctx.organizationId,
+      locationId: ctx.locationId,
+      checkpointId: cp.id,
+      businessDate: date,
+      takenAt: now,
+      tempF: t,
+      minF: cp.minF,
+      maxF: cp.maxF,
+      inRange,
+      correctiveAction: action,
+      initials: initials?.trim().slice(0, 8) || null,
+      loggedBy: ctx.userId,
+    };
+  });
+  await db.insert(tempReadings).values(values);
+  return out;
+}
+
+export async function readingsForDate(db: DbOrTx, ctx: LocationContext, date: string) {
+  return db
+    .select({ r: tempReadings, name: tempCheckpoints.name, kind: tempCheckpoints.kind })
+    .from(tempReadings)
+    .innerJoin(tempCheckpoints, eq(tempCheckpoints.id, tempReadings.checkpointId))
+    .where(and(eq(tempReadings.locationId, ctx.locationId), eq(tempReadings.businessDate, date)))
+    .orderBy(desc(tempReadings.takenAt), asc(tempCheckpoints.sortOrder));
+}
+
+export async function recentTempDays(db: DbOrTx, ctx: LocationContext, from: string) {
+  return db
+    .select({
+      date: tempReadings.businessDate,
+      readings: sql<number>`count(*)::int`,
+      outOfRange: sql<number>`count(*) filter (where not ${tempReadings.inRange})::int`,
+    })
+    .from(tempReadings)
+    .where(and(eq(tempReadings.locationId, ctx.locationId), gte(tempReadings.businessDate, from)))
+    .groupBy(tempReadings.businessDate)
+    .orderBy(desc(tempReadings.businessDate));
+}
+
+// ---------------------------------------------------------------------------
+// Schedule
+// ---------------------------------------------------------------------------
+
+const shiftSchema = z.object({
+  employeeName: z.string().trim().min(1, "Enter a name").max(80),
+  position: optText(60),
+  shiftDate: DATE,
+  startTime: TIME,
+  endTime: TIME,
+  breakMinutes: z.coerce.number().int().min(0).max(240),
+  notes: optText(300),
+});
+
+export async function shiftsForWeek(db: DbOrTx, ctx: LocationContext, weekStart: string) {
+  return db
+    .select()
+    .from(scheduleShifts)
+    .where(and(eq(scheduleShifts.locationId, ctx.locationId), gte(scheduleShifts.shiftDate, weekStart), lte(scheduleShifts.shiftDate, addDays(weekStart, 6))))
+    .orderBy(asc(scheduleShifts.shiftDate), asc(scheduleShifts.startTime), asc(scheduleShifts.employeeName));
+}
+
+export async function saveShift(db: DbOrTx, ctx: LocationContext, id: string | null, input: Record<string, unknown>) {
+  requirePermission(ctx, "ops:manage");
+  const v = parse(shiftSchema, input);
+  if (v.startTime === v.endTime) throw new AppError("bad_request", "Start and end are the same time.");
+  if (id) {
+    await owned(db, scheduleShifts, id, ctx, "Shift");
+    await db.update(scheduleShifts).set({ ...v, updatedAt: new Date() }).where(eq(scheduleShifts.id, id));
+    return id;
+  }
+  const [row] = await db
+    .insert(scheduleShifts)
+    .values({ ...v, organizationId: ctx.organizationId, locationId: ctx.locationId, createdBy: ctx.userId })
+    .returning({ id: scheduleShifts.id });
+  return row.id;
+}
+
+export async function deleteShift(db: DbOrTx, ctx: LocationContext, id: string) {
+  requirePermission(ctx, "ops:manage");
+  await owned(db, scheduleShifts, id, ctx, "Shift");
+  await db.delete(scheduleShifts).where(eq(scheduleShifts.id, id));
+}
+
+/** Copy last week's shifts into this week. Refuses when this week already has shifts. */
+export async function copyPreviousWeek(db: DbOrTx, ctx: LocationContext, weekStart: string) {
+  requirePermission(ctx, "ops:manage");
+  parse(DATE, weekStart);
+  const existing = await shiftsForWeek(db, ctx, weekStart);
+  if (existing.length > 0) throw new AppError("conflict", "This week already has shifts. Delete them first or add shifts one by one.");
+  const prev = await shiftsForWeek(db, ctx, addDays(weekStart, -7));
+  if (prev.length === 0) throw new AppError("bad_request", "Last week has no shifts to copy.");
+  await db.insert(scheduleShifts).values(
+    prev.map((s) => ({
+      organizationId: ctx.organizationId,
+      locationId: ctx.locationId,
+      employeeName: s.employeeName,
+      staffMemberId: s.staffMemberId,
+      position: s.position,
+      shiftDate: addDays(s.shiftDate, 7),
+      startTime: s.startTime,
+      endTime: s.endTime,
+      breakMinutes: s.breakMinutes,
+      notes: s.notes,
+      createdBy: ctx.userId,
+    })),
+  );
+  return prev.length;
+}
+
+/** Names used on recent schedules and requests, for the name picker. */
+export async function knownStaffNames(db: DbOrTx, ctx: LocationContext) {
+  const rows = await db.execute<{ name: string }>(sql`
+    select distinct employee_name as name from schedule_shifts where location_id = ${ctx.locationId} and shift_date >= current_date - 120
+    union
+    select distinct employee_name from employee_requests where location_id = ${ctx.locationId} and created_at >= now() - interval '120 days'
+    order by 1`);
+  return rows.rows.map((r) => r.name);
+}
+
+// ---------------------------------------------------------------------------
+// Waste
+// ---------------------------------------------------------------------------
+
+const REASONS = ["expired", "spoiled", "dropped", "overcooked", "prep_error", "customer_return", "other"] as const;
+
+export async function logWaste(db: DbOrTx, ctx: LocationContext, input: Record<string, unknown>) {
+  requirePermission(ctx, "ops:log");
+  const v = parse(
+    z.object({
+      businessDate: DATE,
+      item: z.string().trim().min(1, "Enter what was wasted").max(120),
+      unit: z.string().trim().min(1, "Enter a unit").max(30),
+      reason: z.enum(REASONS),
+      notes: optText(300),
+    }),
+    input,
+  );
+  const { today } = await locationToday(db, ctx);
+  if (v.businessDate > today) throw new AppError("bad_request", "That date is in the future.");
+  const quantity = amount(input.quantity, "the quantity", { required: true, min: 0 })!;
+  const estimatedCost = amount(input.estimatedCost, "the cost", { min: 0 });
+  await db.insert(wasteEntries).values({ ...v, quantity, estimatedCost, organizationId: ctx.organizationId, locationId: ctx.locationId, loggedBy: ctx.userId });
+}
+
+export async function deleteWaste(db: DbOrTx, ctx: LocationContext, id: string) {
+  requirePermission(ctx, "ops:manage");
+  await owned(db, wasteEntries, id, ctx, "Waste entry");
+  await db.delete(wasteEntries).where(eq(wasteEntries.id, id));
+}
+
+export async function wasteBetween(db: DbOrTx, ctx: LocationContext, from: string, to: string) {
+  return db
+    .select()
+    .from(wasteEntries)
+    .where(and(eq(wasteEntries.locationId, ctx.locationId), gte(wasteEntries.businessDate, from), lte(wasteEntries.businessDate, to)))
+    .orderBy(desc(wasteEntries.businessDate), desc(wasteEntries.createdAt));
+}
+
+/** Previously wasted item names with their last unit, for quick entry. */
+export async function wasteItemSuggestions(db: DbOrTx, ctx: LocationContext) {
+  const rows = await db.execute<{ item: string; unit: string }>(sql`
+    select distinct on (lower(item)) item, unit from waste_entries
+    where location_id = ${ctx.locationId} order by lower(item), created_at desc limit 200`);
+  return rows.rows;
+}
+
+// ---------------------------------------------------------------------------
+// Employee requests
+// ---------------------------------------------------------------------------
+
+const REQUEST_KINDS = ["time_off", "shift_swap", "availability", "other"] as const;
+
+export async function submitRequest(db: DbOrTx, ctx: LocationContext, input: Record<string, unknown>) {
+  requirePermission(ctx, "ops:log");
+  const v = parse(
+    z.object({
+      employeeName: z.string().trim().min(1, "Enter a name").max(80),
+      kind: z.enum(REQUEST_KINDS),
+      startDate: optDate,
+      endDate: optDate,
+      details: optText(1000),
+    }),
+    input,
+  );
+  if (v.kind === "time_off" && !v.startDate) throw new AppError("bad_request", "Time off needs a start date.");
+  const endDate = v.endDate ?? v.startDate;
+  if (v.startDate && endDate && endDate < v.startDate) throw new AppError("bad_request", "The end date is before the start date.");
+  if (v.kind !== "time_off" && !v.details) throw new AppError("bad_request", "Add a few words about the request.");
+  await db.insert(employeeRequests).values({ ...v, endDate, organizationId: ctx.organizationId, locationId: ctx.locationId, submittedBy: ctx.userId });
+}
+
+export async function decideRequest(db: DbOrTx, ctx: LocationContext, id: string, decision: "approved" | "denied", response: string | null) {
+  requirePermission(ctx, "ops:manage");
+  const row = await owned(db, employeeRequests, id, ctx, "Request");
+  if (row.status !== "pending") throw new AppError("invalid_state", "This request was already answered.");
+  await db
+    .update(employeeRequests)
+    .set({ status: decision, response: response?.trim() || null, decidedBy: ctx.userId, decidedAt: new Date(), updatedAt: new Date() })
+    .where(eq(employeeRequests.id, id));
+  await audit(db, ctx, `employee_request.${decision}`, "employee_request", id);
+}
+
+/** The person who submitted a pending request can take it back. */
+export async function withdrawRequest(db: DbOrTx, ctx: LocationContext, id: string) {
+  requirePermission(ctx, "ops:log");
+  const row = await owned(db, employeeRequests, id, ctx, "Request");
+  if (row.status !== "pending") throw new AppError("invalid_state", "Only pending requests can be withdrawn.");
+  if (row.submittedBy !== ctx.userId) requirePermission(ctx, "ops:manage");
+  await db.update(employeeRequests).set({ status: "withdrawn", updatedAt: new Date() }).where(eq(employeeRequests.id, id));
+}
+
+export async function listRequests(db: DbOrTx, ctx: LocationContext) {
+  return db
+    .select()
+    .from(employeeRequests)
+    .where(eq(employeeRequests.locationId, ctx.locationId))
+    .orderBy(sql`${employeeRequests.status} = 'pending' desc`, desc(employeeRequests.createdAt))
+    .limit(200);
+}
+
+/** Approved time off that overlaps [from, to], to flag on the schedule. */
+export async function approvedTimeOff(db: DbOrTx, ctx: LocationContext, from: string, to: string) {
+  return db
+    .select()
+    .from(employeeRequests)
+    .where(
+      and(
+        eq(employeeRequests.locationId, ctx.locationId),
+        eq(employeeRequests.kind, "time_off"),
+        eq(employeeRequests.status, "approved"),
+        lte(employeeRequests.startDate, to),
+        gte(employeeRequests.endDate, from),
+      ),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Prep chart
+// ---------------------------------------------------------------------------
+
+export async function listPrepItems(db: DbOrTx, ctx: LocationContext, includeInactive = false) {
+  const rows = await db
+    .select()
+    .from(prepItems)
+    .where(eq(prepItems.locationId, ctx.locationId))
+    .orderBy(asc(prepItems.station), asc(prepItems.sortOrder), asc(prepItems.name));
+  return includeInactive ? rows : rows.filter((r) => r.active);
+}
+
+export async function savePrepItem(db: DbOrTx, ctx: LocationContext, id: string | null, input: Record<string, unknown> & { pars: unknown[] }) {
+  requirePermission(ctx, "ops:manage");
+  const v = parse(
+    z.object({
+      name: z.string().trim().min(1, "Enter a name").max(80),
+      unit: z.string().trim().min(1, "Enter a unit").max(30),
+      station: optText(40),
+      shelfLifeDays: z.preprocess((x) => (x === "" || x === null ? null : x), z.coerce.number().int().min(0).max(365).nullable()),
+      active: z.boolean(),
+    }),
+    input,
+  );
+  if (input.pars.length !== 7) throw new AppError("bad_request", "Enter a par for each day.");
+  const first = amount(input.pars[0], "Sunday's par", { min: 0 }) ?? "0";
+  // A blank day uses the day before it, so entering only Sunday sets every day.
+  const pars: string[] = [];
+  input.pars.forEach((p, i) => pars.push(amount(p, "the par", { min: 0 }) ?? (i === 0 ? first : pars[i - 1])));
+  if (id) {
+    await owned(db, prepItems, id, ctx, "Prep item");
+    await db.update(prepItems).set({ ...v, pars, updatedAt: new Date() }).where(eq(prepItems.id, id));
+    return id;
+  }
+  const [row] = await db
+    .insert(prepItems)
+    .values({ ...v, pars, organizationId: ctx.organizationId, locationId: ctx.locationId, sortOrder: 0 })
+    .returning({ id: prepItems.id });
+  return row.id;
+}
+
+/** The prep chart for a date: every active item with that weekday's par and any saved progress. */
+export async function prepChart(db: DbOrTx, ctx: LocationContext, date: string) {
+  const items = await listPrepItems(db, ctx);
+  const entries = items.length
+    ? await db
+        .select()
+        .from(prepEntries)
+        .where(and(eq(prepEntries.locationId, ctx.locationId), eq(prepEntries.businessDate, date), inArray(prepEntries.prepItemId, items.map((i) => i.id))))
+    : [];
+  const dow = dayOfWeek(date);
+  return items.map((item) => {
+    const e = entries.find((x) => x.prepItemId === item.id);
+    return { item, par: e?.par ?? item.pars[dow], onHand: e?.onHand ?? null, prepped: e?.prepped ?? null, done: e?.done ?? false, initials: e?.initials ?? null };
+  });
+}
+
+export interface PrepLineInput {
+  prepItemId: string;
+  onHand: string;
+  prepped: string;
+  done: boolean;
+}
+
+export async function savePrepChart(db: DbOrTx, ctx: LocationContext, date: string, lines: PrepLineInput[], initials: string | null) {
+  requirePermission(ctx, "ops:log");
+  parse(DATE, date);
+  const chart = await prepChart(db, ctx, date);
+  for (const l of lines) {
+    const row = chart.find((c) => c.item.id === l.prepItemId);
+    if (!row) throw new AppError("not_found", "Prep item not found.");
+    const onHand = amount(l.onHand, `on hand for ${row.item.name}`, { min: 0 });
+    const prepped = amount(l.prepped, `prepped for ${row.item.name}`, { min: 0 });
+    const changed = onHand !== row.onHand || prepped !== row.prepped || l.done !== row.done;
+    if (!changed) continue;
+    const values = { onHand, prepped, done: l.done, initials: l.done ? initials?.trim().slice(0, 8) || row.initials : row.initials, updatedBy: ctx.userId, updatedAt: new Date() };
+    await db
+      .insert(prepEntries)
+      .values({ organizationId: ctx.organizationId, locationId: ctx.locationId, prepItemId: row.item.id, businessDate: date, par: row.par, ...values })
+      .onConflictDoUpdate({ target: [prepEntries.prepItemId, prepEntries.businessDate], set: values });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Budget
+// ---------------------------------------------------------------------------
+
+const BUDGET_CATEGORIES = ["repair", "replacement", "upgrade", "remodel", "new_equipment", "uniforms_supplies", "other"] as const;
+
+export async function listBudgetItems(db: DbOrTx, ctx: LocationContext) {
+  return db
+    .select()
+    .from(budgetItems)
+    .where(eq(budgetItems.locationId, ctx.locationId))
+    .orderBy(
+      sql`case ${budgetItems.status} when 'approved' then 0 when 'planned' then 1 when 'purchased' then 2 else 3 end`,
+      sql`case ${budgetItems.priority} when 'urgent' then 0 when 'soon' then 1 else 2 end`,
+      asc(budgetItems.targetDate),
+      desc(budgetItems.purchasedOn),
+    );
+}
+
+export async function saveBudgetItem(db: DbOrTx, ctx: LocationContext, id: string | null, input: Record<string, unknown>) {
+  requirePermission(ctx, "ops:manage");
+  const v = parse(
+    z.object({
+      title: z.string().trim().min(1, "Enter what it is").max(120),
+      category: z.enum(BUDGET_CATEGORIES),
+      priority: z.enum(["urgent", "soon", "later"]),
+      status: z.enum(["planned", "approved", "purchased", "cancelled"]),
+      targetDate: optDate,
+      purchasedOn: optDate,
+      vendor: optText(80),
+      notes: optText(1000),
+    }),
+    input,
+  );
+  const values = {
+    ...v,
+    estimatedCost: amount(input.estimatedCost, "the estimate", { min: 0 }),
+    actualCost: amount(input.actualCost, "the actual cost", { min: 0 }),
+  };
+  if (values.status === "purchased" && !values.purchasedOn) {
+    values.purchasedOn = (await locationToday(db, ctx)).today;
+  }
+  if (id) {
+    await owned(db, budgetItems, id, ctx, "Budget item");
+    await db.update(budgetItems).set({ ...values, updatedAt: new Date() }).where(eq(budgetItems.id, id));
+    return id;
+  }
+  const [row] = await db
+    .insert(budgetItems)
+    .values({ ...values, organizationId: ctx.organizationId, locationId: ctx.locationId, createdBy: ctx.userId })
+    .returning({ id: budgetItems.id });
+  return row.id;
+}
+
+export async function deleteBudgetItem(db: DbOrTx, ctx: LocationContext, id: string) {
+  requirePermission(ctx, "ops:manage");
+  await owned(db, budgetItems, id, ctx, "Budget item");
+  await db.delete(budgetItems).where(eq(budgetItems.id, id));
+}
+
+/**
+ * Equipment and "other" spend from approved invoices and receipts this year, by vendor.
+ * This is where one-off buys (a new slicer, staff t-shirts) show up when the receipt is
+ * uploaded on Invoices and its lines are set to those categories.
+ */
+export async function nonFoodSpendYtd(db: DbOrTx, ctx: LocationContext, today: string) {
+  const from = `${today.slice(0, 4)}-01-01`;
+  const rows = await db
+    .select({
+      category: purchasePostings.category,
+      vendor: vendors.name,
+      amount: sql<string>`sum(${purchasePostings.amount})::text`,
+    })
+    .from(purchasePostings)
+    .leftJoin(vendors, eq(vendors.id, purchasePostings.vendorId))
+    .where(
+      and(
+        eq(purchasePostings.locationId, ctx.locationId),
+        inArray(purchasePostings.category, ["equipment", "other"]),
+        gte(purchasePostings.businessDate, from),
+        lte(purchasePostings.businessDate, today),
+      ),
+    )
+    .groupBy(purchasePostings.category, vendors.name)
+    .orderBy(desc(sql`sum(${purchasePostings.amount})`));
+  return rows.filter((r) => Number(r.amount) !== 0);
+}
