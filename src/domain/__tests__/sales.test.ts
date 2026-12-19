@@ -93,3 +93,13 @@ describe("coverage", () => {
     expect(missingDates("2026-03-07", "2026-03-09", [])).toEqual(["2026-03-07", "2026-03-08", "2026-03-09"]);
   });
 });
+
+describe("check count", () => {
+  const base = { startDate: "2026-12-01", endDate: "2026-12-01", netFood: "100", refundsIncludedInNet: true };
+  it("is optional and must be a whole number", () => {
+    expect(normalizeSummaryRow(base).checkCount).toBeNull();
+    expect(normalizeSummaryRow({ ...base, checkCount: "1,204" }).checkCount).toBe(1204);
+    expect(() => normalizeSummaryRow({ ...base, checkCount: "12.5" })).toThrow(/whole number/);
+    expect(() => normalizeSummaryRow({ ...base, checkCount: "-3" })).toThrow(/whole number/);
+  });
+});

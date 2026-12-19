@@ -29,6 +29,14 @@ describe("QU Summary Report", () => {
     expect(groups.map((g) => g.name)).toEqual(["Baked Goods", "CinnaPacks", "Drinks", "Food", "No Item Group"]);
   });
 
+  it("reads Total Checks Count, not force-closed or expired check counts", () => {
+    expect(parseQuSummaryReport(bytes).normalized.checkCount).toBe(1000);
+    const noChecks = new TextDecoder().decode(bytes).replace(/"Checks"[\s\S]*?"Removed Count","400"\n/, "");
+    expect(parseQuSummaryReport(new TextEncoder().encode(noChecks)).normalized.checkCount).toBeNull();
+    const orderLine = noChecks.replace('"","Net Sales","20000.00"', '"","Net Sales","20000.00"\n"","Order Count","1,600"');
+    expect(parseQuSummaryReport(new TextEncoder().encode(orderLine)).normalized.checkCount).toBe(1600);
+  });
+
   it("ignores employee and labor sections", () => {
     const { groups } = parseQuSummaryReport(bytes);
     expect(JSON.stringify(groups)).not.toContain("Synthetic Person");
