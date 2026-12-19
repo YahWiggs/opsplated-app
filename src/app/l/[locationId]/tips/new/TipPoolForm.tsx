@@ -14,7 +14,8 @@ export function TipPoolForm(props: {
   endDate: string;
   staff: StaffRow[];
   salesTips: string | null;
-  salesTipsPartial: boolean;
+  tipsNote: string | null;
+  hoursNote: string | null;
 }) {
   const { kind, staff } = props;
   const anyHours = staff.some((s) => s.hours && Number(s.hours) > 0);
@@ -80,7 +81,7 @@ export function TipPoolForm(props: {
             <input inputMode="decimal" value={total} onChange={(e) => setTotal(e.target.value)} placeholder="0.00" required />
             {props.salesTips && (
               <span className="small muted">
-                Sales for these dates show {usd(props.salesTips)} in tips{props.salesTipsPartial ? " (some days have no approved sales)" : ""}. Add cash tips if they are not in there.
+                Sales for these dates show {usd(props.salesTips)} in tips{props.tipsNote ? ` (${props.tipsNote})` : ""}. Add cash tips if they are not in there.
               </span>
             )}
           </label>
@@ -114,7 +115,7 @@ export function TipPoolForm(props: {
           </tbody>
         </table>
       </div>
-      {kind === "in_store" && anyHours && <p className="small muted">Hours come from approved labor for these dates. Change them here if someone&apos;s hours should count differently.</p>}
+      {kind === "in_store" && anyHours && <p className="small muted">Hours come from approved labor for these dates{props.hoursNote ? ` (${props.hoursNote})` : ""}. Change them here if someone&apos;s hours should count differently.</p>}
 
       <label className="field">Notes (optional)<textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} maxLength={1000} /></label>
       {preview.error && <p className="notice warn">{preview.error}</p>}

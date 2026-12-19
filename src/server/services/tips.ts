@@ -34,7 +34,7 @@ export async function createTipPool(db: Db, ctx: LocationContext, input: TipPool
   const end = input.kind === "catering" ? start : normalizeDate(input.endDate || input.startDate || "");
   if (!start || !end) throw new AppError("bad_request", "Enter a valid date.");
   if (end < start) throw new AppError("bad_request", "The end date is before the start date.");
-  if (daysBetweenInclusive(start, end) > 31) throw new AppError("bad_request", "A tip pool can cover at most 31 days.");
+  if (daysBetweenInclusive(start, end) > 62) throw new AppError("bad_request", "A tip split can cover at most two months.");
   const total = parseAmount(input.totalTips);
   if (total === null) throw new AppError("bad_request", "Enter the tip amount.");
   const label = input.label?.trim().slice(0, 120) || null;

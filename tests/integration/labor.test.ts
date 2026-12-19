@@ -4,7 +4,7 @@ import type { Db } from "@/db/client";
 import { memberships } from "@/db/schema";
 import { LocationContext, resolveLocationAccess } from "@/server/access";
 import { AppError } from "@/server/errors";
-import { approveLaborReport, getLaborReport, hoursByStaff, importLaborFile, laborSummary, rejectLaborReport } from "@/server/services/labor";
+import { approveLaborReport, getLaborReport, hoursByStaff, importLaborFile, laborSummary, rejectLaborReport, tipSplitInputs } from "@/server/services/labor";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
 import { approveSalesReport, enterSalesManually } from "@/server/services/sales";
 import { addStaff, listStaff } from "@/server/services/staff";
@@ -133,6 +133,17 @@ describe("labor import", () => {
     ]);
     expect(r.warnings).toEqual([]);
     await rejectLaborReport(db, owner, r.id);
+  });
+
+  it("estimates tips and hours for dates inside longer sales and payroll periods, by days", async () => {
+    const full = await tipSplitInputs(db, owner, "2026-12-07", "2026-12-13");
+    expect([full.tips, full.tipsEstimated, full.hoursEstimated, full.daysWithoutSales, full.daysWithoutLabor]).toEqual(["310.00", false, false, 0, 0]);
+    const part = await tipSplitInputs(db, owner, "2026-12-07", "2026-12-09");
+    expect([part.tips, part.tipsEstimated, part.hoursEstimated]).toEqual(["132.86", true, true]);
+    const jordan = (await listStaff(db, owner)).find((s) => s.name === "Jordan Test")!;
+    expect(part.hours.get(jordan.id)).toBe("7.71");
+    const wider = await tipSplitInputs(db, owner, "2026-12-01", "2026-12-13");
+    expect([wider.daysWithoutSales, wider.daysWithoutLabor]).toEqual([6, 6]);
   });
 
   it("rejects bad files with row numbers", async () => {
