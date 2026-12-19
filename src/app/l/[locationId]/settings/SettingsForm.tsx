@@ -5,7 +5,7 @@ import { saveSettingsAction } from "./actions";
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const CATS = ["food", "beverage", "packaging", "cleaning", "equipment", "other"];
 
-interface Loc { name: string; timezone: string; weekStart: number; businessDayCutoff: string; foodTargetPercent: string | null; cogsCategories: string[]; feeAllocation: string; reconcileTolerance: string }
+interface Loc { name: string; timezone: string; weekStart: number; businessDayCutoff: string; foodTargetPercent: string | null; laborTargetPercent?: string | null; cogsCategories: string[]; feeAllocation: string; reconcileTolerance: string }
 
 export function SettingsForm({ locationId, loc }: { locationId: string; loc: Loc }) {
   const [msg, action, pending] = useActionState(saveSettingsAction.bind(null, locationId), null);
@@ -17,6 +17,7 @@ export function SettingsForm({ locationId, loc }: { locationId: string; loc: Loc
         <label className="field">Week starts on<select name="weekStart" defaultValue={loc.weekStart}>{DAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}</select></label>
         <label className="field">Business day ends at<input type="time" name="businessDayCutoff" defaultValue={loc.businessDayCutoff} /></label>
         <label className="field">Food cost target %<input name="foodTargetPercent" inputMode="decimal" defaultValue={loc.foodTargetPercent ? String(Number(loc.foodTargetPercent)) : ""} /></label>
+        <label className="field">Labor cost target %<input name="laborTargetPercent" inputMode="decimal" defaultValue={loc.laborTargetPercent ? String(Number(loc.laborTargetPercent)) : ""} /></label>
         <label className="field">Invoice rounding tolerance ($)<input name="reconcileTolerance" inputMode="decimal" defaultValue={String(Number(loc.reconcileTolerance))} /></label>
       </div>
       <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
