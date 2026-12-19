@@ -57,6 +57,13 @@
       "when": 1797653912600,
       "tag": "0008_sales_check_count",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797655693277,
+      "tag": "0009_labor_tips",
+      "breakpoints": true
     }
   ]
 }
