@@ -10,6 +10,7 @@ import {
   prepItems,
   purchasePostings,
   scheduleShifts,
+  staffMembers,
   tempCheckpoints,
   tempReadings,
   vendors,
@@ -175,6 +176,17 @@ export async function recentTempDays(db: DbOrTx, ctx: LocationContext, from: str
     .orderBy(desc(tempReadings.businessDate));
 }
 
+/** The roster entry with this name at the caller's location, if any. */
+async function rosterId(db: DbOrTx, ctx: LocationContext, name: string): Promise<string | null> {
+  const [row] = await db
+    .select({ id: staffMembers.id })
+    .from(staffMembers)
+    .where(and(eq(staffMembers.locationId, ctx.locationId), sql`lower(${staffMembers.name}) = lower(${name})`))
+    .orderBy(desc(staffMembers.active))
+    .limit(1);
+  return row?.id ?? null;
+}
+
 // ---------------------------------------------------------------------------
 // Schedule
 // ---------------------------------------------------------------------------
@@ -201,14 +213,15 @@ export async function saveShift(db: DbOrTx, ctx: LocationContext, id: string | n
   requirePermission(ctx, "ops:manage");
   const v = parse(shiftSchema, input);
   if (v.startTime === v.endTime) throw new AppError("bad_request", "Start and end are the same time.");
+  const staffMemberId = await rosterId(db, ctx, v.employeeName);
   if (id) {
     await owned(db, scheduleShifts, id, ctx, "Shift");
-    await db.update(scheduleShifts).set({ ...v, updatedAt: new Date() }).where(eq(scheduleShifts.id, id));
+    await db.update(scheduleShifts).set({ ...v, staffMemberId, updatedAt: new Date() }).where(eq(scheduleShifts.id, id));
     return id;
   }
   const [row] = await db
     .insert(scheduleShifts)
-    .values({ ...v, organizationId: ctx.organizationId, locationId: ctx.locationId, createdBy: ctx.userId })
+    .values({ ...v, staffMemberId, organizationId: ctx.organizationId, locationId: ctx.locationId, createdBy: ctx.userId })
     .returning({ id: scheduleShifts.id });
   return row.id;
 }
@@ -245,9 +258,11 @@ export async function copyPreviousWeek(db: DbOrTx, ctx: LocationContext, weekSta
   return prev.length;
 }
 
-/** Names used on recent schedules and requests, for the name picker. */
+/** Active roster names plus names used on recent schedules and requests, for the name picker. */
 export async function knownStaffNames(db: DbOrTx, ctx: LocationContext) {
   const rows = await db.execute<{ name: string }>(sql`
+    select name from staff_members where location_id = ${ctx.locationId} and active
+    union
     select distinct employee_name as name from schedule_shifts where location_id = ${ctx.locationId} and shift_date >= current_date - 120
     union
     select distinct employee_name from employee_requests where location_id = ${ctx.locationId} and created_at >= now() - interval '120 days'
@@ -324,7 +339,8 @@ export async function submitRequest(db: DbOrTx, ctx: LocationContext, input: Rec
   const endDate = v.endDate ?? v.startDate;
   if (v.startDate && endDate && endDate < v.startDate) throw new AppError("bad_request", "The end date is before the start date.");
   if (v.kind !== "time_off" && !v.details) throw new AppError("bad_request", "Add a few words about the request.");
-  await db.insert(employeeRequests).values({ ...v, endDate, organizationId: ctx.organizationId, locationId: ctx.locationId, submittedBy: ctx.userId });
+  const staffMemberId = await rosterId(db, ctx, v.employeeName);
+  await db.insert(employeeRequests).values({ ...v, endDate, staffMemberId, organizationId: ctx.organizationId, locationId: ctx.locationId, submittedBy: ctx.userId });
 }
 
 export async function decideRequest(db: DbOrTx, ctx: LocationContext, id: string, decision: "approved" | "denied", response: string | null) {

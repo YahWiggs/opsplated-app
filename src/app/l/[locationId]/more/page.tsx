@@ -16,6 +16,8 @@ export default async function More({ params }: PageProps<"/l/[locationId]/more">
         <Link href={`${base}/recipes`}>Recipes</Link>
         <Link href={`${base}/reports`}>Purchasing report</Link>
         <Link href={`${base}/reports/food-cost`}>Food cost</Link>
+        {can(ctx.role, "labor:read") && <Link href={`${base}/labor`}>Labor</Link>}
+        {can(ctx.role, "labor:read") && <Link href={`${base}/tips`}>Tip tracker</Link>}
       </div>
       <h2>Kitchen</h2>
       <div className="card stack">

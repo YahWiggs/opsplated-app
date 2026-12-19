@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Db } from "@/db/client";
-import { memberships } from "@/db/schema";
+import { memberships, staffMembers } from "@/db/schema";
 import { LocationContext, resolveLocationAccess } from "@/server/access";
 import { AppError } from "@/server/errors";
 import {
@@ -93,6 +93,11 @@ describe("schedule and requests", () => {
     await saveShift(db, owner, null, { employeeName: "Sam", shiftDate: prev, startTime: "10:00", endTime: "18:00", breakMinutes: 30 });
     await saveShift(db, owner, null, { employeeName: "Riley", shiftDate: addDays(prev, 2), startTime: "17:00", endTime: "01:00", breakMinutes: 0 });
     await expectAppError(saveShift(db, cook, null, { employeeName: "Cook", shiftDate: week, startTime: "10:00", endTime: "12:00", breakMinutes: 0 }), "forbidden");
+    const [sam] = await db.insert(staffMembers).values({ organizationId: owner.organizationId, locationId: owner.locationId, name: "Sam" }).returning();
+    await saveShift(db, owner, null, { employeeName: "sam", shiftDate: addDays(prev, 1), startTime: "09:00", endTime: "13:00", breakMinutes: 0 });
+    const linked = (await shiftsForWeek(db, owner, prev)).find((s) => s.employeeName === "sam")!;
+    expect(linked.staffMemberId).toBe(sam.id);
+    await deleteShift(db, owner, linked.id);
     expect(await copyPreviousWeek(db, owner, week)).toBe(2);
     const shifts = await shiftsForWeek(db, owner, week);
     expect(shifts.map((s) => s.shiftDate)).toEqual([week, addDays(week, 2)]);

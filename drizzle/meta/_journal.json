@@ -61,6 +61,13 @@
     {
       "idx": 8,
       "version": "7",
+      "when": 1797655693277,
+      "tag": "0009_labor_tips",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
       "when": 1797655774017,
       "tag": "0010_ops_kitchen_tabs",
       "breakpoints": true

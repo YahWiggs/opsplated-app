@@ -95,7 +95,7 @@ export const scheduleShifts = pgTable(
     locationId: loc(),
     /** Staff are named here so people without an OpsPlated login can be scheduled. */
     employeeName: text("employee_name").notNull(),
-    /** Roster entry (staff_members, added with labor tracking). Foreign key added once both land. */
+    /** Matching staff_members roster entry, filled when the name matches the roster. */
     staffMemberId: uuid("staff_member_id"),
     position: text("position"),
     shiftDate: date("shift_date").notNull(),
