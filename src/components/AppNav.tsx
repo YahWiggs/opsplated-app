@@ -21,6 +21,7 @@ export function AppNav({ locationId, locations, canManage, canSeeLabor }: Props)
     { href: `${base}/sales`, label: "Sales" },
     { href: `${base}/inventory`, label: "Inventory" },
     { href: `${base}/recipes`, label: "Recipes" },
+    { href: `${base}/kitchen`, label: "Kitchen" },
     ...(canSeeLabor ? [{ href: `${base}/labor`, label: "Labor" }, { href: `${base}/tips`, label: "Tips" }] : []),
     { href: `${base}/reports`, label: "Reports" },
     ...(canManage ? [{ href: `${base}/settings`, label: "Settings" }] : []),
