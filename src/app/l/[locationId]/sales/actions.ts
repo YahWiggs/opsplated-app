@@ -16,7 +16,7 @@ export async function manualSalesAction(locationId: string, _prev: SalesActionRe
       startDate: s("startDate") ?? "",
       endDate: (form.get("period") === "weekly" ? s("endDate") : s("startDate")) ?? "",
       netFood: s("netFood"), netBeverage: s("netBeverage"), netOther: s("netOther"), discounts: s("discounts"),
-      refunds: s("refunds"), tax: s("tax"), tips: s("tips"), giftCardSold: s("giftCardSold"),
+      refunds: s("refunds"), tax: s("tax"), tips: s("tips"), giftCardSold: s("giftCardSold"), checkCount: s("checkCount"),
     });
     id = r.id;
   } catch (e) {

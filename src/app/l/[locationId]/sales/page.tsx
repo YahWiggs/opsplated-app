@@ -29,9 +29,9 @@ export default async function Sales({ params }: PageProps<"/l/[locationId]/sales
             next={{ key: "report", prefix: `/l/${locationId}/sales` }}
           />
           <p className="small muted">
-            Use the <a href={`/api/locations/${locationId}/sales/template`}>OpsPlated sales template (CSV)</a>. One row per day, or one row per week with a start and end date.
+            Use the <a href={`/api/locations/${locationId}/sales/template`}>OpsPlated sales template (CSV)</a>. One row per day, or one row per week with a start and end date. Fill in check_count (number of checks or orders) to see average check.
             QU POS: export the Summary Report as CSV and upload it as is. It imports as one period for its date range.
-            Weekly and multi-day totals stay as one block. We never split them into days. For daily food cost, run the QU Summary Report one day at a time.
+            Weekly and multi-day totals stay as one block. We never split them into days. For exact weekly numbers on the Overview, run the QU Summary Report one week at a time, matching your week start day in Settings.
           </p>
           <ManualSalesForm locationId={locationId} />
         </>

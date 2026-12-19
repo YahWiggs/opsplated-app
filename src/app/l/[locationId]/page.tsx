@@ -4,6 +4,55 @@ import { purchasingDashboard } from "@/server/services/reports";
 import { requireLocationCtx } from "@/server/session";
 import { pct, usd, weekLabel } from "@/lib/format";
 import { MetricCell } from "@/components/MetricCell";
+import { changeVs, overviewKpis, TopItem } from "@/server/services/overview";
+import type { SerializedMetric } from "@/server/services/reports";
+
+function Money({ v, ytd, cents }: { v: string | null | undefined; ytd?: boolean; cents?: boolean }) {
+  if (v === null || v === undefined) return <div className="v na">—</div>;
+  return <div className={`v ${ytd ? "ytd" : ""}`}>{usd(v, cents ? 2 : 0)}</div>;
+}
+
+function Pct({ m, ytd }: { m: SerializedMetric | undefined; ytd?: boolean }) {
+  const title = m?.warnings.join(" ") || undefined;
+  if (!m || m.value === null) return <div className="v na" title={title}>—</div>;
+  return <div className={`v ${ytd ? "ytd" : ""}`} title={title}>{m.value}%{m.status === "partial" ? "*" : ""}</div>;
+}
+
+/** Week vs YTD. Ratios compare in percentage points (lower is better); money in percent. */
+function Change({ week, base, higherIsBetter, points }: { week: string | null | undefined; base: string | null | undefined; higherIsBetter?: boolean; points?: boolean }) {
+  if (points) {
+    if (week == null || base == null) return null;
+    const d = Number(week) - Number(base);
+    const tone = Math.abs(d) < 0.05 ? "" : d < 0 ? "ok" : "bad";
+    return <span className={`pill ${tone}`}>{d > 0 ? "+" : ""}{d.toFixed(1)} pts vs YTD</span>;
+  }
+  const c = changeVs(week, base);
+  if (c === null) return null;
+  const n = Number(c);
+  const tone = higherIsBetter === undefined || Math.abs(n) < 0.05 ? "" : (n > 0) === higherIsBetter ? "ok" : "bad";
+  return <span className={`pill ${tone}`}>{n > 0 ? "+" : ""}{c}% vs YTD</span>;
+}
+
+function TopList({ title, items }: { title: string; items: TopItem[] }) {
+  return (
+    <div>
+      <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>{title}</div>
+      {items.length === 0 ? <p className="muted small">No item sales for these dates.</p> : (
+        <table>
+          <tbody>
+            {items.map((i, n) => (
+              <tr key={i.name}>
+                <td className="muted" style={{ width: 20 }}>{n + 1}</td>
+                <td>{i.name}{!i.linked && <div className="muted small">Not linked</div>}</td>
+                <td className="num">{Number(i.quantity).toLocaleString("en-US")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
 
 export default async function Overview({ params }: PageProps<"/l/[locationId]">) {
   const { locationId } = await params;
@@ -22,12 +71,9 @@ export default async function Overview({ params }: PageProps<"/l/[locationId]">)
     );
   }
 
-  const dash = await purchasingDashboard(db, ctx, { weeks: 12 });
-  const lastComplete = dash.weeks.find((w) => !w.inProgress);
-  const latestPeriod = dash.periods[0];
-  // Stores that import multi-day POS periods (e.g. QU 15-day reports) see the latest period up top.
-  const usePeriod = !!latestPeriod && (!lastComplete || lastComplete.misalignedWeeklyReports > 0 || lastComplete.sales === "0.00");
+  const [dash, kpi] = await Promise.all([purchasingDashboard(db, ctx, { weeks: 12 }), overviewKpis(db, ctx)]);
   const hasData = dash.periods.length > 0 || dash.weeks.some((w) => w.purchases !== "0.00" || (w.sales && w.sales !== "0.00"));
+  const { week, ytd } = kpi;
 
   return (
     <div className="stack">
@@ -53,49 +99,86 @@ export default async function Overview({ params }: PageProps<"/l/[locationId]">)
         </div>
       )}
 
-      <div className="cards">
-        {usePeriod ? (
-          <>
-            <div className="card stat">
-              <div className="label">Purchasing ratio, latest sales period</div>
-              <MetricCell metric={latestPeriod.ratio} big />
-              <div className="note">{weekLabel(latestPeriod.start, latestPeriod.end)}</div>
-            </div>
-            <div className="card stat">
-              <div className="label">Food purchases, latest sales period</div>
-              <div className="value">{usd(latestPeriod.purchases, 0)}</div>
-              <div className="note">{latestPeriod.pendingInvoices ? `${latestPeriod.pendingInvoices} invoice(s) not approved` : "Approved invoices only"}</div>
-            </div>
-            <div className="card stat">
-              <div className="label">Net food sales, latest sales period</div>
-              <div className={`value ${latestPeriod.sales ? "" : "na"}`}>{usd(latestPeriod.sales, 0)}</div>
-              <div className="note">Excludes tax, tips and gift cards</div>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="card stat">
-              <div className="label">Purchasing ratio, last full week</div>
-              <MetricCell metric={lastComplete?.ratio} big />
-              <div className="note">{lastComplete ? weekLabel(lastComplete.start, lastComplete.end) : "No complete week yet"}</div>
-            </div>
-            <div className="card stat">
-              <div className="label">4-week purchasing ratio</div>
-              <MetricCell metric={lastComplete?.rolling4} big />
-              <div className="note">Total purchases ÷ total sales, 4 weeks</div>
-            </div>
-            <div className="card stat">
-              <div className="label">Net food sales, last full week</div>
-              <div className={`value ${lastComplete?.sales ? "" : "na"}`}>{usd(lastComplete?.sales ?? null, 0)}</div>
-              <div className="note">{lastComplete?.missingSalesDates.length ? `${lastComplete.missingSalesDates.length} day(s) missing` : "Excludes tax, tips and gift cards"}</div>
-            </div>
-          </>
-        )}
-        <div className="card stat">
-          <div className="label">Invoices to review</div>
-          <div className="value">{dash.reviewQueue}</div>
-          <div className="note"><Link href={`${base}/invoices?status=open`}>Open the queue</Link></div>
+      <div className="small muted">
+        <b>Past week</b> {weekLabel(week.start, week.end)}
+        {ytd && <> · <b>Year to date</b> {weekLabel(ytd.start, ytd.end)}{ytd.start !== kpi.yearStart && " (first to last day with sales)"}</>}
+      </div>
+      {!week.isLatestFullWeek && (
+        <div className="notice warn small">
+          Sales for {weekLabel(week.latestFullWeek.start, week.latestFullWeek.end)} aren&apos;t uploaded yet, so &quot;past week&quot; shows the latest full week with sales. <Link href={`${base}/sales`}>Add sales</Link>
         </div>
+      )}
+
+      <div className="cards">
+        <div className="card stat">
+          <div className="label">Net sales</div>
+          <div className="compare">
+            <div><div className="k">Past week</div><Money v={week.netSales} /></div>
+            <div><div className="k">YTD avg / week</div><Money v={ytd?.weeklyNetSales} ytd /></div>
+          </div>
+          <div className="note"><Change week={week.netSales} base={ytd?.weeklyNetSales} higherIsBetter /> {ytd?.netSales && <>YTD total {usd(ytd.netSales, 0)}</>}</div>
+          {week.estimated && <div className="note">Estimate: spread from a longer sales report</div>}
+        </div>
+        <div className="card stat">
+          <div className="label">Purchasing ratio</div>
+          <div className="compare">
+            <div><div className="k">Past week</div><Pct m={week.ratio} /></div>
+            <div><div className="k">YTD</div><Pct m={ytd?.ratio} ytd /></div>
+          </div>
+          <div className="note"><Change week={week.ratio.value} base={ytd?.ratio.value} points /> {dash.location.foodTargetPercent && <>Target {pct(dash.location.foodTargetPercent)}</>}</div>
+          {week.pendingInvoices > 0 && <div className="note">{week.pendingInvoices} invoice(s) that week not approved</div>}
+        </div>
+        <div className="card stat">
+          <div className="label">Food purchases</div>
+          <div className="compare">
+            <div><div className="k">Past week</div><Money v={week.foodPurchases} /></div>
+            <div><div className="k">YTD avg / week</div><Money v={ytd?.weeklyFoodPurchases} ytd /></div>
+          </div>
+          <div className="note"><Change week={week.foodPurchases} base={ytd?.weeklyFoodPurchases} /> {ytd && <>YTD total {usd(ytd.foodPurchases, 0)}</>}</div>
+        </div>
+        <div className="card stat">
+          <div className="label">Average check</div>
+          <div className="compare">
+            <div><div className="k">Past week</div><Money v={week.averageCheck} cents /></div>
+            <div><div className="k">YTD</div><Money v={ytd?.averageCheck} cents ytd /></div>
+          </div>
+          <div className="note"><Change week={week.averageCheck} base={ytd?.averageCheck} higherIsBetter /> {week.checks && <>{Number(week.checks).toLocaleString("en-US")} checks</>}</div>
+        </div>
+      </div>
+
+      <div className="cards">
+        <section className="card stack">
+          <h3>Average check</h3>
+          {!kpi.hasCheckCounts ? (
+            <p className="muted small">
+              Average check needs the number of checks (orders) for each sales period. Add a <code>check_count</code> column to your sales file, or enter it when you add sales by hand. QU Summary Reports are read automatically when they include an order or check count line.
+            </p>
+          ) : (
+            <>
+              <table>
+                <thead><tr><th>Week</th><th className="num">Avg check</th><th className="num">Checks</th></tr></thead>
+                <tbody>
+                  {kpi.checkTrend.map((w) => (
+                    <tr key={w.start}><td>{weekLabel(w.start, w.end)}</td><td className="num">{usd(w.averageCheck)}{w.estimated ? "*" : ""}</td><td className="num">{w.checks ? Number(w.checks).toLocaleString("en-US") : "—"}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="small muted">Net sales ÷ number of checks, before tax and tips. YTD {usd(ytd?.averageCheck ?? null)}. * spread from a sales report covering more than that week.</p>
+            </>
+          )}
+        </section>
+        <section className="card stack">
+          <h3>Top 5 selling items</h3>
+          {!kpi.topItems.hasItemSales ? (
+            <p className="muted small">Upload item sales (product mix) to see your best sellers. <Link href={`${base}/sales/items`}>Item sales</Link></p>
+          ) : (
+            <div className="grid2">
+              <TopList title={`Past week${kpi.topItems.weekEstimated ? "*" : ""}`} items={kpi.topItems.week} />
+              <TopList title="Year to date" items={kpi.topItems.ytd} />
+            </div>
+          )}
+          {kpi.topItems.hasItemSales && <p className="small muted">Ranked by units sold. POS names roll up to their linked menu item; modifiers are left out.{kpi.topItems.weekEstimated && " * Past week is spread from an item sales export that covers more than that week."}</p>}
+        </section>
       </div>
 
       <div className="notice info small">
@@ -156,9 +239,9 @@ export default async function Overview({ params }: PageProps<"/l/[locationId]">)
                   <td className="num"><MetricCell metric={w.rolling12} /></td>
                   <td className="small">
                     {w.missingSalesDates.length > 0 && <div>{w.missingSalesDates.length} day(s) without sales</div>}
-                    {w.misalignedWeeklyReports > 0 && <div>Sales report spans more than this week (see sales periods)</div>}
+                    {w.estimatedFromPeriods > 0 && <div><span className="pill warn">Estimate</span> sales spread by day from a longer report</div>}
                     {w.pendingInvoices > 0 && <div>{w.pendingInvoices} invoice(s) not approved</div>}
-                    {!w.missingSalesDates.length && !w.misalignedWeeklyReports && !w.pendingInvoices && <span className="pill ok">Complete</span>}
+                    {!w.missingSalesDates.length && !w.estimatedFromPeriods && !w.pendingInvoices && <span className="pill ok">Complete</span>}
                   </td>
                 </tr>
               ))}
@@ -166,6 +249,7 @@ export default async function Overview({ params }: PageProps<"/l/[locationId]">)
           </table>
         </div>
         <p className="small muted">
+          Weeks marked Estimate take sales from a report that covers more than one week (like a 15-day POS report), spread evenly across its days; upload sales that match your weeks for exact numbers.
           Rolling ratios add up purchases and sales across the weeks, then divide. They are not an average of weekly percentages. A dash means the number is hidden because sales are missing or zero.
           Generated {new Date(dash.generatedAt).toLocaleString("en-US", { timeZone: dash.location.timezone })}.
         </p>

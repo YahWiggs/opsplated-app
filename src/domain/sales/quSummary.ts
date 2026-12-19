@@ -9,7 +9,8 @@ import { normalizeSummaryRow, NormalizedSales } from "./sales";
  * The export covers one date range (QU limits it to 15 days) and has no daily
  * breakdown, so it becomes exactly one sales period. We never split it into days.
  *
- * Only the Sales, Refunded and Returned, Tips and Item Groups sections are read.
+ * Only the Sales, Refunded and Returned, Tips and Item Groups sections are read, plus a
+ * check/order count line if the export has one (for average check).
  * Employee, labor and payment sections are ignored and never stored as fields.
  */
 
@@ -18,6 +19,9 @@ export interface QuSummaryResult {
   /** Item group name → amount, and which bucket it was counted in. */
   groups: { name: string; amount: string; bucket: "food" | "beverage" | "other" }[];
 }
+
+/** Metric names that give the number of checks (orders), wherever QU puts them. */
+const CHECK_COUNT_METRIC = /^(?:(?:number|#|no\.?|count|total) of )?(?:checks?|orders?|transactions?|tickets?)(?: count)?$/i;
 
 export function isQuSummaryReport(bytes: Uint8Array): boolean {
   const head = new TextDecoder().decode(bytes.slice(0, 200)).replace(/^\uFEFF/, "").trimStart();
@@ -53,11 +57,13 @@ export function parseQuSummaryReport(bytes: Uint8Array): QuSummaryResult {
   const values = new Map<string, Map<string, string>>();
   const groups: QuSummaryResult["groups"] = [];
   let section = "";
+  let checkCount: string | null = null;
   for (const r of rows.slice(headerIdx + 1)) {
     if (r.length < 3) continue;
     if (r[0]?.trim()) section = r[0].trim();
     const metric = (r[1] ?? "").trim();
     const value = (r[2] ?? "").trim();
+    if (checkCount === null && !/employee|labor/i.test(section) && CHECK_COUNT_METRIC.test(metric)) checkCount = value;
     if (!["Sales", "Refunded and Returned", "Tips", "Item Groups"].includes(section)) continue;
     if (!metric) continue;
     if (section === "Item Groups") {
@@ -99,6 +105,7 @@ export function parseQuSummaryReport(bytes: Uint8Array): QuSummaryResult {
     tax: get("Sales", "Taxes"),
     tips: get("Tips", "Total"),
     giftCardSold: get("Sales", "Gift Card Sales"),
+    checkCount: checkCount?.replace(/,/g, "") ?? null,
     // QU's Net Sales already has returned items taken out.
     refundsIncludedInNet: true,
     giftCardsIncludedInNet: false,

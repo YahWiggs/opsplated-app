@@ -29,6 +29,12 @@ describe("QU Summary Report", () => {
     expect(groups.map((g) => g.name)).toEqual(["Baked Goods", "CinnaPacks", "Drinks", "Food", "No Item Group"]);
   });
 
+  it("reads a check or order count when the export has one", () => {
+    expect(parseQuSummaryReport(bytes).normalized.checkCount).toBeNull();
+    const withOrders = new TextDecoder().decode(bytes).replace('"","Net Sales","20000.00"', '"","Net Sales","20000.00"\n"","Order Count","1,600"');
+    expect(parseQuSummaryReport(new TextEncoder().encode(withOrders)).normalized.checkCount).toBe(1600);
+  });
+
   it("ignores employee and labor sections", () => {
     const { groups } = parseQuSummaryReport(bytes);
     expect(JSON.stringify(groups)).not.toContain("Synthetic Person");
