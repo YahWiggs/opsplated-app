@@ -20,6 +20,7 @@ export const LABOR_FIELDS = [
   "break_minutes",
   "regular_hours",
   "overtime_hours",
+  "overtime_hours_2",
   "total_hours",
   "hourly_rate",
   "regular_pay",
@@ -42,9 +43,11 @@ const ALIASES: Record<LaborField, string[]> = {
   clock_in: ["clock in", "clock in time", "time in", "in", "in time", "punch in", "start time", "shift start"],
   clock_out: ["clock out", "clock out time", "time out", "out", "out time", "punch out", "end time", "shift end"],
   break_minutes: ["break minutes", "unpaid break minutes", "break mins", "unpaid break", "break"],
-  regular_hours: ["regular hours", "reg hours", "reg hrs", "regular hrs", "regular", "reg"],
-  overtime_hours: ["overtime hours", "ot hours", "ot hrs", "overtime hrs", "overtime", "ot"],
-  total_hours: ["total hours", "hours", "hours worked", "total hrs", "hrs", "paid hours", "actual hours", "total paid hours", "worked hours"],
+  regular_hours: ["regular hours", "reg hours", "reg hrs", "regular hrs", "regular time", "reg time", "regular", "reg"],
+  overtime_hours: ["overtime hours", "ot hours", "ot hrs", "overtime hrs", "overtime time", "overtime", "ot", "daily overtime", "daily ot"],
+  // QU's Labor Summary splits overtime into daily and weekly columns; the two are added together.
+  overtime_hours_2: ["weekly overtime", "weekly ot"],
+  total_hours: ["total hours", "hours", "hours worked", "total hrs", "hrs", "paid hours", "actual hours", "total paid hours", "worked hours", "total time"],
   hourly_rate: ["rate", "hourly rate", "pay rate", "wage", "hourly wage", "base rate", "wage rate", "regular rate"],
   regular_pay: ["regular pay", "reg pay", "regular wages", "regular earnings", "regular amount"],
   overtime_pay: ["overtime pay", "ot pay", "overtime wages", "overtime earnings", "ot earnings", "ot amount", "overtime amount"],
@@ -165,7 +168,7 @@ export function parseLaborRows(
   if (!map.employee && !(map.first_name || map.last_name)) {
     return { entries, errors: [{ row: firstRowNumber - 1, errors: ["No employee name column was found. Name it Employee, Name or Team Member."] }], warnings: fileWarnings, startDate: null, endDate: null };
   }
-  const hasHours = map.total_hours || map.regular_hours || map.overtime_hours || (map.clock_in && map.clock_out);
+  const hasHours = map.total_hours || map.regular_hours || map.overtime_hours || map.overtime_hours_2 || (map.clock_in && map.clock_out);
   const hasPay = map.total_pay || map.regular_pay || map.overtime_pay || map.other_pay || map.hourly_rate;
   if (!hasHours && !hasPay) {
     return { entries, errors: [{ row: firstRowNumber - 1, errors: ["No hours or pay columns were found. Include Hours, Rate or Gross Pay."] }], warnings: fileWarnings, startDate: null, endDate: null };
@@ -197,7 +200,7 @@ export function parseLaborRows(
       if (last && get("job")) jobsByEntry.set(last, [...(jobsByEntry.get(last) ?? []), get("job")]);
       return;
     }
-    const valueFields: LaborField[] = ["regular_hours", "overtime_hours", "total_hours", "clock_in", "regular_pay", "overtime_pay", "other_pay", "total_pay", "hourly_rate"];
+    const valueFields: LaborField[] = ["regular_hours", "overtime_hours", "overtime_hours_2", "total_hours", "clock_in", "regular_pay", "overtime_pay", "other_pay", "total_pay", "hourly_rate"];
     const hasValues = valueFields.some((f) => get(f));
     if (name && !hasValues) {
       // A heading line naming the employee whose shifts follow.
@@ -257,6 +260,8 @@ export function parseLaborRows(
     const breakMin = amount("break_minutes", "Break minutes");
     let regular = amount("regular_hours", "Regular hours");
     let overtime = amount("overtime_hours", "Overtime hours");
+    const overtime2 = amount("overtime_hours_2", "Weekly overtime");
+    if (overtime2 !== null) overtime = (overtime ?? ZERO).plus(overtime2);
     let total = amount("total_hours", "Hours");
     if (total === null && regular === null && overtime === null && get("clock_in") && get("clock_out")) {
       total = hoursFromClock(get("clock_in"), get("clock_out"), breakMin);
@@ -265,6 +270,9 @@ export function parseLaborRows(
     if (regular === null && total !== null) regular = total.minus(overtime ?? ZERO);
     regular = regular ?? ZERO;
     overtime = overtime ?? ZERO;
+    // Exports round each column to 2 decimals, so regular + overtime can be a cent of an hour off
+    // the total. Trust the total and take the difference out of regular hours.
+    if (total !== null && map.regular_hours && regular.plus(overtime).minus(total).abs().lte("0.02")) regular = total.minus(overtime);
     if (total !== null && !regular.plus(overtime).eq(total) && map.regular_hours && map.total_hours) {
       warnings.push(`Regular ${regular} + overtime ${overtime} hours does not equal total ${total}.`);
     }
@@ -284,7 +292,6 @@ export function parseLaborRows(
       totalPay = regular.times(rate).plus(overtime.times(rate).times("1.5")).plus(otherPay ?? ZERO).toDecimalPlaces(2);
       warnings.push(overtime.gt(0) ? "Pay worked out from hours × rate, with overtime at 1.5×." : "Pay worked out from hours × rate.");
     }
-    if (totalPay === null) warnings.push("No pay on this row, so it adds hours but no labor cost.");
 
     if (rowErrors.length) {
       errors.push({ row: sourceRow, errors: rowErrors });
@@ -316,7 +323,7 @@ export function parseLaborRows(
   }
   if (skippedSubtotals) fileWarnings.push(`Skipped ${skippedSubtotals} unnamed subtotal row${skippedSubtotals === 1 ? "" : "s"}.`);
   const noPay = entries.filter((e) => e.totalPay === null).length;
-  if (noPay) fileWarnings.push(`${noPay} row${noPay === 1 ? "" : "s"} had no pay or rate, so they add hours but no labor cost.`);
+  if (noPay) fileWarnings.push(`${noPay} row${noPay === 1 ? "" : "s"} had no pay or rate in the file. Their pay is worked out from each person's pay rate on the staff list.`);
   const startDate = entries.length ? entries.reduce((m, e) => (e.startDate < m ? e.startDate : m), entries[0].startDate) : null;
   const endDate = entries.length ? entries.reduce((m, e) => (e.endDate > m ? e.endDate : m), entries[0].endDate) : null;
   return { entries, errors, warnings: fileWarnings, startDate, endDate };

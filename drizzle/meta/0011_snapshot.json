@@ -1,5 +1,5 @@
 {
-  "id": "b97cb89b-cd3d-447d-a9e6-064a2634d205",
+  "id": "588dcee5-6851-4cfd-a5fe-2009a191cd25",
   "prevId": "4058a949-d448-43ec-bdce-8e43f6e7c9a4",
   "version": "7",
   "dialect": "postgresql",
@@ -645,12 +645,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
-        },
-        "deleted_at": {
-          "name": "deleted_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {
@@ -677,7 +671,6 @@
             }
           ],
           "isUnique": true,
-          "where": "\"documents\".\"deleted_at\" is null",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -5069,6 +5062,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "pay_from_rate": {
+          "name": "pay_from_rate",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "employer_taxes": {
           "name": "employer_taxes",
           "type": "numeric(14, 4)",
@@ -5455,6 +5455,12 @@
         "job_title": {
           "name": "job_title",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "hourly_rate": {
+          "name": "hourly_rate",
+          "type": "numeric(14, 4)",
           "primaryKey": false,
           "notNull": false
         },
@@ -5920,8 +5926,7 @@
         "approved",
         "posted",
         "failed",
-        "duplicate",
-        "deleted"
+        "duplicate"
       ]
     },
     "public.job_status": {

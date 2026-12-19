@@ -2,7 +2,7 @@
 import { refresh } from "next/cache";
 import { redirect } from "next/navigation";
 import { isAppError } from "@/server/errors";
-import { approveLaborReport, deleteLaborReport, rejectLaborReport } from "@/server/services/labor";
+import { approveLaborReport, deleteLaborReport, rejectLaborReport, rereadLaborReport, setStaffRate } from "@/server/services/labor";
 import { addStaff, setStaffActive } from "@/server/services/staff";
 import { createTipPool, deleteTipPool, setTipPoolPaid, TipPoolInput } from "@/server/services/tips";
 import { requireLocationCtx } from "@/server/session";
@@ -29,6 +29,19 @@ export async function approveLaborAction(locationId: string, reportId: string, e
 export async function rejectLaborAction(locationId: string, reportId: string): Promise<ActionResult> {
   const { ctx, db } = await requireLocationCtx(locationId, "labor:manage");
   return attempt(() => rejectLaborReport(db, ctx, reportId));
+}
+
+export async function rereadLaborAction(locationId: string, reportId: string, expectedVersion: number): Promise<ActionResult> {
+  const { ctx, db } = await requireLocationCtx(locationId, "labor:manage");
+  const r = await attempt(() => rereadLaborReport(db, getStorage(), ctx, reportId, expectedVersion));
+  return r?.ok ? { ok: true, message: "Read the file again." } : r;
+}
+
+/** `who` is a staff id or, from a labor file's review screen, the person's name. */
+export async function setStaffRateAction(locationId: string, who: { staffId: string } | { name: string }, rate: string): Promise<ActionResult> {
+  const { ctx, db } = await requireLocationCtx(locationId, "labor:manage");
+  const r = await attempt(() => setStaffRate(db, ctx, who, rate));
+  return r?.ok ? { ok: true, message: "Saved." } : r;
 }
 
 export async function addStaffAction(locationId: string, _prev: ActionResult, form: FormData): Promise<ActionResult> {

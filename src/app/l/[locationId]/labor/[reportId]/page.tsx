@@ -5,6 +5,7 @@ import { can } from "@/server/access";
 import { DeleteRecordButton } from "@/components/DeleteRecordButton";
 import { getLaborReport } from "@/server/services/labor";
 import { requireLocationCtx } from "@/server/session";
+import { RateInput } from "../RateInput";
 import { LaborReportActions } from "./LaborReportActions";
 
 export const metadata: Metadata = { title: "Labor file" };
@@ -19,6 +20,9 @@ export default async function LaborReport({ params }: PageProps<"/l/[locationId]
   const { report, entries, employees, conflicts, sales, laborPercent } = await getLaborReport(db, ctx, reportId);
   const warnings = report.warnings ?? [];
   const cost = Number(report.totalPay) + Number(report.employerTaxes);
+  const canManage = can(ctx.role, "labor:manage");
+  const editRates = canManage && (report.status === "needs_review" || report.status === "approved");
+  const noRate = employees.filter((e) => e.missingPay > 0);
   return (
     <div className="stack">
       <div>
@@ -59,10 +63,17 @@ export default async function LaborReport({ params }: PageProps<"/l/[locationId]
         </div>
       )}
 
+      {noRate.length > 0 && (
+        <div className="notice warn">
+          <b>{noRate.length === 1 ? `${noRate[0].name} has` : `${noRate.length} people have`} no pay rate, so their hours add no labor cost yet.</b>{" "}
+          {editRates ? "Enter an hourly rate below. Pay is worked out as hours × rate, with overtime at 1.5×, and the rate is saved on the staff list for next time." : "A manager can add their pay rates."}
+        </div>
+      )}
+
       <h2>By person</h2>
       <div className="tablewrap">
         <table>
-          <thead><tr><th>Name</th><th>Job</th><th className="num">Rows</th><th className="num">Hours</th><th className="num">Wages</th></tr></thead>
+          <thead><tr><th>Name</th><th>Job</th><th className="num">Rows</th><th className="num">Hours</th><th className="num">Overtime</th><th className="num">Rate</th><th className="num">Wages</th></tr></thead>
           <tbody>
             {employees.map((e) => (
               <tr key={e.name}>
@@ -70,7 +81,17 @@ export default async function LaborReport({ params }: PageProps<"/l/[locationId]
                 <td className="muted">{e.jobTitle ?? ""}</td>
                 <td className="num">{e.rows}</td>
                 <td className="num">{Number(e.hours).toFixed(2)}</td>
-                <td className="num">{usd(e.pay)}{e.missingPay > 0 && <span className="pill warn" style={{ marginLeft: 6 }} title="Some rows had no pay or rate">No pay on {e.missingPay}</span>}</td>
+                <td className="num">{Number(e.overtime) ? Number(e.overtime).toFixed(2) : ""}</td>
+                <td className="num">
+                  {e.rateSource === "file" ? (
+                    <span title="Rate from the file">{usd(e.rate)}</span>
+                  ) : editRates ? (
+                    <RateInput locationId={locationId} who={{ name: e.name }} rate={e.rate} label={`Hourly rate for ${e.name}`} />
+                  ) : (
+                    <span className="muted">{e.rate ? usd(e.rate) : "—"}</span>
+                  )}
+                </td>
+                <td className="num">{usd(e.pay)}{e.missingPay > 0 && <span className="pill warn" style={{ marginLeft: 6 }} title="No pay in the file and no pay rate">No rate</span>}</td>
               </tr>
             ))}
           </tbody>
@@ -99,7 +120,7 @@ export default async function LaborReport({ params }: PageProps<"/l/[locationId]
         </div>
       </details>
 
-      {report.status === "needs_review" && can(ctx.role, "labor:manage") && (
+      {report.status === "needs_review" && canManage && (
         <LaborReportActions locationId={locationId} reportId={report.id} version={report.version} hasConflicts={conflicts.length > 0} />
       )}
     </div>

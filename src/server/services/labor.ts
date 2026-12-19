@@ -1,12 +1,12 @@
-import { and, asc, desc, eq, gte, inArray, lte, ne } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import type { Db, DbOrTx } from "@/db/client";
-import { documents, laborEntries, laborReports, locations, salesPeriods } from "@/db/schema";
+import { documents, laborEntries, laborReports, locations, salesPeriods, staffMembers } from "@/db/schema";
 import { checkUpload, safeFileName } from "@/domain/files";
 import { documentHash } from "@/domain/invoices/duplicates";
 import { normalizeDate } from "@/domain/invoices/tabularExtractor";
-import { KNOWN_LABOR_HEADERS, laborTotals, parseLaborRows } from "@/domain/labor/laborImport";
-import { D, percentOf, ZERO } from "@/domain/money";
+import { KNOWN_LABOR_HEADERS, LaborEntryDraft, laborTotals, parseLaborRows } from "@/domain/labor/laborImport";
+import { D, parseAmount, percentOf, ZERO } from "@/domain/money";
 import { daysBetweenInclusive, missingDates } from "@/domain/sales/sales";
 import { parseCsvTable, parseXlsxTable } from "@/domain/spreadsheets";
 import { audit, LocationContext, requirePermission } from "../access";
@@ -44,39 +44,7 @@ export async function importLaborFile(
     .where(and(eq(documents.locationId, ctx.locationId), eq(documents.kind, "labor"), eq(documents.sha256, sha256)));
   if (dupe) throw new AppError("duplicate", "This exact labor file was already uploaded.");
 
-  const table = check.type === "csv" ? parseCsvTable(file.bytes, KNOWN_LABOR_HEADERS) : await parseXlsxTable(file.bytes, KNOWN_LABOR_HEADERS);
-  // Payroll summaries often print the period above the table ("Pay Period: 12/01/2026 - 12/15/2026").
-  let start = pStart;
-  let end = pEnd;
-  if (!start) {
-    for (const p of table.preamble) {
-      // QU: "Date From: 08/17/2026 - Date To: 09/17/2026"
-      const qu = `${p.label}: ${p.value}`.match(/date\s*from:?\s*(\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}).*?date\s*to:?\s*(\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4})/i);
-      if (qu) {
-        start = normalizeDate(qu[1]);
-        end = normalizeDate(qu[2]);
-        if (start && end) break;
-      }
-      const m = p.value.match(/(\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4})\s*(?:-|–|to|through|thru)\s*(\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4})/i);
-      if (m && /period|dates?|range|week/i.test(p.label)) {
-        start = normalizeDate(m[1]);
-        end = normalizeDate(m[2]);
-        if (start && end) break;
-      }
-    }
-  }
-  const parsed = parseLaborRows(table.headers, table.rows, table.firstRowNumber, { startDate: start, endDate: end });
-  if (parsed.errors.length) {
-    throw new AppError("bad_request", "Some rows could not be read. Fix them and upload again.", { rows: parsed.errors.slice(0, 20) });
-  }
-  if (!parsed.entries.length) throw new AppError("bad_request", "No labor rows were found in this file.");
-  const reportStart = parsed.startDate!;
-  const reportEnd = parsed.endDate!;
-  if (daysBetweenInclusive(reportStart, reportEnd) > MAX_LABOR_DAYS) {
-    throw new AppError("bad_request", `This file covers ${reportStart} to ${reportEnd}. Upload at most two months at a time.`);
-  }
-  const totals = laborTotals(parsed.entries);
-  const warnings = [...parsed.warnings, ...parsed.entries.flatMap((e) => e.warnings.map((w) => `Row ${e.sourceRow} (${e.employeeName}): ${w}`))].slice(0, 200);
+  const read = await readLaborFile(file.bytes, check.type as "csv" | "xlsx", { startDate: pStart, endDate: pEnd });
 
   const storageKey = `org/${ctx.organizationId}/loc/${ctx.locationId}/labor/${randomUUID()}.${check.type}`;
   await storage.put(storageKey, file.bytes, check.mime);
@@ -101,37 +69,163 @@ export async function importLaborFile(
         organizationId: ctx.organizationId,
         locationId: ctx.locationId,
         documentId: doc.id,
-        startDate: reportStart,
-        endDate: reportEnd,
-        totalHours: totals.hours.toString(),
-        totalPay: totals.pay.toDecimalPlaces(4).toString(),
-        employerTaxes: totals.taxes.toDecimalPlaces(4).toString(),
-        warnings,
+        startDate: read.startDate,
+        endDate: read.endDate,
+        totalHours: read.totals.hours.toString(),
+        totalPay: read.totals.pay.toDecimalPlaces(4).toString(),
+        employerTaxes: read.totals.taxes.toDecimalPlaces(4).toString(),
+        warnings: read.warnings,
         createdBy: ctx.userId,
       })
       .returning();
-    for (let i = 0; i < parsed.entries.length; i += 500) {
-      await tx.insert(laborEntries).values(
-        parsed.entries.slice(i, i + 500).map((e) => ({
-          organizationId: ctx.organizationId,
-          locationId: ctx.locationId,
-          reportId: report.id,
-          employeeName: e.employeeName,
-          jobTitle: e.jobTitle,
-          startDate: e.startDate,
-          endDate: e.endDate,
-          regularHours: e.regularHours.toString(),
-          overtimeHours: e.overtimeHours.toString(),
-          hourlyRate: e.hourlyRate?.toString() ?? null,
-          totalPay: e.totalPay?.toDecimalPlaces(4).toString() ?? null,
-          employerTaxes: e.employerTaxes.toString(),
-          sourceRow: e.sourceRow,
-          raw: e.raw,
-        })),
-      );
+    await insertEntries(tx, ctx, report.id, read.entries);
+    await recalcPayFromRates(tx, ctx);
+    await audit(tx, ctx, "labor.imported", "labor_report", report.id, { start: read.startDate, end: read.endDate, rows: read.entries.length });
+    const [fresh] = await tx.select().from(laborReports).where(eq(laborReports.id, report.id));
+    return fresh;
+  });
+}
+
+/** Parse a labor file's bytes. Throws when rows cannot be read or the dates are out of bounds. */
+async function readLaborFile(bytes: Uint8Array, type: "csv" | "xlsx", period: { startDate: string | null; endDate: string | null }, fallback?: { startDate: string; endDate: string }) {
+  const table = type === "csv" ? parseCsvTable(bytes, KNOWN_LABOR_HEADERS) : await parseXlsxTable(bytes, KNOWN_LABOR_HEADERS);
+  // Payroll summaries often print the period above the table ("Pay Period: 12/01/2026 - 12/15/2026").
+  let start = period.startDate;
+  let end = period.endDate;
+  if (!start) {
+    for (const p of table.preamble) {
+      // QU: "Date From: 08/17/2026 - Date To: 09/17/2026"
+      const qu = `${p.label}: ${p.value}`.match(/date\s*from:?\s*(\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}).*?date\s*to:?\s*(\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4})/i);
+      if (qu) {
+        start = normalizeDate(qu[1]);
+        end = normalizeDate(qu[2]);
+        if (start && end) break;
+      }
+      const m = p.value.match(/(\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4})\s*(?:-|–|to|through|thru)\s*(\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4})/i);
+      if (m && /period|dates?|range|week/i.test(p.label)) {
+        start = normalizeDate(m[1]);
+        end = normalizeDate(m[2]);
+        if (start && end) break;
+      }
     }
-    await audit(tx, ctx, "labor.imported", "labor_report", report.id, { start: reportStart, end: reportEnd, rows: parsed.entries.length });
-    return report;
+  }
+  if (!start && fallback) {
+    start = fallback.startDate;
+    end = fallback.endDate;
+  }
+  const parsed = parseLaborRows(table.headers, table.rows, table.firstRowNumber, { startDate: start, endDate: end });
+  if (parsed.errors.length) {
+    throw new AppError("bad_request", "Some rows could not be read. Fix them and upload again.", { rows: parsed.errors.slice(0, 20) });
+  }
+  if (!parsed.entries.length) throw new AppError("bad_request", "No labor rows were found in this file.");
+  const startDate = parsed.startDate!;
+  const endDate = parsed.endDate!;
+  if (daysBetweenInclusive(startDate, endDate) > MAX_LABOR_DAYS) {
+    throw new AppError("bad_request", `This file covers ${startDate} to ${endDate}. Upload at most two months at a time.`);
+  }
+  const warnings = [...parsed.warnings, ...parsed.entries.flatMap((e) => e.warnings.map((w) => `Row ${e.sourceRow} (${e.employeeName}): ${w}`))].slice(0, 200);
+  return { entries: parsed.entries, warnings, startDate, endDate, totals: laborTotals(parsed.entries) };
+}
+
+async function insertEntries(tx: DbOrTx, ctx: LocationContext, reportId: string, entries: LaborEntryDraft[]) {
+  for (let i = 0; i < entries.length; i += 500) {
+    await tx.insert(laborEntries).values(
+      entries.slice(i, i + 500).map((e) => ({
+        organizationId: ctx.organizationId,
+        locationId: ctx.locationId,
+        reportId,
+        employeeName: e.employeeName,
+        jobTitle: e.jobTitle,
+        startDate: e.startDate,
+        endDate: e.endDate,
+        regularHours: e.regularHours.toString(),
+        overtimeHours: e.overtimeHours.toString(),
+        hourlyRate: e.hourlyRate?.toString() ?? null,
+        totalPay: e.totalPay?.toDecimalPlaces(4).toString() ?? null,
+        employerTaxes: e.employerTaxes.toString(),
+        sourceRow: e.sourceRow,
+        raw: e.raw,
+      })),
+    );
+  }
+}
+
+/**
+ * Work out pay for labor rows that have hours but no pay in the file, from each person's
+ * pay rate on the staff list (overtime at 1.5×). Rows whose pay came from the file are never
+ * touched. Runs for the whole location, so a changed rate updates every report that uses it,
+ * then refreshes the totals of reports still in use.
+ */
+export async function recalcPayFromRates(tx: DbOrTx, ctx: LocationContext) {
+  const staff = await tx
+    .select({ id: staffMembers.id, name: staffMembers.name, rate: staffMembers.hourlyRate })
+    .from(staffMembers)
+    .where(and(eq(staffMembers.organizationId, ctx.organizationId), eq(staffMembers.locationId, ctx.locationId)));
+  const inUse = sql`${laborEntries.reportId} in (select ${laborReports.id} from ${laborReports} where ${laborReports.locationId} = ${ctx.locationId} and ${laborReports.status} in ('needs_review', 'approved'))`;
+  const base = and(eq(laborEntries.organizationId, ctx.organizationId), eq(laborEntries.locationId, ctx.locationId), inUse, or(isNull(laborEntries.totalPay), eq(laborEntries.payFromRate, true)));
+  for (const s of staff) {
+    const who = or(eq(laborEntries.staffId, s.id), and(isNull(laborEntries.staffId), sql`lower(${laborEntries.employeeName}) = lower(${s.name})`));
+    if (s.rate !== null) {
+      await tx
+        .update(laborEntries)
+        .set({
+          hourlyRate: s.rate,
+          totalPay: sql`round(${laborEntries.regularHours} * ${s.rate}::numeric + ${laborEntries.overtimeHours} * ${s.rate}::numeric * 1.5, 2)`,
+          payFromRate: true,
+        })
+        .where(and(base, who));
+    } else {
+      await tx.update(laborEntries).set({ hourlyRate: null, totalPay: null, payFromRate: false }).where(and(base, who, eq(laborEntries.payFromRate, true)));
+    }
+  }
+  await tx
+    .update(laborReports)
+    .set({ totalPay: sql`(select coalesce(sum(${laborEntries.totalPay}), 0) from ${laborEntries} where ${laborEntries.reportId} = ${laborReports.id})` })
+    .where(and(eq(laborReports.organizationId, ctx.organizationId), eq(laborReports.locationId, ctx.locationId), inArray(laborReports.status, ["needs_review", "approved"])));
+}
+
+/**
+ * Read a waiting labor file again from the stored upload, replacing its rows. Used after the
+ * importer learns a new layout, so the manager does not have to upload the same file again.
+ */
+export async function rereadLaborReport(db: Db, storage: Storage, ctx: LocationContext, reportId: string, expectedVersion: number) {
+  requirePermission(ctx, "labor:manage");
+  if (!/^[0-9a-f-]{36}$/i.test(reportId)) throw new AppError("not_found", "Labor report not found.");
+  const [row] = await db
+    .select({ report: laborReports, doc: documents })
+    .from(laborReports)
+    .leftJoin(documents, eq(documents.id, laborReports.documentId))
+    .where(and(eq(laborReports.id, reportId), eq(laborReports.organizationId, ctx.organizationId), eq(laborReports.locationId, ctx.locationId)));
+  if (!row) throw new AppError("not_found", "Labor report not found.");
+  if (row.report.status !== "needs_review") throw new AppError("invalid_state", "Only labor files waiting for review can be read again.");
+  if (!row.doc) throw new AppError("invalid_state", "The original file for this report is not stored, so upload it again.");
+  const bytes = await storage.get(row.doc.storageKey);
+  const check = checkUpload(bytes, row.doc.originalName ?? "labor.csv", ["csv", "xlsx"]);
+  if (!check.ok) throw new AppError("unsupported_file", check.reason);
+  const read = await readLaborFile(bytes, check.type as "csv" | "xlsx", { startDate: null, endDate: null }, { startDate: row.report.startDate, endDate: row.report.endDate });
+  return db.transaction(async (tx) => {
+    const [locked] = await tx.select().from(laborReports).where(eq(laborReports.id, reportId)).for("update");
+    if (locked.status !== "needs_review") throw new AppError("invalid_state", "Only labor files waiting for review can be read again.");
+    if (locked.version !== expectedVersion) throw new AppError("conflict", "This report changed. Reload and try again.");
+    await tx.delete(laborEntries).where(eq(laborEntries.reportId, reportId));
+    await insertEntries(tx, ctx, reportId, read.entries);
+    await tx
+      .update(laborReports)
+      .set({
+        startDate: read.startDate,
+        endDate: read.endDate,
+        totalHours: read.totals.hours.toString(),
+        totalPay: read.totals.pay.toDecimalPlaces(4).toString(),
+        employerTaxes: read.totals.taxes.toDecimalPlaces(4).toString(),
+        warnings: read.warnings,
+        version: locked.version + 1,
+        updatedAt: new Date(),
+      })
+      .where(eq(laborReports.id, reportId));
+    await recalcPayFromRates(tx, ctx);
+    await audit(tx, ctx, "labor.reread", "labor_report", reportId, { rows: read.entries.length });
+    const [fresh] = await tx.select().from(laborReports).where(eq(laborReports.id, reportId));
+    return fresh;
   });
 }
 
@@ -172,19 +266,34 @@ export async function getLaborReport(db: DbOrTx, ctx: LocationContext, reportId:
   const entries = await db.select().from(laborEntries).where(eq(laborEntries.reportId, report.id)).orderBy(asc(laborEntries.employeeName), asc(laborEntries.startDate), asc(laborEntries.sourceRow));
   const conflicts = report.status === "needs_review" ? await overlappingApproved(db, ctx, report.startDate, report.endDate, report.id) : [];
   // Per-employee totals for the review screen.
-  const byEmployee = new Map<string, { name: string; jobTitle: string | null; hours: ReturnType<typeof D>; pay: ReturnType<typeof D>; rows: number; missingPay: number }>();
+  const staff = await db
+    .select({ name: staffMembers.name, rate: staffMembers.hourlyRate })
+    .from(staffMembers)
+    .where(and(eq(staffMembers.organizationId, ctx.organizationId), eq(staffMembers.locationId, ctx.locationId)));
+  const staffRate = new Map(staff.map((s) => [s.name.toLowerCase(), s.rate]));
+  type Person = { name: string; jobTitle: string | null; hours: ReturnType<typeof D>; overtime: ReturnType<typeof D>; pay: ReturnType<typeof D>; rows: number; missingPay: number; fileRate: string | null };
+  const byEmployee = new Map<string, Person>();
   for (const e of entries) {
     const key = e.employeeName.toLowerCase();
-    const cur = byEmployee.get(key) ?? { name: e.employeeName, jobTitle: e.jobTitle, hours: ZERO, pay: ZERO, rows: 0, missingPay: 0 };
+    const cur = byEmployee.get(key) ?? { name: e.employeeName, jobTitle: e.jobTitle, hours: ZERO, overtime: ZERO, pay: ZERO, rows: 0, missingPay: 0, fileRate: null };
     cur.hours = cur.hours.plus(e.regularHours).plus(e.overtimeHours);
+    cur.overtime = cur.overtime.plus(e.overtimeHours);
     cur.pay = cur.pay.plus(e.totalPay ?? 0);
     cur.rows++;
     if (e.totalPay === null) cur.missingPay++;
+    if (!e.payFromRate && e.hourlyRate !== null) cur.fileRate = e.hourlyRate;
     byEmployee.set(key, cur);
   }
-  const employees = [...byEmployee.values()]
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((e) => ({ ...e, hours: e.hours.toString(), pay: e.pay.toFixed(2) }));
+  const employees = [...byEmployee.entries()]
+    .sort((a, b) => a[1].name.localeCompare(b[1].name))
+    .map(([key, e]) => ({
+      ...e,
+      hours: e.hours.toString(),
+      overtime: e.overtime.toString(),
+      pay: e.pay.toFixed(2),
+      rate: e.fileRate ?? staffRate.get(key) ?? null,
+      rateSource: e.fileRate ? ("file" as const) : staffRate.get(key) ? ("staff" as const) : null,
+    }));
   const sales = await salesForRange(db, ctx, report.startDate, report.endDate);
   const laborCost = D(report.totalPay).plus(report.employerTaxes);
   return {
@@ -250,6 +359,18 @@ export async function approveLaborReport(db: Db, ctx: LocationContext, reportId:
         await tx.update(laborEntries).set({ staffId: sid }).where(inArray(laborEntries.id, entryIds.slice(i, i + 500)));
       }
     }
+    // Learn pay rates from files that include them, for anyone whose rate is not set yet.
+    const fileRates = await tx
+      .select({ staffId: laborEntries.staffId, rate: laborEntries.hourlyRate })
+      .from(laborEntries)
+      .where(and(eq(laborEntries.reportId, report.id), eq(laborEntries.payFromRate, false), isNotNull(laborEntries.hourlyRate), isNotNull(laborEntries.staffId)))
+      .orderBy(desc(laborEntries.endDate));
+    const learned = new Map<string, string>();
+    for (const r of fileRates) if (!learned.has(r.staffId!) && D(r.rate!).gt(0)) learned.set(r.staffId!, r.rate!);
+    for (const [sid, rate] of learned) {
+      await tx.update(staffMembers).set({ hourlyRate: rate, updatedAt: new Date() }).where(and(eq(staffMembers.id, sid), isNull(staffMembers.hourlyRate)));
+    }
+    await recalcPayFromRates(tx, ctx);
     const [approved] = await tx
       .update(laborReports)
       .set({ status: "approved", approvedBy: ctx.userId, approvedAt: new Date(), version: report.version + 1, updatedAt: new Date() })
@@ -421,4 +542,38 @@ export async function tipSplitInputs(db: DbOrTx, ctx: LocationContext, from: str
     tipsEstimated,
     daysWithoutSales: missingDates(from, to, periods).length,
   };
+}
+
+/**
+ * Set or clear a staff member's hourly pay rate, then rework pay on labor rows that use it.
+ * `who` is a staff id, or a name from a labor file (the person is added to the staff list if new).
+ */
+export async function setStaffRate(db: Db, ctx: LocationContext, who: { staffId: string } | { name: string }, rawRate: string | null) {
+  requirePermission(ctx, "labor:manage");
+  if ("staffId" in who && !/^[0-9a-f-]{36}$/i.test(who.staffId)) throw new AppError("not_found", "Staff member not found.");
+  let rate: string | null = null;
+  if (rawRate !== null && rawRate.trim() !== "") {
+    const v = parseAmount(rawRate);
+    if (v === null || v.lt(0) || v.gt(1000)) throw new AppError("bad_request", "Enter an hourly rate between 0 and 1,000.");
+    rate = v.toDecimalPlaces(4).toString();
+  }
+  return db.transaction(async (tx) => {
+    let staffId: string | undefined;
+    if ("staffId" in who) staffId = who.staffId;
+    else {
+      const name = who.name.replace(/\s+/g, " ").trim();
+      if (name.length < 2 || name.length > 120) throw new AppError("bad_request", "Enter a name between 2 and 120 characters.");
+      staffId = (await ensureStaff(tx, ctx, [{ name, jobTitle: null }])).get(name.toLowerCase());
+    }
+    if (!staffId) throw new AppError("not_found", "Staff member not found.");
+    const [s] = await tx
+      .update(staffMembers)
+      .set({ hourlyRate: rate, updatedAt: new Date() })
+      .where(and(eq(staffMembers.id, staffId), eq(staffMembers.organizationId, ctx.organizationId), eq(staffMembers.locationId, ctx.locationId)))
+      .returning();
+    if (!s) throw new AppError("not_found", "Staff member not found.");
+    await recalcPayFromRates(tx, ctx);
+    await audit(tx, ctx, "staff.rate_set", "staff_member", s.id, { rate });
+    return s;
+  });
 }
