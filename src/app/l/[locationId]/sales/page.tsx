@@ -3,7 +3,8 @@ import Link from "next/link";
 import { Uploader } from "@/components/Uploader";
 import { StatusPill, shortDate } from "@/lib/format";
 import { can } from "@/server/access";
-import { listSalesReports } from "@/server/services/sales";
+import { countPeriodsMissingChecks, listSalesReports } from "@/server/services/sales";
+import { BackfillChecks } from "./BackfillChecks";
 import { requireLocationCtx } from "@/server/session";
 import { ManualSalesForm } from "./ManualSalesForm";
 
@@ -14,12 +15,14 @@ export default async function Sales({ params }: PageProps<"/l/[locationId]/sales
   const { ctx, db } = await requireLocationCtx(locationId);
   const reports = await listSalesReports(db, ctx);
   const canImport = can(ctx.role, "sales:import");
+  const missingChecks = canImport ? await countPeriodsMissingChecks(db, ctx) : 0;
   return (
     <div className="stack">
       <div className="spread">
         <h1>Sales</h1>
         <Link className="btn secondary" href={`/l/${locationId}/sales/items`}>Item sales (product mix)</Link>
       </div>
+      {missingChecks > 0 && <BackfillChecks locationId={locationId} missing={missingChecks} />}
       {canImport ? (
         <>
           <Uploader

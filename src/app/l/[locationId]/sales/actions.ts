@@ -2,7 +2,8 @@
 import { refresh } from "next/cache";
 import { redirect } from "next/navigation";
 import { isAppError } from "@/server/errors";
-import { approveSalesReport, enterSalesManually, rejectSalesReport } from "@/server/services/sales";
+import { approveSalesReport, backfillCheckCounts, enterSalesManually, rejectSalesReport } from "@/server/services/sales";
+import { getStorage } from "@/server/storage";
 import { requireLocationCtx } from "@/server/session";
 
 export type SalesActionResult = { ok: true } | { ok: false; message: string; details?: unknown } | null;
@@ -44,6 +45,18 @@ export async function rejectSalesAction(locationId: string, reportId: string): P
     await rejectSalesReport(db, ctx, reportId);
     refresh();
     return { ok: true };
+  } catch (e) {
+    if (isAppError(e)) return { ok: false, message: e.message };
+    throw e;
+  }
+}
+
+export async function backfillCheckCountsAction(locationId: string): Promise<SalesActionResult & { filled?: number }> {
+  try {
+    const { ctx, db } = await requireLocationCtx(locationId, "sales:import");
+    const r = await backfillCheckCounts(db, getStorage(), ctx);
+    refresh();
+    return { ok: true, filled: r.filled };
   } catch (e) {
     if (isAppError(e)) return { ok: false, message: e.message };
     throw e;

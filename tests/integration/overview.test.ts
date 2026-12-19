@@ -124,3 +124,21 @@ describe("overview KPIs", () => {
     expect(k.topItems.week[0]).toMatchObject({ name: "Cinnamon Roll", quantity: "182", linked: true });
   });
 });
+
+describe("check count backfill", () => {
+  it("fills check counts on QU periods uploaded before they were read, without touching sales", async () => {
+    const { salesPeriods } = await import("@/db/schema");
+    const { eq } = await import("drizzle-orm");
+    const { backfillCheckCounts, countPeriodsMissingChecks } = await import("@/server/services/sales");
+    const { readFileSync } = await import("node:fs");
+    const r = await importSalesFile(db, storage, owner, { bytes: readFileSync("tests/fixtures/synthetic-qu-summary.csv"), name: "qu.csv" }, { refundsIncludedInNet: true });
+    await approveSalesReport(db, owner, r.id, { expectedVersion: r.version });
+    // Simulate an upload from before check counts were read.
+    await db.update(salesPeriods).set({ checkCount: null }).where(eq(salesPeriods.reportId, r.id));
+    expect(await countPeriodsMissingChecks(db, owner)).toBe(1);
+    expect(await backfillCheckCounts(db, storage, owner)).toEqual({ filled: 1, skipped: 0 });
+    const [p] = await db.select().from(salesPeriods).where(eq(salesPeriods.reportId, r.id));
+    expect(p).toMatchObject({ checkCount: 1000, netSales: "20000.0000", active: true });
+    expect(await countPeriodsMissingChecks(db, owner)).toBe(0);
+  });
+});

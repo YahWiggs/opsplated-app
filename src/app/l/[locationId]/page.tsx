@@ -151,7 +151,7 @@ export default async function Overview({ params }: PageProps<"/l/[locationId]">)
           <h3>Average check</h3>
           {!kpi.hasCheckCounts ? (
             <p className="muted small">
-              Average check needs the number of checks (orders) for each sales period. Add a <code>check_count</code> column to your sales file, or enter it when you add sales by hand. QU Summary Reports are read automatically when they include an order or check count line.
+              Average check needs the number of checks (orders) for each sales period. Add a <code>check_count</code> column to your sales file, or enter it when you add sales by hand. QU Summary Reports are read automatically (Checks → Total Checks Count). Reports uploaded before this was added can be filled from <Link href={`${base}/sales`}>Sales</Link>.
             </p>
           ) : (
             <>

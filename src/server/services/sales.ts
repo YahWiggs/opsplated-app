@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lte } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import type { Db, DbOrTx } from "@/db/client";
 import { documents, salesPeriods, salesReports } from "@/db/schema";
@@ -423,6 +423,41 @@ export async function rejectSalesReport(db: Db, ctx: LocationContext, reportId: 
   if (!r) throw new AppError("invalid_state", "Only reports waiting for review can be rejected.");
   await audit(db, ctx, "sales.rejected", "sales_report", r.id);
   return r;
+}
+
+/** QU sales periods already imported without a check count, whose original file is stored. */
+async function periodsMissingChecks(db: DbOrTx, ctx: LocationContext) {
+  return db
+    .select({ id: salesPeriods.id, storageKey: documents.storageKey, startDate: salesPeriods.startDate, endDate: salesPeriods.endDate })
+    .from(salesPeriods)
+    .innerJoin(salesReports, eq(salesReports.id, salesPeriods.reportId))
+    .innerJoin(documents, eq(documents.id, salesReports.documentId))
+    .where(and(eq(salesPeriods.locationId, ctx.locationId), eq(salesPeriods.organizationId, ctx.organizationId), eq(salesPeriods.granularity, "period"), eq(salesPeriods.active, true), isNull(salesPeriods.checkCount), eq(documents.mime, "text/csv")));
+}
+
+export async function countPeriodsMissingChecks(db: DbOrTx, ctx: LocationContext) {
+  requirePermission(ctx, "location:read");
+  return (await periodsMissingChecks(db, ctx)).length;
+}
+
+/**
+ * Re-read stored QU Summary Reports and fill in the check count on periods imported
+ * before it was read. Only the check count changes; sales figures are left as approved.
+ */
+export async function backfillCheckCounts(db: Db, storage: Storage, ctx: LocationContext) {
+  requirePermission(ctx, "sales:import");
+  const rows = await periodsMissingChecks(db, ctx);
+  let filled = 0;
+  for (const r of rows) {
+    const bytes = await storage.get(r.storageKey);
+    if (!isQuSummaryReport(bytes)) continue;
+    const n = parseQuSummaryReport(bytes).normalized;
+    if (n.checkCount === null || n.startDate !== r.startDate || n.endDate !== r.endDate) continue;
+    await db.update(salesPeriods).set({ checkCount: n.checkCount, updatedAt: new Date() }).where(and(eq(salesPeriods.id, r.id), isNull(salesPeriods.checkCount)));
+    filled++;
+  }
+  if (filled) await audit(db, ctx, "sales.check_counts_filled", "location", ctx.locationId, { periods: filled });
+  return { filled, skipped: rows.length - filled };
 }
 
 /** Sum approved daily rows inside a range, for drill-down and checks. */

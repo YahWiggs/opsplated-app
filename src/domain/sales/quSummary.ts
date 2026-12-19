@@ -20,7 +20,11 @@ export interface QuSummaryResult {
   groups: { name: string; amount: string; bucket: "food" | "beverage" | "other" }[];
 }
 
-/** Metric names that give the number of checks (orders), wherever QU puts them. */
+/**
+ * Number of checks: QU prints it as Checks → "Total Checks Count". Other check/order count
+ * lines are a fallback, except in sections that count only some checks (force closed, expired, voids).
+ */
+const SKIP_FOR_CHECKS = /employee|labor|force closed|expired|void|end of day|till|deposit/i;
 const CHECK_COUNT_METRIC = /^(?:(?:number|#|no\.?|count|total) of )?(?:checks?|orders?|transactions?|tickets?)(?: count)?$/i;
 
 export function isQuSummaryReport(bytes: Uint8Array): boolean {
@@ -58,12 +62,14 @@ export function parseQuSummaryReport(bytes: Uint8Array): QuSummaryResult {
   const groups: QuSummaryResult["groups"] = [];
   let section = "";
   let checkCount: string | null = null;
+  let totalChecks: string | null = null;
   for (const r of rows.slice(headerIdx + 1)) {
     if (r.length < 3) continue;
     if (r[0]?.trim()) section = r[0].trim();
     const metric = (r[1] ?? "").trim();
     const value = (r[2] ?? "").trim();
-    if (checkCount === null && !/employee|labor/i.test(section) && CHECK_COUNT_METRIC.test(metric)) checkCount = value;
+    if (section === "Checks" && /^total checks? count$/i.test(metric)) totalChecks = value;
+    else if (checkCount === null && !SKIP_FOR_CHECKS.test(section) && CHECK_COUNT_METRIC.test(metric)) checkCount = value;
     if (!["Sales", "Refunded and Returned", "Tips", "Item Groups"].includes(section)) continue;
     if (!metric) continue;
     if (section === "Item Groups") {
@@ -105,7 +111,7 @@ export function parseQuSummaryReport(bytes: Uint8Array): QuSummaryResult {
     tax: get("Sales", "Taxes"),
     tips: get("Tips", "Total"),
     giftCardSold: get("Sales", "Gift Card Sales"),
-    checkCount: checkCount?.replace(/,/g, "") ?? null,
+    checkCount: (totalChecks ?? checkCount)?.replace(/,/g, "") ?? null,
     // QU's Net Sales already has returned items taken out.
     refundsIncludedInNet: true,
     giftCardsIncludedInNet: false,
