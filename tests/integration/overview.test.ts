@@ -3,7 +3,7 @@ import type { Db } from "@/db/client";
 import { LocationContext, resolveLocationAccess } from "@/server/access";
 import { approveItemSales, importItemSalesFile } from "@/server/services/itemSales";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
-import { overviewKpis } from "@/server/services/overview";
+import { overviewKpis, posMenuPrefixes, stripMenuPrefix } from "@/server/services/overview";
 import { createMenuItem, ignorePosNames, mapPosName } from "@/server/services/recipes";
 import { purchasingDashboard } from "@/server/services/reports";
 import { approveSalesReport, getSalesReport, importSalesFile } from "@/server/services/sales";
@@ -104,10 +104,16 @@ describe("overview KPIs", () => {
       "2026-12-01,2026-12-15,Bottled Water,100,150.00",
       "2026-12-01,2026-12-15,Cookie,80,160.00",
       "2026-12-01,2026-12-15,Muffin,10,30.00",
+      // Build lines: rung at $0 or a small add-on price. Never top sellers.
+      "2026-12-01,2026-12-15,Lotz2-Pickle,2000,0.00",
+      "2026-12-01,2026-12-15,Lotz2-Cheddar Cheese,1500,22.50",
+      // Combo upcharge line: not a menu item.
+      "2026-12-01,2026-12-15,Meal Deal,5000,20000.00",
     ];
     const imp = await importItemSalesFile(db, storage, owner, { bytes: Buffer.from(rows.join("\n")), name: "pmix.csv" });
     await approveItemSales(db, owner, imp.id, { expectedVersion: imp.version });
     const roll = await createMenuItem(db, owner, { name: "Cinnamon Roll" });
+    await createMenuItem(db, owner, { name: "Lotz2-Pickle" }); // bulk-created menu items for build lines happen in real data
     await mapPosName(db, owner, "CINNAMON ROLL LG", { menuItemId: roll.id });
     await ignorePosNames(db, owner, ["Gift Card"]);
 
@@ -140,5 +146,21 @@ describe("check count backfill", () => {
     const [p] = await db.select().from(salesPeriods).where(eq(salesPeriods.reportId, r.id));
     expect(p).toMatchObject({ checkCount: 1000, netSales: "20000.0000", active: true });
     expect(await countPeriodsMissingChecks(db, owner)).toBe(0);
+  });
+});
+
+describe("POS menu prefixes", () => {
+  it("merges menu versions like Lotz- and Lotz2- only when many names share the prefix", () => {
+    const names = [
+      ...Array.from({ length: 10 }, (_, i) => `Lotz2-Item ${i}`),
+      ...Array.from({ length: 10 }, (_, i) => `Lotz-Item ${i}`),
+      "Mac-n-Cheese",
+      "Classic Roll",
+    ];
+    const p = posMenuPrefixes(names);
+    expect([...p].sort()).toEqual(["Lotz", "Lotz2"]);
+    expect(stripMenuPrefix("Lotz2-Sandwich-Original-Medium", p)).toBe("Sandwich-Original-Medium");
+    expect(stripMenuPrefix("Lotz-Sandwich-Original-Medium", p)).toBe("Sandwich-Original-Medium");
+    expect(stripMenuPrefix("Mac-n-Cheese", p)).toBe("Mac-n-Cheese");
   });
 });

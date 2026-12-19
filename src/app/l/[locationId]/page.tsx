@@ -44,7 +44,7 @@ function TopList({ title, items }: { title: string; items: TopItem[] }) {
               <tr key={i.name}>
                 <td className="muted" style={{ width: 20 }}>{n + 1}</td>
                 <td>{i.name}{!i.linked && <div className="muted small">Not linked</div>}</td>
-                <td className="num">{Number(i.quantity).toLocaleString("en-US")}</td>
+                <td className="num">{Number(i.quantity).toLocaleString("en-US")}{i.netSales && <div className="muted small">{usd(i.netSales, 0)}</div>}</td>
               </tr>
             ))}
           </tbody>
@@ -177,7 +177,7 @@ export default async function Overview({ params }: PageProps<"/l/[locationId]">)
               <TopList title="Year to date" items={kpi.topItems.ytd} />
             </div>
           )}
-          {kpi.topItems.hasItemSales && <p className="small muted">Ranked by units sold. POS names roll up to their linked menu item; modifiers are left out.{kpi.topItems.weekEstimated && " * Past week is spread from an item sales export that covers more than that week."}</p>}
+          {kpi.topItems.hasItemSales && <p className="small muted">Ranked by units sold. Build lines like bread, cheese, toppings and sauces (under $1 a unit on average) and modifiers are left out.{kpi.topItems.weekEstimated && " * Past week is spread from an item sales export that covers more than that week."}</p>}
         </section>
       </div>
 
