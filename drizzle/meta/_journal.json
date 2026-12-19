@@ -54,8 +54,15 @@
     {
       "idx": 7,
       "version": "7",
-      "when": 1797655566264,
-      "tag": "0008_ops_kitchen_tabs",
+      "when": 1797653912600,
+      "tag": "0008_sales_check_count",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797655690100,
+      "tag": "0009_ops_kitchen_tabs",
       "breakpoints": true
     }
   ]
