@@ -442,6 +442,8 @@ export const salesPeriods = pgTable(
     tax: money("tax").notNull().default("0"),
     tips: money("tips").notNull().default("0"),
     giftCardSold: money("gift_card_sold").notNull().default("0"),
+    /** Number of checks (orders) in the period, for average check. Null when the POS export doesn't give it. */
+    checkCount: integer("check_count"),
     active: boolean("active").notNull().default(false),
     raw: jsonb("raw"),
     createdAt: created(),

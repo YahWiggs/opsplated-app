@@ -3,7 +3,8 @@ import Link from "next/link";
 import { Uploader } from "@/components/Uploader";
 import { StatusPill, shortDate } from "@/lib/format";
 import { can } from "@/server/access";
-import { listSalesReports } from "@/server/services/sales";
+import { countPeriodsMissingChecks, listSalesReports } from "@/server/services/sales";
+import { BackfillChecks } from "./BackfillChecks";
 import { requireLocationCtx } from "@/server/session";
 import { ManualSalesForm } from "./ManualSalesForm";
 
@@ -14,12 +15,14 @@ export default async function Sales({ params }: PageProps<"/l/[locationId]/sales
   const { ctx, db } = await requireLocationCtx(locationId);
   const reports = await listSalesReports(db, ctx);
   const canImport = can(ctx.role, "sales:import");
+  const missingChecks = canImport ? await countPeriodsMissingChecks(db, ctx) : 0;
   return (
     <div className="stack">
       <div className="spread">
         <h1>Sales</h1>
         <Link className="btn secondary" href={`/l/${locationId}/sales/items`}>Item sales (product mix)</Link>
       </div>
+      {missingChecks > 0 && <BackfillChecks locationId={locationId} missing={missingChecks} />}
       {canImport ? (
         <>
           <Uploader
@@ -29,9 +32,9 @@ export default async function Sales({ params }: PageProps<"/l/[locationId]/sales
             next={{ key: "report", prefix: `/l/${locationId}/sales` }}
           />
           <p className="small muted">
-            Use the <a href={`/api/locations/${locationId}/sales/template`}>OpsPlated sales template (CSV)</a>. One row per day, or one row per week with a start and end date.
+            Use the <a href={`/api/locations/${locationId}/sales/template`}>OpsPlated sales template (CSV)</a>. One row per day, or one row per week with a start and end date. Fill in check_count (number of checks or orders) to see average check.
             QU POS: export the Summary Report as CSV and upload it as is. It imports as one period for its date range.
-            Weekly and multi-day totals stay as one block. We never split them into days. For daily food cost, run the QU Summary Report one day at a time.
+            Weekly and multi-day totals stay as one block. We never split them into days. For exact weekly numbers on the Overview, run the QU Summary Report one week at a time, matching your week start day in Settings.
           </p>
           <ManualSalesForm locationId={locationId} />
         </>
