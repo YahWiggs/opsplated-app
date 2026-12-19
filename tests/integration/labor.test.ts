@@ -4,7 +4,7 @@ import type { Db } from "@/db/client";
 import { memberships } from "@/db/schema";
 import { LocationContext, resolveLocationAccess } from "@/server/access";
 import { AppError } from "@/server/errors";
-import { approveLaborReport, getLaborReport, hoursByStaff, importLaborFile, laborSummary, rejectLaborReport } from "@/server/services/labor";
+import { approveLaborReport, getLaborReport, hoursByStaff, importLaborFile, laborSummary, rejectLaborReport, rereadLaborReport, setStaffRate, tipSplitInputs } from "@/server/services/labor";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
 import { approveSalesReport, enterSalesManually } from "@/server/services/sales";
 import { addStaff, listStaff } from "@/server/services/staff";
@@ -133,6 +133,81 @@ describe("labor import", () => {
     ]);
     expect(r.warnings).toEqual([]);
     await rejectLaborReport(db, owner, r.id);
+  });
+
+  it("estimates tips and hours for dates inside longer sales and payroll periods, by days", async () => {
+    const full = await tipSplitInputs(db, owner, "2026-12-07", "2026-12-13");
+    expect([full.tips, full.tipsEstimated, full.hoursEstimated, full.daysWithoutSales, full.daysWithoutLabor]).toEqual(["310.00", false, false, 0, 0]);
+    const part = await tipSplitInputs(db, owner, "2026-12-07", "2026-12-09");
+    expect([part.tips, part.tipsEstimated, part.hoursEstimated]).toEqual(["132.86", true, true]);
+    const jordan = (await listStaff(db, owner)).find((s) => s.name === "Jordan Test")!;
+    expect(part.hours.get(jordan.id)).toBe("7.71");
+    const wider = await tipSplitInputs(db, owner, "2026-12-01", "2026-12-13");
+    expect([wider.daysWithoutSales, wider.daysWithoutLabor]).toEqual([6, 6]);
+  });
+
+  it("reads a QU Labor Summary of shifts: regular, daily and weekly overtime, and pay from staff rates", async () => {
+    const file = readFileSync("tests/fixtures/synthetic-qu-labor-summary.csv");
+    const r = await importLaborFile(db, storage, owner, { bytes: file, name: "Labor Summary Report.csv" });
+    expect([r.startDate, r.endDate]).toEqual(["2026-10-05", "2026-10-11"]);
+    // Total Time column: 5.5 + 3.25 + 5.15 + 8.03 + 2.5 + 10.5
+    expect(r.totalHours).toBe("34.9300");
+    expect(r.totalPay).toBe("0.0000");
+    let view = await getLaborReport(db, owner, r.id);
+    expect(view.entries).toHaveLength(6);
+    expect(view.employees.map((e) => [e.name, e.hours, e.overtime, e.missingPay])).toEqual([
+      ["Morgan Example", "2.5", "0", 1],
+      ["Quinn Tester", "10.5", "2.5", 1],
+      ["Riley Sample", "21.93", "12.24", 4],
+    ]);
+    // Rounded columns (0.32 + 7.72 = 8.04) are trusted to the Total Time column.
+    const riley = view.entries.filter((e) => e.employeeName === "Riley Sample").at(-1)!;
+    expect([riley.regularHours, riley.overtimeHours]).toEqual(["0.3100", "7.7200"]);
+    expect(r.warnings?.some((w) => /no pay or rate in the file/.test(w))).toBe(true);
+    expect(r.warnings?.some((w) => /does not equal/.test(w))).toBe(false);
+
+    // A rate entered on the review screen (by name) adds the person and works out their pay.
+    await expectAppError(setStaffRate(db, lead, { name: "Riley Sample" }, "15"), "forbidden");
+    await expectAppError(setStaffRate(db, owner, { name: "Riley Sample" }, "-1"), "bad_request");
+    await setStaffRate(db, owner, { name: "Riley Sample" }, "15");
+    await setStaffRate(db, owner, { name: "Quinn Tester" }, "20.00");
+    view = await getLaborReport(db, owner, r.id);
+    // Riley: 9.69 regular × 15 + 12.24 OT × 22.50 = 145.35 + 275.40; Quinn: 8 × 20 + 2.5 × 30
+    expect(view.employees.map((e) => [e.name, e.pay, e.rate, e.rateSource])).toEqual([
+      ["Morgan Example", "0.00", null, null],
+      ["Quinn Tester", "235.00", "20.0000", "staff"],
+      ["Riley Sample", "420.75", "15.0000", "staff"],
+    ]);
+    expect(view.report.totalPay).toBe("655.7500");
+
+    // Changing a rate on the staff list updates the report; clearing it removes the worked-out pay.
+    const quinn = (await listStaff(db, owner)).find((s) => s.name === "Quinn Tester")!;
+    await setStaffRate(db, owner, { staffId: quinn.id }, "");
+    view = await getLaborReport(db, owner, r.id);
+    expect(view.report.totalPay).toBe("420.7500");
+    await setStaffRate(db, owner, { staffId: quinn.id }, "20");
+
+    // Reading the stored file again rebuilds the rows and keeps pay from rates.
+    await expectAppError(rereadLaborReport(db, storage, owner, r.id, r.version + 5), "conflict");
+    const again = await rereadLaborReport(db, storage, owner, r.id, r.version);
+    expect(again.version).toBe(r.version + 1);
+    expect(again.totalHours).toBe("34.9300");
+    expect(again.totalPay).toBe("655.7500");
+
+    await approveLaborReport(db, owner, r.id, { expectedVersion: again.version });
+    const approved = await getLaborReport(db, owner, r.id);
+    expect(approved.report.totalPay).toBe("655.7500");
+    expect(approved.entries.every((e) => e.staffId)).toBe(true);
+    await expectAppError(rereadLaborReport(db, storage, owner, r.id, approved.report.version), "invalid_state");
+    // Approved labor still follows rate changes for rows whose pay was worked out.
+    await setStaffRate(db, owner, { name: "Morgan Example" }, "12");
+    expect((await getLaborReport(db, owner, r.id)).report.totalPay).toBe("685.7500");
+  });
+
+  it("learns pay rates from files that include them", async () => {
+    const staff = await listStaff(db, owner);
+    // The time card file (approved earlier) has Rate columns.
+    expect(staff.find((s) => s.name === "Alex Sample")?.hourlyRate).toBe("14.0000");
   });
 
   it("rejects bad files with row numbers", async () => {

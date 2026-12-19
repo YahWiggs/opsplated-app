@@ -7,7 +7,10 @@ import { normalizeDate } from "@/domain/invoices/tabularExtractor";
 import { addDays } from "@/domain/sales/sales";
 import { shortDate, usd } from "@/lib/format";
 import { can } from "@/server/access";
+import { tipSplitInputs } from "@/server/services/labor";
 import { listStaff } from "@/server/services/staff";
+import { splitTips } from "@/domain/labor/tips";
+import { daysBetweenInclusive } from "@/domain/sales/sales";
 import { listTipPools, tipSummary } from "@/server/services/tips";
 import { requireLocationCtx } from "@/server/session";
 import { StaffList } from "./StaffList";
@@ -37,7 +40,22 @@ export default async function Tips({ params, searchParams }: PageProps<"/l/[loca
     from = addDays(thisWeek, -21);
     to = addDays(thisWeek, 6);
   }
-  const [summary, pools, staff] = await Promise.all([tipSummary(db, ctx, { from, to }), listTipPools(db, ctx, { from, to }), listStaff(db, ctx, { includeInactive: true })]);
+  const [summary, pools, staff, est] = await Promise.all([
+    tipSummary(db, ctx, { from, to }),
+    listTipPools(db, ctx, { from, to }),
+    listStaff(db, ctx, { includeInactive: true }),
+    tipSplitInputs(db, ctx, from, to),
+  ]);
+  // Live estimate for the chosen dates: sales tips split by payroll hours. Nothing is saved until a manager saves a split.
+  const withHours = staff.filter((s) => s.active && Number(est.hours.get(s.id) ?? 0) > 0);
+  const estimate =
+    Number(est.tips) > 0 && withHours.length
+      ? splitTips(est.tips, "hours", withHours.map((s) => ({ staffId: s.id, hours: est.hours.get(s.id)! })))
+          .map((r) => ({ ...r, name: withHours.find((s) => s.id === r.staffId)!.name }))
+          .sort((a, b) => b.amount.comparedTo(a.amount))
+      : [];
+  const estTotalHours = withHours.reduce((n, s) => n + Number(est.hours.get(s.id)), 0);
+  const canSave = daysBetweenInclusive(from, to) <= 62;
   const canManage = can(ctx.role, "labor:manage");
   const base = `/l/${locationId}/tips`;
   return (
@@ -64,14 +82,43 @@ export default async function Tips({ params, searchParams }: PageProps<"/l/[loca
       </form>
 
       <div className="cards">
-        <div className="card stat"><div className="label">In-store tips</div><div className="value">{usd(summary.totals.inStore)}</div><div className="note">{range(from, to)}</div></div>
-        <div className="card stat"><div className="label">Catering tips</div><div className="value">{usd(summary.totals.catering)}</div><div className="note">Split only with the staff on each order</div></div>
+        <div className="card stat"><div className="label">In-store tips (saved splits)</div><div className="value">{usd(summary.totals.inStore)}</div><div className="note">{range(from, to)}</div></div>
+        <div className="card stat"><div className="label">Catering tips (saved splits)</div><div className="value">{usd(summary.totals.catering)}</div><div className="note">Split only with the staff on each order</div></div>
         <div className="card stat"><div className="label">Not paid out yet</div><div className={`value${Number(summary.totals.unpaid) ? "" : " na"}`}>{usd(summary.totals.unpaid)}</div><div className="note">Mark a split paid once the money is handed out</div></div>
       </div>
 
-      <h2>By person</h2>
+      <h2>Tips earned {range(from, to)}</h2>
+      {estimate.length === 0 ? (
+        <div className="card muted">
+          {Number(est.tips) <= 0 ? "No tips in approved sales for these dates." : "No approved labor hours for these dates, so there is nothing to split by."}
+        </div>
+      ) : (
+        <>
+          <div className="tablewrap">
+            <table>
+              <thead><tr><th>Name</th><th className="num">Hours</th><th className="num">Share of {usd(est.tips)}</th></tr></thead>
+              <tbody>
+                {estimate.map((r) => (
+                  <tr key={r.staffId}><td>{r.name}</td><td className="num">{Number(r.hours).toFixed(2)}</td><td className="num"><b>{usd(r.amount.toFixed(2))}</b></td></tr>
+                ))}
+                <tr><td><b>Total</b></td><td className="num"><b>{estTotalHours.toFixed(2)}</b></td><td className="num"><b>{usd(est.tips)}</b></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p className="small muted">
+            Tips from approved sales, split by hours from approved payroll.
+            {(est.tipsEstimated || est.hoursEstimated) && " A sales report or payroll file that runs past these dates is counted by days, so some numbers are estimates."}
+            {est.daysWithoutSales > 0 && ` ${est.daysWithoutSales} day${est.daysWithoutSales === 1 ? " has" : "s have"} no approved sales.`}
+            {est.daysWithoutLabor > 0 && ` ${est.daysWithoutLabor} day${est.daysWithoutLabor === 1 ? " has" : "s have"} no approved payroll.`}
+            {" "}Catering tips are not included; split those per order.
+          </p>
+          {canManage && canSave && <Link className="btn secondary" style={{ justifySelf: "start" }} href={`${base}/new?kind=in_store&start=${from}&end=${to}`}>Save this as a split to track payouts</Link>}
+        </>
+      )}
+
+      <h2>Saved splits by person</h2>
       {summary.people.length === 0 ? (
-        <div className="card muted">No tips split for these dates.</div>
+        <div className="card muted">No saved splits for these dates.</div>
       ) : (
         <div className="tablewrap">
           <table>

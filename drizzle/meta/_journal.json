@@ -71,6 +71,13 @@
       "when": 1797655774017,
       "tag": "0010_ops_kitchen_tabs",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797655800000,
+      "tag": "0011_staff_pay_rates",
+      "breakpoints": true
     }
   ]
 }

@@ -38,6 +38,35 @@ export interface TopItem {
 }
 
 const WEEKS_TO_SEARCH = 8;
+/** Combo wrapper lines (the meal deal upcharge) are not a menu item on their own. */
+const COMBO_LINE = /\b(meal deal|combo)\b/i;
+
+const PREFIX = /^([A-Za-z]+\d*)-(?=.+)/;
+
+/**
+ * POS menu prefixes like "Lotz2-" that start many names. QU renames these when the menu
+ * changes ("Lotz-" then "Lotz2-"), so the same item shows up under two names. A prefix
+ * counts only when at least 10 names use it, so ordinary hyphenated names are left alone.
+ */
+export function posMenuPrefixes(names: string[]): Set<string> {
+  const counts = new Map<string, Set<string>>();
+  for (const n of names) {
+    const m = PREFIX.exec(n);
+    if (!m) continue;
+    const set = counts.get(m[1]) ?? new Set();
+    set.add(n);
+    counts.set(m[1], set);
+  }
+  return new Set([...counts.entries()].filter(([, s]) => s.size >= 10).map(([p]) => p));
+}
+
+export function stripMenuPrefix(name: string, prefixes: Set<string>): string {
+  const m = PREFIX.exec(name);
+  return m && prefixes.has(m[1]) ? name.slice(m[0].length) : name;
+}
+
+/** Average net sales per unit below this marks a product mix line as a build/add-on line, not a menu item. */
+export const MIN_ITEM_PRICE = "1.00";
 
 function serMetric(m: ReturnType<typeof purchasingRatio>): SerializedMetric {
   return { value: m.value?.toFixed(2) ?? null, status: m.status, warnings: m.warnings };
@@ -197,13 +226,47 @@ async function topSellers(db: DbOrTx, ctx: LocationContext, windows: { key: "wee
   const itemName = new Map(items.map((i) => [i.id, i.name]));
   const byImport = new Map(imports.map((i) => [i.id, i]));
 
+  const baseFor = (l: (typeof lines)[number]) => {
+    const target = names.get(l.alias);
+    if (target?.ignored || target?.modifierId) return null;
+    const linkedName = target?.menuItemId ? itemName.get(target.menuItemId) : undefined;
+    return { name: linkedName ?? l.rawName, linked: !!linkedName };
+  };
+  const menuPrefixes = posMenuPrefixes(lines.map((l) => baseFor(l)?.name).filter((n): n is string => !!n));
+  const keyFor = (l: (typeof lines)[number]) => {
+    const b = baseFor(l);
+    if (!b || COMBO_LINE.test(b.name)) return null;
+    const name = stripMenuPrefix(b.name, menuPrefixes);
+    return { key: name.toLowerCase(), name, linked: b.linked };
+  };
+
+  // POS product mix exports list build lines (bread, cheese, toppings, sauces) next to the
+  // items people buy. Build lines are rung at $0 or a small add-on price, so a name whose
+  // average net sales per unit is under MIN_ITEM_PRICE over everything loaded is not a seller.
+  const totals = new Map<string, { qty: Decimal; sales: Decimal; priced: boolean }>();
+  for (const l of lines) {
+    const k = keyFor(l);
+    if (!k) continue;
+    const t = totals.get(k.key) ?? { qty: ZERO, sales: ZERO, priced: false };
+    t.qty = t.qty.plus(l.quantity);
+    if (l.netSales !== null) {
+      t.sales = t.sales.plus(l.netSales);
+      t.priced = true;
+    }
+    totals.set(k.key, t);
+  }
+  const isBuildLine = (key: string) => {
+    const t = totals.get(key);
+    return !!t && t.priced && t.qty.gt(0) && t.sales.div(t.qty).lt(MIN_ITEM_PRICE);
+  };
+
   const result = { ...empty, hasItemSales: true };
   for (const w of windows) {
     const agg = new Map<string, { name: string; qty: Decimal; sales: Decimal | null; linked: boolean }>();
     let estimated = false;
     for (const l of lines) {
-      const target = names.get(l.alias);
-      if (target?.ignored || target?.modifierId) continue;
+      const k = keyFor(l);
+      if (!k || isBuildLine(k.key)) continue;
       let share: Decimal;
       if (l.date) {
         if (l.date < w.start || l.date > w.end) continue;
@@ -216,9 +279,8 @@ async function topSellers(db: DbOrTx, ctx: LocationContext, windows: { key: "wee
         share = D(days).div(total);
         if (days !== total) estimated = true;
       }
-      const linkedName = target?.menuItemId ? itemName.get(target.menuItemId) : undefined;
-      const key = linkedName ? `m:${target!.menuItemId}` : `a:${l.alias}`;
-      const g = agg.get(key) ?? { name: linkedName ?? l.rawName, qty: ZERO, sales: null, linked: !!linkedName };
+      const key = k.key;
+      const g = agg.get(key) ?? { name: k.name, qty: ZERO, sales: null as Decimal | null, linked: k.linked };
       g.qty = g.qty.plus(D(l.quantity).times(share));
       if (l.netSales !== null) g.sales = (g.sales ?? ZERO).plus(D(l.netSales).times(share));
       agg.set(key, g);
