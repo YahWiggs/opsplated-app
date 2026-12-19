@@ -6,6 +6,7 @@ import { Metric, PeriodTotals, purchasingRatio, rollingPurchasingRatio, SpendCat
 import { D, Decimal, ZERO } from "@/domain/money";
 import { addDays } from "@/domain/sales/sales";
 import { LocationContext, requirePermission } from "../access";
+import { ensureStandardVendors } from "./vendors";
 
 /**
  * Purchasing dashboard (P1). Everything here is a purchasing ratio, never
@@ -143,9 +144,10 @@ export async function purchasingDashboard(db: DbOrTx, ctx: LocationContext, opts
     byCategory.set(p.category, (byCategory.get(p.category) ?? ZERO).plus(p.amount));
     if (p.vendorId) byVendor.set(p.vendorId, (byVendor.get(p.vendorId) ?? ZERO).plus(p.amount));
   }
-  const vendorNames = byVendor.size
-    ? await db.select({ id: vendors.id, name: vendors.name }).from(vendors).where(and(eq(vendors.organizationId, ctx.organizationId), inArray(vendors.id, [...byVendor.keys()])))
-    : [];
+  // Every vendor on file is listed, so pre-added ones (BJ's, Sam's Club...) show at $0 until their first receipt.
+  await ensureStandardVendors(db, ctx.organizationId);
+  const vendorNames = await db.select({ id: vendors.id, name: vendors.name, deletedAt: vendors.deletedAt }).from(vendors).where(eq(vendors.organizationId, ctx.organizationId));
+  for (const v of vendorNames) if (!v.deletedAt && !byVendor.has(v.id)) byVendor.set(v.id, ZERO);
 
   // Multi-day POS periods (e.g. QU's 15-day Summary Report) don't fit inside a week,
   // so they get their own purchasing ratio over their own dates.
@@ -181,7 +183,7 @@ export async function purchasingDashboard(db: DbOrTx, ctx: LocationContext, opts
     categorySpend: [...byCategory.entries()].map(([category, amount]) => ({ category, amount: amount.toFixed(2) })).sort((a, b) => D(b.amount).cmp(a.amount)),
     vendorSpend: [...byVendor.entries()]
       .map(([id, amount]) => ({ id, name: vendorNames.find((v) => v.id === id)?.name ?? "Unknown vendor", amount: amount.toFixed(2) }))
-      .sort((a, b) => D(b.amount).cmp(a.amount)),
+      .sort((a, b) => D(b.amount).cmp(a.amount) || a.name.localeCompare(b.name)),
     reviewQueue,
     undatedPending,
   };

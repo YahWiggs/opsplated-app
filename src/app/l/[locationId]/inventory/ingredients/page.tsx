@@ -2,7 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { listIngredients } from "@/server/services/inventory";
 import { requireLocationCtx } from "@/server/session";
-import { createIngredientAction } from "../actions";
+import { BOTTLED_DRINKS } from "@/domain/inventory/bottledDrinks";
+import { addBottledDrinksAction, createIngredientAction } from "../actions";
+import { BottledDrinksButton } from "./BottledDrinksButton";
 import { IngredientForm } from "./IngredientForm";
 
 export const metadata: Metadata = { title: "Ingredients" };
@@ -20,6 +22,7 @@ export default async function Ingredients({ params }: PageProps<"/l/[locationId]
         <Link className="btn secondary" href={`/l/${locationId}/inventory/products`}>Link invoice products</Link>
       </div>
       <p className="small muted">Your ingredient list is shared by every location in your company. Each item is stored in one base unit so counts, invoices and recipes add up exactly.</p>
+      <BottledDrinksButton action={addBottledDrinksAction.bind(null, locationId)} names={BOTTLED_DRINKS.map((d) => d.name)} />
       <h2>Add an ingredient</h2>
       <IngredientForm action={createIngredientAction.bind(null, locationId)} areas={areas} submitLabel="Add ingredient" />
       <h2>All ingredients ({ings.length})</h2>
