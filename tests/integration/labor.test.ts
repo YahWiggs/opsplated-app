@@ -120,6 +120,21 @@ describe("labor import", () => {
     expect(s.rows[0].partial).toBe(false);
   });
 
+  it("reads a QU Payroll Summary Report: employee Total rows, job rows, and the Date From/To header", async () => {
+    const qu = readFileSync("tests/fixtures/synthetic-qu-payroll-summary.csv");
+    const r = await importLaborFile(db, storage, owner, { bytes: qu, name: "Payroll_Summary_Report.csv" });
+    expect([r.startDate, r.endDate]).toEqual(["2026-08-17", "2026-09-17"]);
+    expect(r.totalPay).toBe("1965.0000");
+    expect(r.totalHours).toBe("130.0000");
+    const view = await getLaborReport(db, owner, r.id);
+    expect(view.entries.map((e) => [e.employeeName, e.jobTitle, e.regularHours, e.overtimeHours])).toEqual([
+      ["Alex Sample", "Kitchen", "80.0000", "10.0000"],
+      ["Jordan Test", "Cashier, Kitchen", "40.0000", "0.0000"],
+    ]);
+    expect(r.warnings).toEqual([]);
+    await rejectLaborReport(db, owner, r.id);
+  });
+
   it("rejects bad files with row numbers", async () => {
     const bad = Buffer.from("Employee,Date,Hours,Total Pay\nAlex Sample,13/45/2026,5,70\n");
     const e = await expectAppError(importLaborFile(db, storage, owner, { bytes: bad, name: "bad.csv" }), "bad_request");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { laborTotals, mapLaborHeaders, parseClock, parseLaborRows } from "@/domain/labor/laborImport";
+import { displayName, laborTotals, mapLaborHeaders, parseClock, parseLaborRows } from "@/domain/labor/laborImport";
 import { splitTips, TipSplitError } from "@/domain/labor/tips";
 
 // All names and amounts are SYNTHETIC.
@@ -86,6 +86,13 @@ describe("parseLaborRows", () => {
     const h = ["Date", "Hours"];
     const r = parseLaborRows(h, rows(h, [["2026-12-14", "4"]]), 2, { startDate: null, endDate: null });
     expect(r.errors[0].errors[0]).toMatch(/employee name/);
+  });
+
+  it("turns Last, First and all-caps names into First Last", () => {
+    expect(displayName("HERNDON, JESSICA ")).toBe("Jessica Herndon");
+    expect(displayName("Cortez, Mauda")).toBe("Mauda Cortez");
+    expect(displayName("O'NEIL-SMITH, ANN")).toBe("Ann O'Neil-Smith");
+    expect(displayName("JT Richerson")).toBe("JT Richerson");
   });
 
   it("parses clock times", () => {

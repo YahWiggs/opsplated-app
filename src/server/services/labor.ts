@@ -50,6 +50,13 @@ export async function importLaborFile(
   let end = pEnd;
   if (!start) {
     for (const p of table.preamble) {
+      // QU: "Date From: 08/17/2026 - Date To: 09/17/2026"
+      const qu = `${p.label}: ${p.value}`.match(/date\s*from:?\s*(\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}).*?date\s*to:?\s*(\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4})/i);
+      if (qu) {
+        start = normalizeDate(qu[1]);
+        end = normalizeDate(qu[2]);
+        if (start && end) break;
+      }
       const m = p.value.match(/(\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4})\s*(?:-|–|to|through|thru)\s*(\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4})/i);
       if (m && /period|dates?|range|week/i.test(p.label)) {
         start = normalizeDate(m[1]);

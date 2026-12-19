@@ -49,7 +49,7 @@ const ALIASES: Record<LaborField, string[]> = {
   regular_pay: ["regular pay", "reg pay", "regular wages", "regular earnings", "regular amount"],
   overtime_pay: ["overtime pay", "ot pay", "overtime wages", "overtime earnings", "ot earnings", "ot amount", "overtime amount"],
   other_pay: ["other pay", "other earnings", "bonus", "bonuses", "salary"],
-  total_pay: ["total pay", "gross pay", "gross", "total wages", "wages", "labor cost", "total labor cost", "total labor", "total cost", "earnings", "gross wages", "gross earnings", "total earnings", "pay", "total"],
+  total_pay: ["total pay", "gross pay", "gross", "total earnings", "total wages", "wages", "labor cost", "total labor cost", "total labor", "total cost", "earnings", "gross wages", "gross earnings", "pay", "total"],
   employer_taxes: ["employer taxes", "employer tax", "payroll taxes", "er taxes", "employer payroll taxes", "taxes employer"],
 };
 
@@ -134,6 +134,17 @@ function hoursFromClock(inRaw: string, outRaw: string, breakMinutes: Decimal | n
   return h.lt(0) ? null : h.toDecimalPlaces(4);
 }
 
+/** "LOPEZ, YAJAIRA " → "Yajaira Lopez"; "Cortez, Mauda" → "Mauda Cortez". Other names are kept as written. */
+export function displayName(raw: string): string {
+  let name = raw.replace(/\s+/g, " ").trim();
+  const m = name.match(/^([^,]+),\s*([^,]+)$/);
+  if (m) name = `${m[2].trim()} ${m[1].trim()}`;
+  if (name === name.toUpperCase() && /[A-Z]/.test(name)) {
+    name = name.toLowerCase().replace(/(^|[\s'-])([a-z])/g, (_, a: string, b: string) => a + b.toUpperCase());
+  }
+  return name.slice(0, 120);
+}
+
 const TOTAL_ROW = /^(grand\s+)?totals?\b|^sub\s*-?\s*total|^all employees$|^report total/i;
 
 /**
@@ -163,6 +174,12 @@ export function parseLaborRows(
   let lastDate: string | null = null;
   let lastEmployee: string | null = null;
   let skippedSubtotals = 0;
+  // Payroll summaries (e.g. QU POS) print one "Total" row per employee, then one unnamed row per job
+  // with that job's rate and hours. The Total row is the entry; the job rows only name the job.
+  const jobCell = (row: Record<string, string>) => (map.job ? (row[map.job] ?? "").trim() : "");
+  const perEmployeeTotals = rows.some((r) => (r[map.employee ?? ""] ?? "").trim() && /^total$/i.test(jobCell(r)));
+  const jobsByEntry = new Map<LaborEntryDraft, string[]>();
+  let reportTotalPay: Decimal | null = null;
   rows.forEach((row, i) => {
     const sourceRow = firstRowNumber + i;
     const get = (f: LaborField) => (map[f] ? (row[map[f]!] ?? "").trim() : "");
@@ -171,7 +188,15 @@ export function parseLaborRows(
     // Some exports print the name once and leave it blank on the employee's later shifts.
     const anyValue = LABOR_FIELDS.some((f) => f !== "employee" && get(f));
     if (!name && !anyValue) return;
-    if (TOTAL_ROW.test(name) || (!name && TOTAL_ROW.test(Object.values(row).join(" ").trim()))) return;
+    if (TOTAL_ROW.test(name) || (!name && TOTAL_ROW.test(Object.values(row).join(" ").trim()))) {
+      if (get("total_pay")) reportTotalPay = parseAmount(get("total_pay"));
+      return;
+    }
+    if (perEmployeeTotals && !name) {
+      const last = entries[entries.length - 1];
+      if (last && get("job")) jobsByEntry.set(last, [...(jobsByEntry.get(last) ?? []), get("job")]);
+      return;
+    }
     const valueFields: LaborField[] = ["regular_hours", "overtime_hours", "total_hours", "clock_in", "regular_pay", "overtime_pay", "other_pay", "total_pay", "hourly_rate"];
     const hasValues = valueFields.some((f) => get(f));
     if (name && !hasValues) {
@@ -267,8 +292,8 @@ export function parseLaborRows(
     }
     entries.push({
       sourceRow,
-      employeeName: name.replace(/\s+/g, " ").slice(0, 120),
-      jobTitle: get("job") || null,
+      employeeName: displayName(name),
+      jobTitle: perEmployeeTotals || /^total$/i.test(get("job")) ? null : get("job") || null,
       startDate: start!,
       endDate: end!,
       regularHours: regular,
@@ -282,6 +307,13 @@ export function parseLaborRows(
   });
 
   // "Last, First" and "First Last" are kept as written; the roster matches names case-insensitively.
+  for (const [entry, jobs] of jobsByEntry) entry.jobTitle = [...new Set(jobs)].join(", ").slice(0, 120) || null;
+  if (reportTotalPay !== null && entries.length && !errors.length) {
+    const parsedPay = entries.reduce((s, e) => s.plus(e.totalPay ?? ZERO), ZERO);
+    if (!parsedPay.toDecimalPlaces(2).eq((reportTotalPay as Decimal).toDecimalPlaces(2))) {
+      fileWarnings.push(`The file's total pay is ${(reportTotalPay as Decimal).toFixed(2)}, but the rows add up to ${parsedPay.toFixed(2)}.`);
+    }
+  }
   if (skippedSubtotals) fileWarnings.push(`Skipped ${skippedSubtotals} unnamed subtotal row${skippedSubtotals === 1 ? "" : "s"}.`);
   const noPay = entries.filter((e) => e.totalPay === null).length;
   if (noPay) fileWarnings.push(`${noPay} row${noPay === 1 ? "" : "s"} had no pay or rate, so they add hours but no labor cost.`);
