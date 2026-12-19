@@ -8,9 +8,10 @@ interface Props {
   locationId: string;
   locations: { id: string; name: string }[];
   canManage: boolean;
+  canSeeLabor?: boolean;
 }
 
-export function AppNav({ locationId, locations, canManage }: Props) {
+export function AppNav({ locationId, locations, canManage, canSeeLabor }: Props) {
   const path = usePathname();
   const router = useRouter();
   const base = `/l/${locationId}`;
@@ -20,6 +21,7 @@ export function AppNav({ locationId, locations, canManage }: Props) {
     { href: `${base}/sales`, label: "Sales" },
     { href: `${base}/inventory`, label: "Inventory" },
     { href: `${base}/recipes`, label: "Recipes" },
+    ...(canSeeLabor ? [{ href: `${base}/labor`, label: "Labor" }, { href: `${base}/tips`, label: "Tips" }] : []),
     { href: `${base}/reports`, label: "Reports" },
     ...(canManage ? [{ href: `${base}/settings`, label: "Settings" }] : []),
   ];

@@ -42,7 +42,7 @@ export const invoiceStatusEnum = pgEnum("invoice_status", [
   "duplicate",
 ]);
 export const jobStatusEnum = pgEnum("job_status", ["queued", "running", "succeeded", "failed", "dead"]);
-export const documentKindEnum = pgEnum("document_kind", ["invoice", "sales"]);
+export const documentKindEnum = pgEnum("document_kind", ["invoice", "sales", "labor"]);
 export const granularityEnum = pgEnum("sales_granularity", ["daily", "weekly", "period"]);
 export const salesReportStatusEnum = pgEnum("sales_report_status", ["needs_review", "approved", "replaced", "rejected"]);
 export const salesSourceEnum = pgEnum("sales_source", ["csv", "manual", "qu_pos"]);

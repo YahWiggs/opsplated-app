@@ -1,0 +1,12 @@
+"Payroll Summary Report"
+"Created on 12/18/2026 23:39 PM - (UTC-05:00) Eastern Time (New York)"
+"Date From: 08/17/2026 - Date To: 09/17/2026"
+"Employees: All"
+"Locations: All"
+Employee,Employee Number,Week,Location,Job Title,Hourly Rate,Clock In,Clock Out,Total Hours,Regular Hours,Overtime Hours,Paid Break Time,Regular Earnings,Overtime Earnings,Total Earnings,Messages
+"Sample, Alex","1001","","","Total","","","","90.00","80.00","10.00","0.00","1200.00","225.00","1425.00",""
+"","","","SYN-0001-Main-St","Kitchen","15.00","","","90.00","80.00","10.00","0.00","1200.00","225.00","1425.00",""
+"TEST, JORDAN ","1002","","","Total","","","","40.00","40.00","0.00","0.00","540.00","0.00","540.00",""
+"","","","SYN-0001-Main-St","Cashier","13.00","","","30.00","30.00","0.00","0.00","390.00","0.00","390.00",""
+"","","","SYN-0001-Main-St","Kitchen","15.00","","","10.00","10.00","0.00","0.00","150.00","0.00","150.00",""
+"","","","Totals","","","","","130.00","120.00","10.00","0.00","1740.00","225.00","1965.00",""
