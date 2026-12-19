@@ -425,6 +425,39 @@ export async function rejectSalesReport(db: Db, ctx: LocationContext, reportId: 
   return r;
 }
 
+/**
+ * Delete a sales report and its uploaded file, at any status, so a mistake can be
+ * fixed by uploading the right file. Approved figures simply stop counting; sales
+ * it replaced earlier are not brought back (delete those too and upload again).
+ * Approved or replaced reports, and other people's uploads, take a sales approver.
+ */
+export async function deleteSalesReport(db: Db, storage: Storage, ctx: LocationContext, reportId: string) {
+  requirePermission(ctx, "sales:import");
+  if (!/^[0-9a-f-]{36}$/i.test(reportId)) throw new AppError("not_found", "Sales report not found.");
+  const removed = await db.transaction(async (tx) => {
+    const [report] = await tx
+      .select()
+      .from(salesReports)
+      .where(and(eq(salesReports.id, reportId), eq(salesReports.organizationId, ctx.organizationId), eq(salesReports.locationId, ctx.locationId)))
+      .for("update");
+    if (!report) throw new AppError("not_found", "Sales report not found.");
+    if (report.status === "approved" || report.status === "replaced" || report.createdBy !== ctx.userId) requirePermission(ctx, "sales:approve");
+    const [doc] = report.documentId ? await tx.select().from(documents).where(eq(documents.id, report.documentId)) : [];
+    await tx.update(salesReports).set({ replacedById: null }).where(eq(salesReports.replacedById, report.id));
+    await tx.delete(salesReports).where(eq(salesReports.id, report.id)); // periods cascade
+    if (doc) await tx.delete(documents).where(eq(documents.id, doc.id));
+    await audit(tx, ctx, "sales.deleted", "sales_report", report.id, {
+      status: report.status,
+      startDate: report.startDate,
+      endDate: report.endDate,
+      fileName: doc?.originalName ?? null,
+      sha256: doc?.sha256 ?? null,
+    });
+    return { storageKey: doc?.storageKey ?? null };
+  });
+  if (removed.storageKey) await storage.delete(removed.storageKey).catch((e) => console.error("[storage] delete failed", removed.storageKey, e));
+}
+
 /** QU sales periods already imported without a check count, whose original file is stored. */
 async function periodsMissingChecks(db: DbOrTx, ctx: LocationContext) {
   return db

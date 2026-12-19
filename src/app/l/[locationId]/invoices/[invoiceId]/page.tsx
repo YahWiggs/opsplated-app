@@ -60,6 +60,7 @@ export default async function InvoicePage({ params }: PageProps<"/l/[locationId]
             invoiceId={inv.id}
             fileName={view.document.name}
             invoiceCount={view.document.invoiceCount}
+            posted={inv.status === "posted" || inv.status === "approved"}
             redirectTo={`/l/${locationId}/invoices`}
           />
         )}

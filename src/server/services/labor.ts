@@ -272,6 +272,37 @@ export async function rejectLaborReport(db: Db, ctx: LocationContext, reportId: 
   return r;
 }
 
+/**
+ * Delete a labor report and its uploaded file, at any status, so a mistake can be
+ * fixed by uploading the right file. Its pay stops counting toward labor cost;
+ * reports it replaced earlier are not brought back (delete those too and upload again).
+ */
+export async function deleteLaborReport(db: Db, storage: Storage, ctx: LocationContext, reportId: string) {
+  requirePermission(ctx, "labor:manage");
+  if (!/^[0-9a-f-]{36}$/i.test(reportId)) throw new AppError("not_found", "Labor report not found.");
+  const removed = await db.transaction(async (tx) => {
+    const [report] = await tx
+      .select()
+      .from(laborReports)
+      .where(and(eq(laborReports.id, reportId), eq(laborReports.organizationId, ctx.organizationId), eq(laborReports.locationId, ctx.locationId)))
+      .for("update");
+    if (!report) throw new AppError("not_found", "Labor report not found.");
+    const [doc] = report.documentId ? await tx.select().from(documents).where(eq(documents.id, report.documentId)) : [];
+    await tx.update(laborReports).set({ replacedById: null }).where(eq(laborReports.replacedById, report.id));
+    await tx.delete(laborReports).where(eq(laborReports.id, report.id)); // entries cascade
+    if (doc) await tx.delete(documents).where(eq(documents.id, doc.id));
+    await audit(tx, ctx, "labor.deleted", "labor_report", report.id, {
+      status: report.status,
+      startDate: report.startDate,
+      endDate: report.endDate,
+      fileName: doc?.originalName ?? null,
+      sha256: doc?.sha256 ?? null,
+    });
+    return { storageKey: doc?.storageKey ?? null };
+  });
+  if (removed.storageKey) await storage.delete(removed.storageKey).catch((e) => console.error("[storage] delete failed", removed.storageKey, e));
+}
+
 /** Approved labor reports with labor % against sales for the same dates, newest first. */
 export async function laborSummary(db: DbOrTx, ctx: LocationContext, opts: { limit?: number } = {}) {
   requirePermission(ctx, "labor:read");
