@@ -13,6 +13,7 @@ interface Line {
   packSize: string | null;
   unitPrice: string | null;
   lineTotal: string | null;
+  catchWeight?: string | null;
   category: SpendCategory | null;
   confidence: string | null;
   sourceRow: { row?: number | null; page?: number | null } | null;
@@ -72,7 +73,7 @@ export function ReviewEditor(props: Props) {
     try {
       return reconcileInvoice(
         { vendorId: vendorId || (newVendor ? "new" : null), invoiceNumber: h.invoiceNumber || null, deliveryDate: h.deliveryDate || null, subtotal: h.subtotal || null, tax: h.tax || null, fees: h.fees || null, discount: h.discount || null, total: h.total || null },
-        lines.map((l) => ({ lineNumber: l.lineNumber, sku: l.sku, description: l.description, quantity: l.quantity || null, unit: l.unit, unitPrice: l.unitPrice || null, lineTotal: l.lineTotal || null, confidence: l.confidence === null ? undefined : Number(l.confidence) })),
+        lines.map((l) => ({ lineNumber: l.lineNumber, sku: l.sku, description: l.description, quantity: l.quantity || null, unit: l.unit, unitPrice: l.unitPrice || null, lineTotal: l.lineTotal || null, catchWeight: l.catchWeight ?? null, confidence: l.confidence === null ? undefined : Number(l.confidence) })),
       );
     } catch {
       return null;

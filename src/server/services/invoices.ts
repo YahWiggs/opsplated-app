@@ -17,10 +17,12 @@ import { checkUpload, safeFileName } from "@/domain/files";
 import { allocateProportionally } from "@/domain/invoices/allocation";
 import { documentHash, findDuplicate, invoiceIdentityKey } from "@/domain/invoices/duplicates";
 import { DraftHeader, DraftLine, reconcileInvoice } from "@/domain/invoices/reconcile";
+import { TEMPLATES_UPDATED_AT } from "@/domain/invoices/tabularExtractor";
 import { assertTransition, ExtractedInvoice, InvoiceStatus } from "@/domain/invoices/types";
 import { D, parseAmount, ZERO } from "@/domain/money";
-import { audit, LocationContext, requirePermission } from "../access";
+import { audit, can, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
+import { postInvoiceReceipts, reverseMovements } from "./inventory";
 import type { Storage } from "../storage";
 
 export function normalizeVendorName(name: string) {
@@ -178,6 +180,7 @@ export async function applyExtraction(db: Db, invoiceId: string, extraction: Ext
         updatedAt: new Date(),
       })
       .where(eq(invoices.id, inv.id));
+    if (vendorId) await fillKnownCategories(tx, inv.organizationId, vendorId, [inv.id]);
   });
 }
 
@@ -222,6 +225,9 @@ export async function listInvoices(db: DbOrTx, ctx: LocationContext, opts: { sta
       isCreditMemo: invoices.isCreditMemo,
       createdAt: invoices.createdAt,
       fileName: documents.originalName,
+      uploadedBy: documents.uploadedBy,
+      documentId: invoices.documentId,
+      fileInvoiceCount: sql<number>`(select count(*)::int from ${invoices} f where f.document_id = ${documents.id})`,
     })
     .from(invoices)
     .innerJoin(documents, eq(documents.id, invoices.documentId))
@@ -242,6 +248,10 @@ export async function getInvoiceForReview(db: DbOrTx, storage: Storage, ctx: Loc
     .orderBy(asc(invoiceLines.lineNumber));
   const [doc] = await db.select().from(documents).where(eq(documents.id, inv.documentId));
   const [loc] = await db.select().from(locations).where(eq(locations.id, ctx.locationId));
+  const [{ fromSameFile }] = await db
+    .select({ fromSameFile: sql<number>`count(*)::int` })
+    .from(invoices)
+    .where(and(eq(invoices.documentId, inv.documentId), eq(invoices.locationId, ctx.locationId)));
   const vendorList = await db
     .select({ id: vendors.id, name: vendors.name })
     .from(vendors)
@@ -259,7 +269,7 @@ export async function getInvoiceForReview(db: DbOrTx, storage: Storage, ctx: Loc
     invoice: inv,
     lines,
     vendors: vendorList,
-    document: { name: doc.originalName, mime: doc.mime, storageKey: doc.storageKey, url: await storage.signedUrl(doc.storageKey, 600) },
+    document: { name: doc.originalName, uploadedBy: doc.uploadedBy, mime: doc.mime, storageKey: doc.storageKey, url: await storage.signedUrl(doc.storageKey, 600), invoiceCount: fromSameFile },
     reconciliation: {
       ...reconciliation,
       computedSubtotal: reconciliation.computedSubtotal.toFixed(2),
@@ -290,6 +300,7 @@ function toDraftLine(l: typeof invoiceLines.$inferSelect): DraftLine {
     unit: l.unit,
     unitPrice: l.unitPrice,
     lineTotal: l.lineTotal,
+    catchWeight: l.catchWeight,
     confidence: l.confidence === null ? undefined : Number(l.confidence),
   };
 }
@@ -441,8 +452,60 @@ export async function saveInvoiceReview(db: Db, ctx: LocationContext, invoiceId:
       .where(eq(invoices.id, inv.id))
       .returning();
     await audit(tx, ctx, "invoice.edited", "invoice", inv.id, { version: updated.version });
+    if (vendorId) {
+      await fillKnownCategories(tx, ctx.organizationId, vendorId, [inv.id]);
+      await linkMatchingDrafts(tx, ctx, vendorId, inv.vendorNameRaw, inv.id);
+    }
     return updated;
   });
+}
+
+/**
+ * Once a reviewer settles which vendor an extracted name means, other drafts at the same
+ * location that were read with that same name (and have no vendor yet) get linked too, so a
+ * 30-invoice export only needs the vendor chosen once. Only exact name matches (after
+ * normalization) are linked; anything else is left for the reviewer.
+ */
+async function linkMatchingDrafts(tx: DbOrTx, ctx: LocationContext, vendorId: string, rawName: string | null, exceptId: string) {
+  const [vendor] = await tx.select({ normalizedName: vendors.normalizedName }).from(vendors).where(eq(vendors.id, vendorId));
+  const names = new Set([vendor?.normalizedName, rawName ? normalizeVendorName(rawName) : null].filter((n): n is string => !!n));
+  if (!names.size) return;
+  const candidates = await tx
+    .select({ id: invoices.id, vendorNameRaw: invoices.vendorNameRaw, invoiceNumber: invoices.invoiceNumber, duplicateOverrideBy: invoices.duplicateOverrideBy })
+    .from(invoices)
+    .where(
+      and(
+        eq(invoices.organizationId, ctx.organizationId),
+        eq(invoices.locationId, ctx.locationId),
+        eq(invoices.status, "needs_review"),
+        sql`${invoices.vendorId} is null`,
+        sql`${invoices.vendorNameRaw} is not null`,
+        ne(invoices.id, exceptId),
+      ),
+    );
+  const matches = candidates.filter((c) => names.has(normalizeVendorName(c.vendorNameRaw!)));
+  for (const c of matches) {
+    // Same identity and duplicate rules as a manual save, so linking can't hide a duplicate.
+    const identityKey = c.invoiceNumber
+      ? invoiceIdentityKey({ organizationId: ctx.organizationId, locationId: ctx.locationId, vendorId, invoiceNumber: c.invoiceNumber })
+      : null;
+    const dup = identityKey ? await findIdentityDuplicate(tx, ctx.locationId, identityKey, c.id) : null;
+    await tx
+      .update(invoices)
+      .set({
+        vendorId,
+        identityKey,
+        duplicateOfId: dup,
+        status: dup && !c.duplicateOverrideBy ? "duplicate" : "needs_review",
+        version: sql`${invoices.version} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(invoices.id, c.id), eq(invoices.status, "needs_review"), sql`${invoices.vendorId} is null`));
+  }
+  if (matches.length) {
+    await fillKnownCategories(tx, ctx.organizationId, vendorId, matches.map((m) => m.id));
+    await audit(tx, ctx, "invoice.vendor_linked", "vendor", vendorId, { invoices: matches.length });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -577,7 +640,16 @@ export async function approveAndPostInvoice(
       .where(eq(invoices.id, inv.id))
       .returning();
     const postedTotal = rows.reduce((s, r) => s.plus(r.amount), ZERO);
-    await audit(tx, ctx, "invoice.posted", "invoice", inv.id, { version: inv.version, postedTotal: postedTotal.toFixed(2), rows: rows.length });
+    const stock = await postInvoiceReceipts(tx, ctx, inv.id);
+    await audit(tx, ctx, "invoice.posted", "invoice", inv.id, {
+      version: inv.version,
+      postedTotal: postedTotal.toFixed(2),
+      rows: rows.length,
+      stockMovements: stock.posted,
+      stockProblems: stock.problems,
+    });
+    // Categories chosen here now fill the same products on this vendor's other open drafts.
+    await fillKnownCategories(tx, ctx.organizationId, inv.vendorId);
     return posted;
   });
 }
@@ -620,12 +692,271 @@ export async function reopenInvoice(db: Db, ctx: LocationContext, invoiceId: str
         )
         .onConflictDoNothing({ target: purchasePostings.sourceKey });
     }
+    const stockReversed = await reverseMovements(tx, ctx, { prefix: `invoice:${inv.id}:` });
     const [updated] = await tx
       .update(invoices)
       .set({ status: "needs_review", version: inv.version + 1, approvedAt: null, approvedBy: null, postedAt: null, updatedAt: new Date() })
       .where(eq(invoices.id, inv.id))
       .returning();
-    await audit(tx, ctx, "invoice.reopened", "invoice", inv.id, { reason, reversed: live.length });
+    await audit(tx, ctx, "invoice.reopened", "invoice", inv.id, { reason, reversed: live.length, stockReversed });
     return updated;
   });
+}
+
+// ---------------------------------------------------------------------------
+// Read a file again
+// ---------------------------------------------------------------------------
+
+/** Invoice statuses that have touched the ledgers; their file can't be re-read until they are reopened. */
+const LOCKED_STATUSES: InvoiceStatus[] = ["approved", "posted"];
+
+/** Whether the delete-upload control should be offered for this invoice (the server re-checks everything). */
+export function canOfferUploadDelete(ctx: LocationContext, status: InvoiceStatus, uploadedBy: string) {
+  if (LOCKED_STATUSES.includes(status) || status === "extracting") return false;
+  return can(ctx.role, "invoice:review") || (can(ctx.role, "invoice:upload") && uploadedBy === ctx.userId);
+}
+
+/**
+ * Throw away the drafts made from an uploaded file and read the file again,
+ * e.g. after the reader learned a new vendor format. Only allowed while no
+ * invoice from the file has been approved, so nothing has been posted.
+ * Edits made to those drafts are lost; the caller confirms that first.
+ */
+export async function rereadInvoiceDocument(db: Db, ctx: LocationContext, invoiceId: string) {
+  requirePermission(ctx, "invoice:review");
+  return db.transaction(async (tx) => {
+    const inv = await loadInvoice(tx, ctx, invoiceId);
+    const drafts = await tx
+      .select()
+      .from(invoices)
+      .where(and(eq(invoices.documentId, inv.documentId), eq(invoices.locationId, ctx.locationId)))
+      .orderBy(asc(invoices.createdAt), asc(invoices.id))
+      .for("update");
+    if (drafts.some((d) => LOCKED_STATUSES.includes(d.status))) {
+      throw new AppError("invalid_state", "Some invoices from this file are already approved. Reopen them before reading the file again.");
+    }
+    if (drafts.some((d) => d.status === "uploaded" || d.status === "extracting")) {
+      throw new AppError("invalid_state", "This file is being read right now. Refresh in a few seconds.");
+    }
+    const [keep, ...rest] = drafts;
+    if (rest.length) await tx.delete(invoices).where(inArray(invoices.id, rest.map((d) => d.id)));
+    await tx.delete(invoiceLines).where(eq(invoiceLines.invoiceId, keep.id));
+    await tx
+      .update(invoices)
+      .set({
+        status: "uploaded",
+        vendorId: null,
+        vendorNameRaw: null,
+        invoiceNumber: null,
+        identityKey: null,
+        deliveryDate: null,
+        subtotal: null,
+        tax: null,
+        fees: null,
+        discount: null,
+        total: null,
+        isCreditMemo: false,
+        goodsReturned: null,
+        duplicateOfId: null,
+        duplicateOverrideBy: null,
+        duplicateOverrideReason: null,
+        extraction: null,
+        extractionError: null,
+        version: keep.version + 1,
+        updatedAt: new Date(),
+      })
+      .where(eq(invoices.id, keep.id));
+    await tx.insert(importJobs).values({ organizationId: ctx.organizationId, locationId: ctx.locationId, documentId: inv.documentId, type: "extract_invoice" });
+    await audit(tx, ctx, "invoice.reread", "document", inv.documentId, { discardedDrafts: drafts.length });
+    return { invoiceId: keep.id, discarded: drafts.length };
+  });
+}
+
+/** Most files one "read again" click will queue. */
+export const MAX_BULK_REREAD = 200;
+
+/**
+ * Spreadsheet uploads at this location that were last read before the reader learned
+ * its newest vendor formats, whose drafts nobody has changed since, and none of which
+ * are approved or still being read. These can be read again without losing anyone's work.
+ */
+export async function findRereadableDocuments(
+  db: DbOrTx,
+  ctx: LocationContext,
+  readBefore: Date = TEMPLATES_UPDATED_AT,
+): Promise<{ documentId: string; invoiceId: string }[]> {
+  const res = await db.execute<{ document_id: string; invoice_id: string }>(sql`
+    select d.id as document_id,
+           (select i.id from ${invoices} i where i.document_id = d.id order by i.created_at, i.id limit 1) as invoice_id
+    from ${documents} d
+    where d.organization_id = ${ctx.organizationId}
+      and d.location_id = ${ctx.locationId}
+      and d.kind = 'invoice'
+      and (d.mime = 'text/csv' or d.mime like '%spreadsheetml%')
+      and exists (select 1 from ${invoices} i where i.document_id = d.id)
+      and coalesce((select max(j.created_at) from ${importJobs} j where j.document_id = d.id), d.created_at) < ${readBefore.toISOString()}
+      and not exists (
+        select 1 from ${invoices} i
+        where i.document_id = d.id and i.status not in ('needs_review', 'duplicate', 'failed')
+      )
+      and not exists (
+        select 1 from ${invoices} i
+        join audit_events a on a.entity_type = 'invoice' and a.entity_id = i.id::text and a.action = 'invoice.edited'
+        where i.document_id = d.id
+          and a.created_at >= coalesce((select max(j.created_at) from ${importJobs} j where j.document_id = d.id), d.created_at)
+      )
+    order by d.created_at
+    limit ${MAX_BULK_REREAD}
+  `);
+  return res.rows.map((r) => ({ documentId: r.document_id, invoiceId: r.invoice_id }));
+}
+
+/** Read every untouched spreadsheet upload again. Returns how many files were queued. */
+export async function rereadUntouchedDocuments(db: Db, ctx: LocationContext, readBefore: Date = TEMPLATES_UPDATED_AT): Promise<number> {
+  requirePermission(ctx, "invoice:review");
+  let queued = 0;
+  for (const doc of await findRereadableDocuments(db, ctx, readBefore)) {
+    try {
+      await rereadInvoiceDocument(db, ctx, doc.invoiceId);
+      queued++;
+    } catch (e) {
+      // Someone touched it between the scan and now; leave that file alone.
+      if (!(e instanceof AppError)) throw e;
+    }
+  }
+  return queued;
+}
+
+/**
+ * Delete a mistaken upload: the file, every draft read from it, and its read jobs,
+ * so it can simply be uploaded again. Refused once any invoice from the file has
+ * been approved or posted (even if later reopened), because the ledgers reference
+ * it; those are corrected by reopening instead. Reviewers may delete any upload;
+ * people who can only upload may delete their own.
+ */
+export async function deleteInvoiceUpload(db: Db, storage: Storage, ctx: LocationContext, invoiceId: string) {
+  requirePermission(ctx, "invoice:upload");
+  const removed = await db.transaction(async (tx) => {
+    const inv = await loadInvoice(tx, ctx, invoiceId);
+    const [doc] = await tx
+      .select()
+      .from(documents)
+      .where(and(eq(documents.id, inv.documentId), eq(documents.locationId, ctx.locationId)))
+      .for("update");
+    if (!doc) throw new AppError("not_found", "Upload not found.");
+    if (doc.uploadedBy !== ctx.userId) requirePermission(ctx, "invoice:review");
+
+    const drafts = await tx
+      .select()
+      .from(invoices)
+      .where(and(eq(invoices.documentId, doc.id), eq(invoices.locationId, ctx.locationId)))
+      .for("update");
+    const ids = drafts.map((d) => d.id);
+    if (drafts.some((d) => LOCKED_STATUSES.includes(d.status))) {
+      throw new AppError("invalid_state", "An invoice from this file is approved, so the file can't be deleted. Reopen the invoice to correct it.");
+    }
+    const [running] = await tx
+      .select({ id: importJobs.id })
+      .from(importJobs)
+      .where(and(eq(importJobs.documentId, doc.id), eq(importJobs.status, "running")))
+      .limit(1);
+    if (running || drafts.some((d) => d.status === "extracting")) {
+      throw new AppError("invalid_state", "This file is being read right now. Try again in a few seconds.");
+    }
+    const [posted] = await tx.select({ id: purchasePostings.id }).from(purchasePostings).where(inArray(purchasePostings.invoiceId, ids)).limit(1);
+    if (posted) {
+      throw new AppError("invalid_state", "An invoice from this file was posted before, so its history must be kept. Edit and approve it again instead.");
+    }
+
+    await tx.update(invoices).set({ duplicateOfId: null }).where(and(inArray(invoices.duplicateOfId, ids), eq(invoices.locationId, ctx.locationId)));
+    await tx.delete(invoices).where(inArray(invoices.id, ids)); // lines cascade
+    await tx.delete(importJobs).where(eq(importJobs.documentId, doc.id));
+    await tx.delete(documents).where(eq(documents.id, doc.id));
+    await audit(tx, ctx, "invoice.upload_deleted", "document", doc.id, { fileName: doc.originalName, sha256: doc.sha256, drafts: ids.length });
+    return { storageKey: doc.storageKey, drafts: ids.length, fileName: doc.originalName };
+  });
+  // The database no longer points at the file; removing the object itself is best effort.
+  await storage.delete(removed.storageKey).catch((e) => console.error("[storage] delete failed", removed.storageKey, e));
+  return { drafts: removed.drafts, fileName: removed.fileName };
+}
+
+/** Most invoices one bulk delete may name. */
+export const MAX_BULK_DELETE = 200;
+
+/**
+ * Delete the uploads behind several invoices (e.g. a batch uploaded by mistake).
+ * Each file is deleted on its own, with the same rules as a single delete; files
+ * that can't be deleted are skipped and reported, never partly removed.
+ */
+export async function deleteInvoiceUploads(db: Db, storage: Storage, ctx: LocationContext, invoiceIds: string[]) {
+  requirePermission(ctx, "invoice:upload");
+  const ids = [...new Set(invoiceIds)];
+  if (ids.length > MAX_BULK_DELETE) throw new AppError("bad_request", `Select ${MAX_BULK_DELETE} or fewer invoices at a time.`);
+  // Resolve each invoice to its file first, so several invoices from one file delete it once.
+  const rows = ids.length
+    ? await db
+        .select({ id: invoices.id, documentId: invoices.documentId })
+        .from(invoices)
+        .where(and(inArray(invoices.id, ids.filter((i) => /^[0-9a-f-]{36}$/i.test(i))), eq(invoices.organizationId, ctx.organizationId), eq(invoices.locationId, ctx.locationId)))
+    : [];
+  const byDocument = new Map<string, string>();
+  for (const r of rows) if (!byDocument.has(r.documentId)) byDocument.set(r.documentId, r.id);
+
+  let filesDeleted = 0;
+  let invoicesDeleted = 0;
+  const skipped: { fileName: string | null; reason: string }[] = [];
+  for (const invoiceId of byDocument.values()) {
+    try {
+      const r = await deleteInvoiceUpload(db, storage, ctx, invoiceId);
+      filesDeleted++;
+      invoicesDeleted += r.drafts;
+    } catch (e) {
+      if (!(e instanceof AppError)) throw e;
+      const [doc] = await db
+        .select({ name: documents.originalName })
+        .from(documents)
+        .innerJoin(invoices, eq(invoices.documentId, documents.id))
+        .where(eq(invoices.id, invoiceId));
+      skipped.push({ fileName: doc?.name ?? null, reason: e.message });
+    }
+  }
+  return { filesDeleted, invoicesDeleted, skipped };
+}
+
+/**
+ * Fill in categories nobody has chosen yet on open drafts from a vendor, from what
+ * was chosen before for the same product: first the saved vendor SKU, then (for
+ * lines without a SKU) the most recent posted line with the same description.
+ * Never overwrites a category already on a line. Returns how many lines it filled.
+ */
+export async function fillKnownCategories(tx: DbOrTx, organizationId: string, vendorId: string, invoiceIds?: string[]) {
+  if (invoiceIds && invoiceIds.length === 0) return 0;
+  const onlyThese = invoiceIds ? sql`and i.id in (${sql.join(invoiceIds.map((id) => sql`${id}::uuid`), sql`, `)})` : sql``;
+  const bySku = await tx.execute(sql`
+    update invoice_lines l
+       set category = vp.category, vendor_product_id = vp.id, updated_at = now()
+      from invoices i, vendor_products vp
+     where l.invoice_id = i.id
+       and i.organization_id = ${organizationId} and i.vendor_id = ${vendorId}
+       and i.status in ('needs_review', 'duplicate') ${onlyThese}
+       and l.category is null and l.sku is not null
+       and vp.vendor_id = ${vendorId} and vp.organization_id = ${organizationId} and vp.sku = l.sku
+  `);
+  const byDescription = await tx.execute(sql`
+    update invoice_lines l
+       set category = src.category, updated_at = now()
+      from invoices i,
+           (select distinct on (lower(btrim(pl.description))) lower(btrim(pl.description)) as d, pl.category
+              from invoice_lines pl
+              join invoices pi on pi.id = pl.invoice_id
+             where pi.organization_id = ${organizationId} and pi.vendor_id = ${vendorId} and pi.status = 'posted'
+               and pl.category is not null and pl.description is not null and not pl.removed
+             order by lower(btrim(pl.description)), pi.updated_at desc) src
+     where l.invoice_id = i.id
+       and i.organization_id = ${organizationId} and i.vendor_id = ${vendorId}
+       and i.status in ('needs_review', 'duplicate') ${onlyThese}
+       and l.category is null and l.description is not null
+       and lower(btrim(l.description)) = src.d
+  `);
+  return (bySku.rowCount ?? 0) + (byDescription.rowCount ?? 0);
 }

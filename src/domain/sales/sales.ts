@@ -9,7 +9,11 @@ import { D, Decimal, ZERO, parseAmount } from "../money";
  * - Overlapping periods are blocked until a manager replaces or reconciles.
  */
 
-export type Granularity = "daily" | "weekly";
+/** A day, a week, or a longer POS reporting period (e.g. a 15-day export). Never split into days. */
+export type Granularity = "daily" | "weekly" | "period";
+
+/** Longest multi-day period we accept as one block. */
+export const MAX_PERIOD_DAYS = 31;
 
 export interface SummaryRowInput {
   startDate: string; // YYYY-MM-DD business date
@@ -24,6 +28,8 @@ export interface SummaryRowInput {
   tax?: string | null;
   tips?: string | null;
   giftCardSold?: string | null;
+  /** Number of checks (orders) in the period, for average check. */
+  checkCount?: string | null;
   /** Did the POS already subtract refunds from the net figures? Set per POS template. */
   refundsIncludedInNet: boolean;
   /** Does any net figure include gift card issuance? Set per POS template. */
@@ -43,6 +49,8 @@ export interface NormalizedSales {
   tax: Decimal;
   tips: Decimal;
   giftCardSold: Decimal;
+  /** Checks (orders) in the period; null when the source doesn't say. */
+  checkCount: number | null;
   warnings: string[];
 }
 
@@ -57,7 +65,8 @@ export function granularityOf(start: string, end: string): Granularity {
   const days = daysBetweenInclusive(start, end);
   if (days === 1) return "daily";
   if (days === 7) return "weekly";
-  throw new Error(`Sales periods must be one day or one week; got ${days} days (${start} to ${end}).`);
+  if (days > 1 && days <= MAX_PERIOD_DAYS) return "period";
+  throw new Error(`Sales periods must be one day up to ${MAX_PERIOD_DAYS} days; got ${days} days (${start} to ${end}).`);
 }
 
 export function normalizeSummaryRow(r: SummaryRowInput): NormalizedSales {
@@ -102,10 +111,18 @@ export function normalizeSummaryRow(r: SummaryRowInput): NormalizedSales {
     if (v !== null && v.isNeg()) warnings.push(`Net ${name} sales are negative. Check refunds.`);
   }
 
+  let checkCount: number | null = null;
+  if (r.checkCount !== undefined && r.checkCount !== null && r.checkCount.trim() !== "") {
+    const c = parseAmount(r.checkCount);
+    if (!c || c.isNeg() || !c.isInteger()) throw new Error(`Check count must be a whole number; got "${r.checkCount}".`);
+    checkCount = c.toNumber();
+  }
+
   return {
     startDate: r.startDate,
     endDate: r.endDate,
     granularity,
+    checkCount,
     netFoodSales: food,
     netBeverageSales: bev,
     netOtherSales: other,
@@ -155,8 +172,8 @@ export function findOverlaps(incoming: { startDate: string; endDate: string; gra
       if (!overlaps(inc, ex)) continue;
       let kind: OverlapConflict["kind"] = "partial";
       if (inc.startDate === ex.startDate && inc.endDate === ex.endDate) kind = "same_period";
-      else if (inc.granularity === "daily" && ex.granularity === "weekly") kind = "daily_inside_weekly";
-      else if (inc.granularity === "weekly" && ex.granularity === "daily") kind = "weekly_covers_daily";
+      else if (inc.granularity === "daily" && ex.granularity !== "daily") kind = "daily_inside_weekly";
+      else if (inc.granularity !== "daily" && ex.granularity === "daily") kind = "weekly_covers_daily";
       conflicts.push({ incoming: { startDate: inc.startDate, endDate: inc.endDate }, existing: ex, kind });
     }
   }

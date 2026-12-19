@@ -22,8 +22,9 @@ export function ManualSalesForm({ locationId }: { locationId: string }) {
         <label className="field">Sales tax<input name="tax" inputMode="decimal" /></label>
         <label className="field">Tips<input name="tips" inputMode="decimal" /></label>
         <label className="field">Gift cards sold<input name="giftCardSold" inputMode="decimal" /></label>
+        <label className="field">Number of checks (orders)<input name="checkCount" inputMode="numeric" /></label>
       </div>
-      <p className="small muted">Enter net sales after discounts and refunds. Tax, tips and gift card sales are recorded but never counted as sales.</p>
+      <p className="small muted">Enter net sales after discounts and refunds. Tax, tips and gift card sales are recorded but never counted as sales. The number of checks is used for average check.</p>
       {state && !state.ok && <p className="notice bad" role="alert">{state.message}</p>}
       <button className="btn" disabled={pending} style={{ justifySelf: "start" }}>{pending ? "Saving…" : "Save for review"}</button>
     </form>

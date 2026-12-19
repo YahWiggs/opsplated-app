@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lte } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import type { Db, DbOrTx } from "@/db/client";
 import { documents, salesPeriods, salesReports } from "@/db/schema";
@@ -15,14 +15,15 @@ import {
   OverlapConflict,
   reconcileWeekAgainstDays,
 } from "@/domain/sales/sales";
+import { isQuSummaryReport, parseQuSummaryReport } from "@/domain/sales/quSummary";
 import { parseCsvTable, parseXlsxTable } from "@/domain/spreadsheets";
 import { audit, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
 import type { Storage } from "../storage";
 
 /**
- * Sales summary imports. The OpsPlated CSV template is the supported format
- * until real QU POS exports are available to build a dedicated mapping.
+ * Sales summary imports: the OpsPlated CSV template, and the QU POS
+ * "Summary Report" CSV (one multi-day period, see domain/sales/quSummary).
  */
 
 export const SALES_TEMPLATE_COLUMNS = [
@@ -37,11 +38,12 @@ export const SALES_TEMPLATE_COLUMNS = [
   "tax",
   "tips",
   "gift_cards_sold",
+  "check_count",
 ] as const;
 
 export const SALES_TEMPLATE_CSV =
   SALES_TEMPLATE_COLUMNS.join(",") +
-  "\n2026-12-07,2026-12-07,3200.00,450.00,0.00,,85.00,40.00,301.50,410.00,100.00\n";
+  "\n2026-12-07,2026-12-07,3200.00,450.00,0.00,,85.00,40.00,301.50,410.00,100.00,312\n";
 
 const ALIASES: Record<string, (typeof SALES_TEMPLATE_COLUMNS)[number]> = {
   date: "start_date",
@@ -58,6 +60,20 @@ const ALIASES: Record<string, (typeof SALES_TEMPLATE_COLUMNS)[number]> = {
   "net sales": "net_sales",
   "gift cards sold": "gift_cards_sold",
   "gift card sales": "gift_cards_sold",
+  // Average check needs the number of checks (orders) in the period.
+  checks: "check_count",
+  "check count": "check_count",
+  "# of checks": "check_count",
+  "number of checks": "check_count",
+  orders: "check_count",
+  "order count": "check_count",
+  "# of orders": "check_count",
+  "number of orders": "check_count",
+  transactions: "check_count",
+  "transaction count": "check_count",
+  "# of transactions": "check_count",
+  tickets: "check_count",
+  "ticket count": "check_count",
 };
 
 function columnFor(header: string) {
@@ -105,6 +121,7 @@ export function parseSalesTable(headers: string[], rows: Record<string, string>[
           tax: v.tax || null,
           tips: v.tips || null,
           giftCardSold: v.gift_cards_sold || null,
+          checkCount: v.check_count || null,
           refundsIncludedInNet: opts.refundsIncludedInNet,
           giftCardsIncludedInNet: false,
         });
@@ -171,6 +188,7 @@ async function createReport(
         tax: p.tax.toString(),
         tips: p.tips.toString(),
         giftCardSold: p.giftCardSold.toString(),
+        checkCount: p.checkCount,
         active: false,
         raw: extra.raw?.[i] ?? null,
       })),
@@ -197,9 +215,22 @@ export async function importSalesFile(
     .where(and(eq(documents.locationId, ctx.locationId), eq(documents.kind, "sales"), eq(documents.sha256, sha256)));
   if (dupe) throw new AppError("duplicate", "This exact sales file was already uploaded.");
 
-  const known = [...SALES_TEMPLATE_COLUMNS, ...Object.keys(ALIASES)];
-  const table = check.type === "csv" ? parseCsvTable(file.bytes, known) : await parseXlsxTable(file.bytes, known);
-  const parsed = parseSalesTable(table.headers, table.rows, table.firstRowNumber, opts);
+  let parsed: ParsedSalesRow[];
+  if (check.type === "csv" && isQuSummaryReport(file.bytes)) {
+    // QU Summary Report: one multi-day period, never split into days.
+    try {
+      const qu = parseQuSummaryReport(file.bytes);
+      const raw: Record<string, string> = { format: "QU Summary Report" };
+      for (const g of qu.groups) raw[`item group: ${g.name}`] = `${g.amount} (${g.bucket})`;
+      parsed = [{ sourceRow: 1, normalized: qu.normalized, errors: [], raw }];
+    } catch (e) {
+      throw new AppError("bad_request", `This QU Summary Report could not be read: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  } else {
+    const known = [...SALES_TEMPLATE_COLUMNS, ...Object.keys(ALIASES)];
+    const table = check.type === "csv" ? parseCsvTable(file.bytes, known) : await parseXlsxTable(file.bytes, known);
+    parsed = parseSalesTable(table.headers, table.rows, table.firstRowNumber, opts);
+  }
   const bad = parsed.filter((p) => p.errors.length);
   if (bad.length) {
     throw new AppError("bad_request", "Some rows could not be read. Fix them and upload again.", {
@@ -238,6 +269,7 @@ export interface ManualSalesInput {
   tax: string | null;
   tips: string | null;
   giftCardSold: string | null;
+  checkCount?: string | null;
 }
 
 export async function enterSalesManually(db: Db, ctx: LocationContext, input: ManualSalesInput) {
@@ -258,6 +290,7 @@ export async function enterSalesManually(db: Db, ctx: LocationContext, input: Ma
       tax: input.tax,
       tips: input.tips,
       giftCardSold: input.giftCardSold,
+      checkCount: input.checkCount ?? null,
       refundsIncludedInNet: true,
     });
   } catch (e) {
@@ -303,7 +336,31 @@ export async function getSalesReport(db: DbOrTx, ctx: LocationContext, reportId:
       const r = reconcileWeekAgainstDays(week.netSales ?? "0", days.map((d) => d.netSales ?? "0"));
       return { week: `${week.startDate}–${week.endDate}`, weekNetSales: week.netSales, daysSum: r.daysSum.toFixed(2), daysPresent: r.daysPresent, difference: r.difference.toFixed(2), matches: r.matches };
     });
-  return { report, periods, conflicts, comparisons };
+  return { report, periods, conflicts, comparisons, uncoveredAfterReplace: uncoveredAfterReplace(periods, existing, conflicts) };
+}
+
+/**
+ * Replacing deactivates each overlapping approved period as a whole (it is never split).
+ * These are the date ranges of those periods that the incoming report does not cover,
+ * so they would have no sales until another upload fills them.
+ */
+export function uncoveredAfterReplace(
+  incoming: { startDate: string; endDate: string }[],
+  existing: { id: string; startDate: string; endDate: string }[],
+  conflicts: OverlapConflict[],
+): { startDate: string; endDate: string }[] {
+  const ids = new Set(conflicts.map((c) => c.existing.id));
+  const days = new Set<string>();
+  for (const e of existing.filter((x) => ids.has(x.id))) for (let d = e.startDate; d <= e.endDate; d = addDays(d, 1)) days.add(d);
+  for (const p of incoming) for (let d = p.startDate; d <= p.endDate; d = addDays(d, 1)) days.delete(d);
+  const sorted = [...days].sort();
+  const out: { startDate: string; endDate: string }[] = [];
+  for (const d of sorted) {
+    const last = out[out.length - 1];
+    if (last && addDays(last.endDate, 1) === d) last.endDate = d;
+    else out.push({ startDate: d, endDate: d });
+  }
+  return out;
 }
 
 /**
@@ -366,6 +423,41 @@ export async function rejectSalesReport(db: Db, ctx: LocationContext, reportId: 
   if (!r) throw new AppError("invalid_state", "Only reports waiting for review can be rejected.");
   await audit(db, ctx, "sales.rejected", "sales_report", r.id);
   return r;
+}
+
+/** QU sales periods already imported without a check count, whose original file is stored. */
+async function periodsMissingChecks(db: DbOrTx, ctx: LocationContext) {
+  return db
+    .select({ id: salesPeriods.id, storageKey: documents.storageKey, startDate: salesPeriods.startDate, endDate: salesPeriods.endDate })
+    .from(salesPeriods)
+    .innerJoin(salesReports, eq(salesReports.id, salesPeriods.reportId))
+    .innerJoin(documents, eq(documents.id, salesReports.documentId))
+    .where(and(eq(salesPeriods.locationId, ctx.locationId), eq(salesPeriods.organizationId, ctx.organizationId), eq(salesPeriods.granularity, "period"), eq(salesPeriods.active, true), isNull(salesPeriods.checkCount), eq(documents.mime, "text/csv")));
+}
+
+export async function countPeriodsMissingChecks(db: DbOrTx, ctx: LocationContext) {
+  requirePermission(ctx, "location:read");
+  return (await periodsMissingChecks(db, ctx)).length;
+}
+
+/**
+ * Re-read stored QU Summary Reports and fill in the check count on periods imported
+ * before it was read. Only the check count changes; sales figures are left as approved.
+ */
+export async function backfillCheckCounts(db: Db, storage: Storage, ctx: LocationContext) {
+  requirePermission(ctx, "sales:import");
+  const rows = await periodsMissingChecks(db, ctx);
+  let filled = 0;
+  for (const r of rows) {
+    const bytes = await storage.get(r.storageKey);
+    if (!isQuSummaryReport(bytes)) continue;
+    const n = parseQuSummaryReport(bytes).normalized;
+    if (n.checkCount === null || n.startDate !== r.startDate || n.endDate !== r.endDate) continue;
+    await db.update(salesPeriods).set({ checkCount: n.checkCount, updatedAt: new Date() }).where(and(eq(salesPeriods.id, r.id), isNull(salesPeriods.checkCount)));
+    filled++;
+  }
+  if (filled) await audit(db, ctx, "sales.check_counts_filled", "location", ctx.locationId, { periods: filled });
+  return { filled, skipped: rows.length - filled };
 }
 
 /** Sum approved daily rows inside a range, for drill-down and checks. */

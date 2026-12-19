@@ -42,8 +42,8 @@ export const invoiceStatusEnum = pgEnum("invoice_status", [
   "duplicate",
 ]);
 export const jobStatusEnum = pgEnum("job_status", ["queued", "running", "succeeded", "failed", "dead"]);
-export const documentKindEnum = pgEnum("document_kind", ["invoice", "sales"]);
-export const granularityEnum = pgEnum("sales_granularity", ["daily", "weekly"]);
+export const documentKindEnum = pgEnum("document_kind", ["invoice", "sales", "labor"]);
+export const granularityEnum = pgEnum("sales_granularity", ["daily", "weekly", "period"]);
 export const salesReportStatusEnum = pgEnum("sales_report_status", ["needs_review", "approved", "replaced", "rejected"]);
 export const salesSourceEnum = pgEnum("sales_source", ["csv", "manual", "qu_pos"]);
 export const postingKindEnum = pgEnum("posting_kind", ["purchase", "credit", "allocation", "reversal"]);
@@ -170,6 +170,8 @@ export const vendorProducts = pgTable(
     packQuantity: qty("pack_quantity"),
     packUnit: text("pack_unit"),
     baseQuantityPerPack: qty("base_quantity_per_pack"),
+    /** Billed by actual weight; receipts use the invoice line's weight. */
+    catchWeight: boolean("catch_weight").notNull().default(false),
     createdAt: created(),
     updatedAt: updated(),
   },
@@ -371,7 +373,7 @@ export const priceHistory = pgTable(
     unitPrice: money("unit_price").notNull(),
     unit: text("unit"),
     /** Cost per ingredient base unit; null until pack conversion is known (P2). */
-    normalizedUnitCost: money("normalized_unit_cost"),
+    normalizedUnitCost: numeric("normalized_unit_cost", { precision: 20, scale: 10 }),
     createdAt: created(),
   },
   (t) => [index("price_history_product_date_idx").on(t.vendorProductId, t.effectiveDate)],
@@ -440,6 +442,8 @@ export const salesPeriods = pgTable(
     tax: money("tax").notNull().default("0"),
     tips: money("tips").notNull().default("0"),
     giftCardSold: money("gift_card_sold").notNull().default("0"),
+    /** Number of checks (orders) in the period, for average check. Null when the POS export doesn't give it. */
+    checkCount: integer("check_count"),
     active: boolean("active").notNull().default(false),
     raw: jsonb("raw"),
     createdAt: created(),

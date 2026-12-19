@@ -1,4 +1,4 @@
-# Known gaps (P1)
+# Known gaps (P1 and P2)
 
 - **POS and vendor templates:** only the generic CSV/XLSX templates exist. Specific POS sales exports and broadline vendor invoice layouts need authorized sample files before templates are added.
 - **PDF and photo invoices** need `ANTHROPIC_API_KEY`. Without it they are stored and keyed in by hand on the review screen.
@@ -7,4 +7,9 @@
 - **Team management:** no UI yet for inviting users or changing roles (the permission model is in place).
 - **Billing:** no subscription billing yet.
 - **Scheduling:** not built in the app yet; it lives in the Excel toolkit today.
-- **Inventory, recipes and actual food cost:** phase P2, next. The calculation engine for these already exists and is tested (`src/domain/costEngine.ts`).
+- **Virtual inventory between counts, waste logging, transfers, variance and ordering:** phase P3. On-hand today is "last count + deliveries"; sales usage is not subtracted between counts yet, so count variance is not shown.
+- **Cost policy:** deliveries are costed from invoice line totals only; tax and delivery fees are not added to ingredient cost. Credits for damaged goods reduce stock; price-only credits do not change the average cost.
+- **Manager-entered costs** on an opening count value that count only; they do not enter the average cost.
+- **Item sales:** only the OpsPlated CSV/XLSX template (and common column names). Direct POS product-mix imports need sample exports. Period-total exports (no date per row) use the end date for recipe versions.
+- **Sub-recipes** must be measured in the same kind of unit as their yield (weight with weight, volume with volume, or portions).
+- **Multi-location:** ingredients and recipes are shared across a company; stock and counts are per location. Transfers between locations are not built yet.

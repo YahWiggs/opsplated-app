@@ -2,7 +2,8 @@
 import { refresh } from "next/cache";
 import { redirect } from "next/navigation";
 import { isAppError } from "@/server/errors";
-import { approveSalesReport, enterSalesManually, rejectSalesReport } from "@/server/services/sales";
+import { approveSalesReport, backfillCheckCounts, enterSalesManually, rejectSalesReport } from "@/server/services/sales";
+import { getStorage } from "@/server/storage";
 import { requireLocationCtx } from "@/server/session";
 
 export type SalesActionResult = { ok: true } | { ok: false; message: string; details?: unknown } | null;
@@ -16,7 +17,7 @@ export async function manualSalesAction(locationId: string, _prev: SalesActionRe
       startDate: s("startDate") ?? "",
       endDate: (form.get("period") === "weekly" ? s("endDate") : s("startDate")) ?? "",
       netFood: s("netFood"), netBeverage: s("netBeverage"), netOther: s("netOther"), discounts: s("discounts"),
-      refunds: s("refunds"), tax: s("tax"), tips: s("tips"), giftCardSold: s("giftCardSold"),
+      refunds: s("refunds"), tax: s("tax"), tips: s("tips"), giftCardSold: s("giftCardSold"), checkCount: s("checkCount"),
     });
     id = r.id;
   } catch (e) {
@@ -44,6 +45,18 @@ export async function rejectSalesAction(locationId: string, reportId: string): P
     await rejectSalesReport(db, ctx, reportId);
     refresh();
     return { ok: true };
+  } catch (e) {
+    if (isAppError(e)) return { ok: false, message: e.message };
+    throw e;
+  }
+}
+
+export async function backfillCheckCountsAction(locationId: string): Promise<SalesActionResult & { filled?: number }> {
+  try {
+    const { ctx, db } = await requireLocationCtx(locationId, "sales:import");
+    const r = await backfillCheckCounts(db, getStorage(), ctx);
+    refresh();
+    return { ok: true, filled: r.filled };
   } catch (e) {
     if (isAppError(e)) return { ok: false, message: e.message };
     throw e;

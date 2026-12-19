@@ -58,6 +58,7 @@ export const locationSettingsSchema = z.object({
   weekStart: onboardingSchema.shape.weekStart,
   businessDayCutoff: onboardingSchema.shape.businessDayCutoff,
   foodTargetPercent: onboardingSchema.shape.foodTargetPercent,
+  laborTargetPercent: onboardingSchema.shape.foodTargetPercent,
   cogsCategories: z.array(z.enum(SPEND_CATEGORIES)).min(1),
   feeAllocation: z.enum(["separate", "proportional"]),
   reconcileTolerance: z.string().regex(/^\d{1,2}(\.\d{1,2})?$/),
@@ -68,7 +69,7 @@ export async function updateLocationSettings(db: Db, ctx: LocationContext, raw: 
   const input = locationSettingsSchema.parse(raw);
   const [loc] = await db
     .update(locations)
-    .set({ ...input, foodTargetPercent: input.foodTargetPercent || null, updatedAt: new Date() })
+    .set({ ...input, foodTargetPercent: input.foodTargetPercent || null, laborTargetPercent: input.laborTargetPercent || null, updatedAt: new Date() })
     .where(and(eq(locations.id, ctx.locationId), eq(locations.organizationId, ctx.organizationId)))
     .returning();
   if (!loc) throw new AppError("not_found", "Location not found.");

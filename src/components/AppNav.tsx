@@ -8,9 +8,10 @@ interface Props {
   locationId: string;
   locations: { id: string; name: string }[];
   canManage: boolean;
+  canSeeLabor?: boolean;
 }
 
-export function AppNav({ locationId, locations, canManage }: Props) {
+export function AppNav({ locationId, locations, canManage, canSeeLabor }: Props) {
   const path = usePathname();
   const router = useRouter();
   const base = `/l/${locationId}`;
@@ -18,6 +19,9 @@ export function AppNav({ locationId, locations, canManage }: Props) {
     { href: base, label: "Overview", exact: true },
     { href: `${base}/invoices`, label: "Invoices" },
     { href: `${base}/sales`, label: "Sales" },
+    { href: `${base}/inventory`, label: "Inventory" },
+    { href: `${base}/recipes`, label: "Recipes" },
+    ...(canSeeLabor ? [{ href: `${base}/labor`, label: "Labor" }, { href: `${base}/tips`, label: "Tips" }] : []),
     { href: `${base}/reports`, label: "Reports" },
     ...(canManage ? [{ href: `${base}/settings`, label: "Settings" }] : []),
   ];
@@ -40,7 +44,6 @@ export function AppNav({ locationId, locations, canManage }: Props) {
         <nav aria-label="Main">
           {items.map((i) => <Link key={i.href} href={i.href} aria-current={current(i.href, i.exact)}>{i.label}</Link>)}
         </nav>
-        <p className="later">Coming next: inventory counts, recipes and food cost.</p>
         <div style={{ marginTop: "auto" }}>
           <Link href="/account" style={{ color: "#b5c2dc", padding: "8px 12px", display: "block", fontWeight: 600, fontSize: 14 }}>Account and security</Link>
           <form action={signOut}><button>Sign out</button></form>
@@ -53,7 +56,7 @@ export function AppNav({ locationId, locations, canManage }: Props) {
       <nav className="bottomnav" aria-label="Main">
         <Link href={base} aria-current={current(base, true)}>Overview</Link>
         <Link href={`${base}/invoices`} aria-current={current(`${base}/invoices`)}>Upload</Link>
-        <Link href={`${base}/sales`} aria-current={current(`${base}/sales`)}>Sales</Link>
+        <Link href={`${base}/inventory/counts`} aria-current={current(`${base}/inventory`)}>Count</Link>
         <Link href={`${base}/more`} aria-current={current(`${base}/more`)}>More</Link>
       </nav>
     </>

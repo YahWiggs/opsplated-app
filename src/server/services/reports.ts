@@ -5,6 +5,7 @@ import { businessDate, recentWeeks } from "@/domain/calendar";
 import { Metric, PeriodTotals, purchasingRatio, rollingPurchasingRatio, SpendCategory } from "@/domain/costEngine";
 import { D, Decimal, ZERO } from "@/domain/money";
 import { addDays } from "@/domain/sales/sales";
+import { AllocatablePeriod, allocateSales } from "@/domain/sales/allocate";
 import { LocationContext, requirePermission } from "../access";
 
 /**
@@ -12,7 +13,7 @@ import { LocationContext, requirePermission } from "../access";
  * food cost: food cost needs physical counts, which arrive in P2.
  */
 
-const PENDING_STATUSES = ["uploaded", "extracting", "needs_review", "duplicate", "failed"] as const;
+export const PENDING_STATUSES = ["uploaded", "extracting", "needs_review", "duplicate", "failed"] as const;
 
 export interface WeekRow {
   start: string;
@@ -20,7 +21,8 @@ export interface WeekRow {
   purchases: string;
   sales: string | null;
   missingSalesDates: string[];
-  misalignedWeeklyReports: number;
+  /** Reports spanning more than this week whose sales were spread by day (estimate). */
+  estimatedFromPeriods: number;
   pendingInvoices: number;
   inProgress: boolean;
   ratio: SerializedMetric;
@@ -29,10 +31,32 @@ export interface WeekRow {
   rolling12: SerializedMetric;
 }
 
+/** Purchasing ratio over one multi-day POS period, on its own dates (never split into weeks). */
+export interface PeriodRow {
+  start: string;
+  end: string;
+  purchases: string;
+  sales: string | null;
+  pendingInvoices: number;
+  ratio: SerializedMetric;
+}
+
 export interface SerializedMetric {
   value: string | null;
   status: Metric["status"];
   warnings: string[];
+}
+
+/** Flag a metric whose sales were spread by day from longer reports. */
+function estimated(m: Metric, from: number): Metric {
+  if (!from || m.value === null) return m;
+  return { ...m, status: "partial", warnings: [...m.warnings, ESTIMATE_WARNING] };
+}
+
+export const ESTIMATE_WARNING = "Estimate: sales come from a report covering more than these dates, spread evenly by day. Upload sales that match these dates for exact figures.";
+
+function toAllocatable(p: typeof salesPeriods.$inferSelect): AllocatablePeriod {
+  return { startDate: p.startDate, endDate: p.endDate, netSales: p.netSales, netFoodSales: p.netFoodSales, checkCount: p.checkCount };
 }
 
 function ser(m: Metric): SerializedMetric {
@@ -73,25 +97,14 @@ export async function purchasingDashboard(db: DbOrTx, ctx: LocationContext, opts
 
     const inProgress = w.end >= today;
     const lastDate = inProgress ? addDays(today, -1) : w.end;
-    const covered = new Set<string>();
-    let sales: Decimal | null = ZERO;
-    let misaligned = 0;
-    let foodMissing = false;
-    for (const p of periods) {
-      if (p.endDate < w.start || p.startDate > w.end) continue;
-      if (p.granularity === "weekly" && (p.startDate !== w.start || p.endDate !== w.end)) {
-        misaligned++;
-        continue; // never split a weekly report across weeks
-      }
-      if (p.netFoodSales === null) foodMissing = true;
-      else sales = sales!.plus(p.netFoodSales);
-      for (let d = p.startDate; d <= p.endDate; d = addDays(d, 1)) covered.add(d);
-    }
+    // Reports that span more than this week (e.g. QU 15-day periods) are spread evenly
+    // by day for this view only, and the week is marked as an estimate.
+    const alloc = allocateSales(periods.map(toAllocatable), w.start, w.end);
     const missing: string[] = [];
-    for (let d = w.start; d <= lastDate; d = addDays(d, 1)) if (!covered.has(d)) missing.push(d);
+    for (let d = w.start; d <= lastDate; d = addDays(d, 1)) if (!alloc.coveredDays.has(d)) missing.push(d);
     const pendingInvoices = pending.filter((p) => p.date && p.date >= w.start && p.date <= w.end).reduce((s, p) => s + p.n, 0);
-    const salesComplete = missing.length === 0 && misaligned === 0 && !foodMissing && covered.size > 0;
-    if (foodMissing) sales = null;
+    const salesComplete = missing.length === 0 && !alloc.foodMissing && alloc.coveredDays.size > 0;
+    const sales: Decimal | null = alloc.foodMissing ? null : alloc.netFoodSales.toDecimalPlaces(2);
 
     return {
       purchases,
@@ -105,7 +118,7 @@ export async function purchasingDashboard(db: DbOrTx, ctx: LocationContext, opts
         purchases: purchases.toFixed(2),
         sales: sales === null ? null : sales.toFixed(2),
         missingSalesDates: missing,
-        misalignedWeeklyReports: misaligned,
+        estimatedFromPeriods: alloc.estimatedFrom,
         pendingInvoices,
         inProgress,
       },
@@ -117,7 +130,7 @@ export async function purchasingDashboard(db: DbOrTx, ctx: LocationContext, opts
   const r12 = rollingPurchasingRatio(totals, 12);
   const rows: WeekRow[] = totals.map((t, i) => ({
     ...t.row,
-    ratio: ser(purchasingRatio(t)),
+    ratio: ser(estimated(purchasingRatio(t), t.row.estimatedFromPeriods)),
     rolling4: ser(r4[i]),
     rolling8: ser(r8[i]),
     rolling12: ser(r12[i]),
@@ -137,8 +150,33 @@ export async function purchasingDashboard(db: DbOrTx, ctx: LocationContext, opts
     ? await db.select({ id: vendors.id, name: vendors.name }).from(vendors).where(and(eq(vendors.organizationId, ctx.organizationId), inArray(vendors.id, [...byVendor.keys()])))
     : [];
 
+  // Multi-day POS periods (e.g. QU's 15-day Summary Report) don't fit inside a week,
+  // so they get their own purchasing ratio over their own dates.
+  const lookback = addDays(today, -186);
+  const longPeriods = await db
+    .select()
+    .from(salesPeriods)
+    .where(and(eq(salesPeriods.locationId, ctx.locationId), eq(salesPeriods.organizationId, ctx.organizationId), eq(salesPeriods.active, true), eq(salesPeriods.granularity, "period"), gte(salesPeriods.endDate, lookback), lte(salesPeriods.endDate, today)));
+  let periodRows: PeriodRow[] = [];
+  if (longPeriods.length) {
+    const pFrom = longPeriods.reduce((m, p) => (p.startDate < m ? p.startDate : m), longPeriods[0].startDate);
+    const pPostings = await db
+      .select({ date: purchasePostings.businessDate, category: purchasePostings.category, amount: purchasePostings.amount })
+      .from(purchasePostings)
+      .where(and(eq(purchasePostings.locationId, ctx.locationId), eq(purchasePostings.organizationId, ctx.organizationId), gte(purchasePostings.businessDate, pFrom), lte(purchasePostings.businessDate, today)));
+    periodRows = longPeriods
+      .sort((a, b) => (a.startDate < b.startDate ? 1 : -1))
+      .map((p) => {
+        const purchases = pPostings.filter((x) => x.date >= p.startDate && x.date <= p.endDate && categories.includes(x.category)).reduce((s, x) => s.plus(x.amount), ZERO);
+        const pendingInvoices = pending.filter((x) => x.date && x.date >= p.startDate && x.date <= p.endDate).reduce((s, x) => s + x.n, 0);
+        const ratio = purchasingRatio({ purchases, sales: p.netFoodSales === null ? ZERO : D(p.netFoodSales), salesComplete: p.netFoodSales !== null, purchasesComplete: pendingInvoices === 0, partial: false });
+        return { start: p.startDate, end: p.endDate, purchases: purchases.toFixed(2), sales: p.netFoodSales === null ? null : D(p.netFoodSales).toFixed(2), pendingInvoices, ratio: ser(ratio) };
+      });
+  }
+
   const reviewQueue = pending.reduce((s, p) => s + p.n, 0);
   return {
+    periods: periodRows,
     generatedAt: new Date().toISOString(),
     today,
     location: { id: loc.id, name: loc.name, timezone: loc.timezone, weekStart: loc.weekStart, cogsCategories: categories, foodTargetPercent: loc.foodTargetPercent },

@@ -10,7 +10,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "tsx src/db/migrate.ts",
+    "db:migrate": "tsx --env-file-if-exists=.env.local src/db/migrate.ts",
     "worker": "tsx --env-file-if-exists=.env.local src/worker.ts",
     "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration"

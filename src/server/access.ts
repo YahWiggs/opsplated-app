@@ -16,20 +16,27 @@ export type Permission =
   | "sales:import"
   | "sales:approve"
   | "settings:manage"
-  | "members:manage";
+  | "members:manage"
+  | "inventory:manage"
+  | "inventory:count"
+  | "inventory:approve"
+  | "labor:read"
+  | "labor:manage";
 
 const GRANTS: Record<Role, Permission[]> = {
   owner: [
     "location:read", "reports:read", "reports:export", "invoice:upload", "invoice:review", "invoice:approve",
     "invoice:duplicate_override", "sales:import", "sales:approve", "settings:manage", "members:manage",
+    "inventory:manage", "inventory:count", "inventory:approve", "labor:read", "labor:manage",
   ],
   manager: [
     "location:read", "reports:read", "reports:export", "invoice:upload", "invoice:review", "invoice:approve",
     "invoice:duplicate_override", "sales:import", "sales:approve", "settings:manage",
+    "inventory:manage", "inventory:count", "inventory:approve", "labor:read", "labor:manage",
   ],
-  shift_lead: ["location:read", "invoice:upload"],
-  employee: ["location:read"],
-  viewer: ["location:read", "reports:read", "reports:export"],
+  shift_lead: ["location:read", "invoice:upload", "inventory:count"],
+  employee: ["location:read", "inventory:count"],
+  viewer: ["location:read", "reports:read", "reports:export", "labor:read"],
 };
 
 const RANK: Record<Role, number> = { owner: 5, manager: 4, viewer: 3, shift_lead: 2, employee: 1 };
