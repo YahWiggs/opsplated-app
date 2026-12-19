@@ -1,6 +1,6 @@
 "use client";
 import { useState, useTransition } from "react";
-import { approveLaborAction, rejectLaborAction } from "../actions";
+import { approveLaborAction, rejectLaborAction, rereadLaborAction } from "../actions";
 
 export function LaborReportActions({ locationId, reportId, version, hasConflicts }: { locationId: string; reportId: string; version: number; hasConflicts: boolean }) {
   const [pending, start] = useTransition();
@@ -28,6 +28,13 @@ export function LaborReportActions({ locationId, reportId, version, hasConflicts
           <button className="btn secondary" disabled={pending} onClick={() => run(() => rejectLaborAction(locationId, reportId))}>Reject</button>
         </div>
       )}
+      <p className="small muted">
+        Numbers look wrong?{" "}
+        <button type="button" className="small" style={{ background: "none", border: 0, padding: 0, color: "var(--teal)", textDecoration: "underline", cursor: "pointer" }} disabled={pending} onClick={() => run(() => rereadLaborAction(locationId, reportId, version))}>
+          Read the file again
+        </button>{" "}
+        to re-check the uploaded file with the latest importer, without uploading it again.
+      </p>
       {msg && <p className="notice bad" role="alert">{msg}</p>}
     </div>
   );
