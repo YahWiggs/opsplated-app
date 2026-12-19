@@ -28,6 +28,8 @@ export interface SummaryRowInput {
   tax?: string | null;
   tips?: string | null;
   giftCardSold?: string | null;
+  /** Number of checks (orders) in the period, for average check. */
+  checkCount?: string | null;
   /** Did the POS already subtract refunds from the net figures? Set per POS template. */
   refundsIncludedInNet: boolean;
   /** Does any net figure include gift card issuance? Set per POS template. */
@@ -47,6 +49,8 @@ export interface NormalizedSales {
   tax: Decimal;
   tips: Decimal;
   giftCardSold: Decimal;
+  /** Checks (orders) in the period; null when the source doesn't say. */
+  checkCount: number | null;
   warnings: string[];
 }
 
@@ -107,10 +111,18 @@ export function normalizeSummaryRow(r: SummaryRowInput): NormalizedSales {
     if (v !== null && v.isNeg()) warnings.push(`Net ${name} sales are negative. Check refunds.`);
   }
 
+  let checkCount: number | null = null;
+  if (r.checkCount !== undefined && r.checkCount !== null && r.checkCount.trim() !== "") {
+    const c = parseAmount(r.checkCount);
+    if (!c || c.isNeg() || !c.isInteger()) throw new Error(`Check count must be a whole number; got "${r.checkCount}".`);
+    checkCount = c.toNumber();
+  }
+
   return {
     startDate: r.startDate,
     endDate: r.endDate,
     granularity,
+    checkCount,
     netFoodSales: food,
     netBeverageSales: bev,
     netOtherSales: other,
