@@ -331,3 +331,63 @@ export async function hoursByStaff(db: DbOrTx, ctx: LocationContext, from: strin
   }
   return out;
 }
+
+function overlapDays(aStart: string, aEnd: string, bStart: string, bEnd: string) {
+  const s = aStart > bStart ? aStart : bStart;
+  const e = aEnd < bEnd ? aEnd : bEnd;
+  return e < s ? 0 : daysBetweenInclusive(s, e);
+}
+
+/**
+ * Estimates for a tip split over [from, to]. Labor rows and sales periods that only partly
+ * overlap the dates count in proportion to the days that overlap (a 15-day report with 7 days
+ * inside counts 7/15). Anything estimated this way is flagged, so the manager can check it.
+ */
+export async function tipSplitInputs(db: DbOrTx, ctx: LocationContext, from: string, to: string) {
+  requirePermission(ctx, "labor:read");
+  const labor = await db
+    .select({ staffId: laborEntries.staffId, startDate: laborEntries.startDate, endDate: laborEntries.endDate, regular: laborEntries.regularHours, overtime: laborEntries.overtimeHours })
+    .from(laborEntries)
+    .innerJoin(laborReports, eq(laborReports.id, laborEntries.reportId))
+    .where(
+      and(
+        eq(laborEntries.organizationId, ctx.organizationId),
+        eq(laborEntries.locationId, ctx.locationId),
+        eq(laborReports.status, "approved"),
+        lte(laborEntries.startDate, to),
+        gte(laborEntries.endDate, from),
+      ),
+    );
+  const hours = new Map<string, string>();
+  let hoursEstimated = false;
+  const laborCovered: { startDate: string; endDate: string }[] = [];
+  for (const r of labor) {
+    if (!r.staffId) continue;
+    const days = daysBetweenInclusive(r.startDate, r.endDate);
+    const inside = overlapDays(r.startDate, r.endDate, from, to);
+    if (inside < days) hoursEstimated = true;
+    const h = D(r.regular).plus(r.overtime).times(inside).div(days);
+    hours.set(r.staffId, D(hours.get(r.staffId) ?? 0).plus(h).toDecimalPlaces(2).toString());
+    laborCovered.push({ startDate: r.startDate, endDate: r.endDate });
+  }
+  const periods = await db
+    .select({ startDate: salesPeriods.startDate, endDate: salesPeriods.endDate, tips: salesPeriods.tips })
+    .from(salesPeriods)
+    .where(and(eq(salesPeriods.organizationId, ctx.organizationId), eq(salesPeriods.locationId, ctx.locationId), eq(salesPeriods.active, true), lte(salesPeriods.startDate, to), gte(salesPeriods.endDate, from)));
+  let tips = ZERO;
+  let tipsEstimated = false;
+  for (const p of periods) {
+    const days = daysBetweenInclusive(p.startDate, p.endDate);
+    const inside = overlapDays(p.startDate, p.endDate, from, to);
+    if (inside < days) tipsEstimated = true;
+    tips = tips.plus(D(p.tips).times(inside).div(days));
+  }
+  return {
+    hours,
+    hoursEstimated,
+    daysWithoutLabor: missingDates(from, to, laborCovered).length,
+    tips: tips.toDecimalPlaces(2).toFixed(2),
+    tipsEstimated,
+    daysWithoutSales: missingDates(from, to, periods).length,
+  };
+}

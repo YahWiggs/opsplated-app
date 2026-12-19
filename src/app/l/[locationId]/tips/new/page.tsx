@@ -5,7 +5,7 @@ import { locations } from "@/db/schema";
 import { businessDate } from "@/domain/calendar";
 import { normalizeDate } from "@/domain/invoices/tabularExtractor";
 import { shortDate } from "@/lib/format";
-import { hoursByStaff, salesForRange } from "@/server/services/labor";
+import { tipSplitInputs } from "@/server/services/labor";
 import { listStaff } from "@/server/services/staff";
 import { requireLocationCtx } from "@/server/session";
 import { TipPoolForm } from "./TipPoolForm";
@@ -35,7 +35,7 @@ export default async function NewTipPool({ params, searchParams }: PageProps<"/l
           ) : (
             <div className="grid2">
               <label className="field">First day<input type="date" name="start" defaultValue={today} required /></label>
-              <label className="field">Last day (same day for a daily split)<input type="date" name="end" defaultValue={today} /></label>
+              <label className="field">Last day (same day for a daily split; up to two months)<input type="date" name="end" defaultValue={today} /></label>
             </div>
           )}
           <p className="small muted">
@@ -49,7 +49,15 @@ export default async function NewTipPool({ params, searchParams }: PageProps<"/l
     );
   }
 
-  const [staff, hours, sales] = await Promise.all([listStaff(db, ctx), hoursByStaff(db, ctx, start, end), salesForRange(db, ctx, start, end)]);
+  const [staff, est] = await Promise.all([listStaff(db, ctx), tipSplitInputs(db, ctx, start, end)]);
+  const tipsNote = [
+    est.tipsEstimated && "part of a longer sales report is counted by days",
+    est.daysWithoutSales > 0 && `${est.daysWithoutSales} day${est.daysWithoutSales === 1 ? " has" : "s have"} no approved sales`,
+  ].filter(Boolean).join("; ");
+  const hoursNote = [
+    est.hoursEstimated && "hours from payroll that runs past these dates are counted by days, so they are an estimate",
+    est.daysWithoutLabor > 0 && `${est.daysWithoutLabor} day${est.daysWithoutLabor === 1 ? " has" : "s have"} no approved labor`,
+  ].filter(Boolean).join("; ");
   return (
     <div className="stack">
       <div>
@@ -61,9 +69,10 @@ export default async function NewTipPool({ params, searchParams }: PageProps<"/l
         kind={kind}
         startDate={start}
         endDate={end}
-        staff={staff.map((s) => ({ id: s.id, name: s.name, jobTitle: s.jobTitle, hours: hours.get(s.id) ?? null }))}
-        salesTips={kind === "in_store" && Number(sales.tips) > 0 ? sales.tips : null}
-        salesTipsPartial={!sales.complete}
+        staff={staff.map((s) => ({ id: s.id, name: s.name, jobTitle: s.jobTitle, hours: kind === "in_store" ? est.hours.get(s.id) ?? null : null }))}
+        salesTips={kind === "in_store" && Number(est.tips) > 0 ? est.tips : null}
+        tipsNote={tipsNote || null}
+        hoursNote={kind === "in_store" && hoursNote ? hoursNote : null}
       />
     </div>
   );
