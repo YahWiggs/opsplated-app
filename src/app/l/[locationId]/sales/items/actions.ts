@@ -1,9 +1,10 @@
 "use server";
 import { refresh } from "next/cache";
 import { isAppError } from "@/server/errors";
-import { approveItemSales, rejectItemSales } from "@/server/services/itemSales";
+import { approveItemSales, deleteItemSales, rejectItemSales } from "@/server/services/itemSales";
 import { createMenuItemsForPosNames, ignorePosNames, mapPosName } from "@/server/services/recipes";
 import { requireLocationCtx } from "@/server/session";
+import { getStorage } from "@/server/storage";
 
 export type ItemActionResult = { ok: true } | { ok: false; message: string; details?: unknown } | null;
 
@@ -61,6 +62,17 @@ export async function ignoreNamesAction(locationId: string, rawNames: string[]):
   const { ctx, db } = await requireLocationCtx(locationId, "inventory:manage");
   try {
     await ignorePosNames(db, ctx, rawNames);
+    refresh();
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+export async function deleteItemSalesAction(locationId: string, id: string): Promise<ItemActionResult> {
+  const { ctx, db } = await requireLocationCtx(locationId, "sales:import");
+  try {
+    await deleteItemSales(db, getStorage(), ctx, id);
     refresh();
     return { ok: true };
   } catch (e) {

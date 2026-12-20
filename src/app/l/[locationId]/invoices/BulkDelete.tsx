@@ -65,7 +65,7 @@ export function BulkDelete({ locationId, children }: { locationId: string; child
           {confirming && (
             <>
               <span className="small">
-                Delete {selected.files} {selected.files === 1 ? "file" : "files"} and every invoice read from {selected.files === 1 ? "it" : "them"}? You can upload them again afterwards.
+                Delete {selected.files} {selected.files === 1 ? "file" : "files"} and every invoice read from {selected.files === 1 ? "it" : "them"}? Approved invoices have their purchases and stock taken back off your totals. You can upload them again afterwards.
               </span>
               <button type="button" className="btn danger small" disabled={pending} onClick={run}>{pending ? "Deleting…" : "Delete"}</button>
               <button type="button" className="btn secondary small" disabled={pending} onClick={() => setConfirming(false)}>Cancel</button>

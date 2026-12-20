@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { StatusPill, shortDate, usd, periodLabel } from "@/lib/format";
 import { can } from "@/server/access";
-import { getSalesReport } from "@/server/services/sales";
+import { DeleteRecordButton } from "@/components/DeleteRecordButton";
+import { canOfferSalesDelete, getSalesReport } from "@/server/services/sales";
 import { requireLocationCtx } from "@/server/session";
 import { SalesReportActions } from "./SalesReportActions";
 
@@ -25,6 +26,16 @@ export default async function SalesReport({ params }: PageProps<"/l/[locationId]
       <div>
         <Link href={`/l/${locationId}/sales`} className="small">← Sales</Link>
         <h1>Sales {shortDate(report.startDate)}{report.endDate !== report.startDate && ` – ${shortDate(report.endDate)}`} <StatusPill status={report.status} /></h1>
+        {canOfferSalesDelete(ctx, report.status, report.createdBy) && (
+          <DeleteRecordButton
+            kind="sales"
+            locationId={locationId}
+            id={report.id}
+            label="this sales report"
+            approved={report.status === "approved"}
+            redirectTo={`/l/${locationId}/sales`}
+          />
+        )}
       </div>
       {warnings.length > 0 && <div className="notice warn"><b>Check these:</b><ul>{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>}
       {conflicts.length > 0 && (

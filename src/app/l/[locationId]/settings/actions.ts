@@ -14,6 +14,7 @@ export async function saveSettingsAction(locationId: string, _prev: string | nul
       weekStart: form.get("weekStart"),
       businessDayCutoff: form.get("businessDayCutoff"),
       foodTargetPercent: form.get("foodTargetPercent") ?? "",
+      laborTargetPercent: form.get("laborTargetPercent") ?? "",
       cogsCategories: form.getAll("cogsCategories"),
       feeAllocation: form.get("feeAllocation"),
       reconcileTolerance: form.get("reconcileTolerance"),

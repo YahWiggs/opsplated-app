@@ -11,6 +11,7 @@ export function DeleteUploadButton({
   invoiceCount,
   redirectTo,
   compact = false,
+  posted = false,
 }: {
   locationId: string;
   invoiceId: string;
@@ -20,6 +21,8 @@ export function DeleteUploadButton({
   /** Where to go afterwards; omit to stay and refresh. */
   redirectTo?: string;
   compact?: boolean;
+  /** The invoice is approved, so deleting it takes its purchases and stock back off the books. */
+  posted?: boolean;
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
@@ -38,7 +41,8 @@ export function DeleteUploadButton({
     <div className="stack" style={{ maxWidth: 360 }}>
       <p className="small">
         Delete {fileName}
-        {invoiceCount && invoiceCount > 1 ? ` and all ${invoiceCount} invoices read from it` : " and the invoice read from it"}? You can upload it again afterwards.
+        {invoiceCount && invoiceCount > 1 ? ` and all ${invoiceCount} invoices read from it` : " and the invoice read from it"}?
+        {posted && " Its purchases and stock are taken back off your totals."} You can upload it again afterwards.
       </p>
       <div className="row">
         <button
