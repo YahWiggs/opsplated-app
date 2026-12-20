@@ -6,7 +6,7 @@ import { LocationContext, resolveLocationAccess } from "@/server/access";
 import { AppError } from "@/server/errors";
 import { approveLaborReport, getLaborReport, hoursByStaff, importLaborFile, laborSummary, rejectLaborReport, rereadLaborReport, setStaffRate, tipSplitInputs } from "@/server/services/labor";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
-import { approveSalesReport, enterSalesManually } from "@/server/services/sales";
+import { approveSalesReport, enterSalesManually, getSalesReport, importSalesFile } from "@/server/services/sales";
 import { addStaff, listStaff } from "@/server/services/staff";
 import { createTipPool, deleteTipPool, getTipPool, listTipPools, setTipPoolPaid, tipSummary } from "@/server/services/tips";
 import { createUser, freshDb, MemoryStorage } from "./setup";
@@ -208,6 +208,28 @@ describe("labor import", () => {
     const staff = await listStaff(db, owner);
     // The time card file (approved earlier) has Rate columns.
     expect(staff.find((s) => s.name === "Alex Sample")?.hourlyRate).toBe("14.0000");
+  });
+
+  it("uses a QU Summary By Date file to replace a half-month report, so tips land on the right days", async () => {
+    const period = await importSalesFile(db, storage, owner, { bytes: readFileSync("tests/fixtures/synthetic-qu-summary.csv"), name: "summary.csv" }, { refundsIncludedInNet: true });
+    await approveSalesReport(db, owner, period.id, { expectedVersion: period.version });
+    let est = await tipSplitInputs(db, owner, "2026-11-01", "2026-11-03");
+    expect([est.tips, est.tipsEstimated]).toEqual(["140.00", true]); // 3/15 of 700
+
+    const byDate = await importSalesFile(db, storage, owner, { bytes: readFileSync("tests/fixtures/synthetic-qu-summary-by-date.csv"), name: "by-date.csv" }, { refundsIncludedInNet: true });
+    const detail = await getSalesReport(db, owner, byDate.id);
+    expect(detail.periods.map((p) => [p.startDate, p.granularity, p.tips])).toEqual([
+      ["2026-11-01", "daily", "51.5000"],
+      ["2026-11-02", "daily", "0.0000"],
+      ["2026-11-03", "daily", "88.2500"],
+    ]);
+    // Same sales, broken into days: never added together. Replacing switches off the whole half-month report.
+    expect(detail.conflicts.map((c) => c.kind)).toEqual(["daily_inside_weekly", "daily_inside_weekly", "daily_inside_weekly"]);
+    expect(detail.uncoveredAfterReplace).toEqual([{ startDate: "2026-11-04", endDate: "2026-11-15" }]);
+    await expectAppError(approveSalesReport(db, owner, byDate.id, { expectedVersion: byDate.version }), "overlap");
+    await approveSalesReport(db, owner, byDate.id, { expectedVersion: byDate.version, replaceOverlapping: true });
+    est = await tipSplitInputs(db, owner, "2026-11-01", "2026-11-03");
+    expect([est.tips, est.tipsEstimated, est.daysWithoutSales]).toEqual(["139.75", false, 0]);
   });
 
   it("rejects bad files with row numbers", async () => {
