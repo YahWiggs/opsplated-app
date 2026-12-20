@@ -15,7 +15,7 @@ import {
   OverlapConflict,
   reconcileWeekAgainstDays,
 } from "@/domain/sales/sales";
-import { isQuSummaryReport, parseQuSummaryReport } from "@/domain/sales/quSummary";
+import { isQuSummaryReport, parseQuSummaryReports } from "@/domain/sales/quSummary";
 import { parseCsvTable, parseXlsxTable } from "@/domain/spreadsheets";
 import { audit, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
@@ -218,11 +218,14 @@ export async function importSalesFile(
   let parsed: ParsedSalesRow[];
   if (check.type === "csv" && isQuSummaryReport(file.bytes)) {
     // QU Summary Report: one multi-day period, never split into days.
+    // QU Summary By Date Report: one daily period per day column.
     try {
-      const qu = parseQuSummaryReport(file.bytes);
-      const raw: Record<string, string> = { format: "QU Summary Report" };
-      for (const g of qu.groups) raw[`item group: ${g.name}`] = `${g.amount} (${g.bucket})`;
-      parsed = [{ sourceRow: 1, normalized: qu.normalized, errors: [], raw }];
+      const results = parseQuSummaryReports(file.bytes);
+      parsed = results.map((qu, i) => {
+        const raw: Record<string, string> = { format: results.length > 1 ? "QU Summary By Date Report" : "QU Summary Report" };
+        for (const g of qu.groups) raw[`item group: ${g.name}`] = `${g.amount} (${g.bucket})`;
+        return { sourceRow: i + 1, normalized: qu.normalized, errors: [], raw };
+      });
     } catch (e) {
       throw new AppError("bad_request", `This QU Summary Report could not be read: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -451,8 +454,8 @@ export async function backfillCheckCounts(db: Db, storage: Storage, ctx: Locatio
   for (const r of rows) {
     const bytes = await storage.get(r.storageKey);
     if (!isQuSummaryReport(bytes)) continue;
-    const n = parseQuSummaryReport(bytes).normalized;
-    if (n.checkCount === null || n.startDate !== r.startDate || n.endDate !== r.endDate) continue;
+    const n = parseQuSummaryReports(bytes).find((q) => q.normalized.startDate === r.startDate && q.normalized.endDate === r.endDate)?.normalized;
+    if (!n || n.checkCount === null) continue;
     await db.update(salesPeriods).set({ checkCount: n.checkCount, updatedAt: new Date() }).where(and(eq(salesPeriods.id, r.id), isNull(salesPeriods.checkCount)));
     filled++;
   }

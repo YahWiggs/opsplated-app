@@ -6,8 +6,10 @@ import { normalizeSummaryRow, NormalizedSales } from "./sales";
 /**
  * Reader for the QU POS "Summary Report" CSV export.
  *
- * The export covers one date range (QU limits it to 15 days) and has no daily
+ * The Summary Report covers one date range (QU limits it to 15 days) and has no daily
  * breakdown, so it becomes exactly one sales period. We never split it into days.
+ * The Summary By Date Report has the same rows with one column per day, so each day
+ * becomes its own daily sales period.
  *
  * Only the Sales, Refunded and Returned, Tips and Item Groups sections are read, plus a
  * check/order count line if the export has one (for average check).
@@ -27,9 +29,10 @@ export interface QuSummaryResult {
 const SKIP_FOR_CHECKS = /employee|labor|force closed|expired|void|end of day|till|deposit/i;
 const CHECK_COUNT_METRIC = /^(?:(?:number|#|no\.?|count|total) of )?(?:checks?|orders?|transactions?|tickets?)(?: count)?$/i;
 
+/** "Summary Report" (one period) or "Summary By Date Report" (one column per day). */
 export function isQuSummaryReport(bytes: Uint8Array): boolean {
   const head = new TextDecoder().decode(bytes.slice(0, 200)).replace(/^\uFEFF/, "").trimStart();
-  return /^"?Summary Report"?\s*(\r?\n|$)/i.test(head);
+  return /^"?Summary (?:By Date )?Report"?\s*(\r?\n|$)/i.test(head);
 }
 
 export function bucketForItemGroup(name: string): "food" | "beverage" | "other" {
@@ -40,6 +43,17 @@ export function bucketForItemGroup(name: string): "food" | "beverage" | "other" 
 }
 
 export function parseQuSummaryReport(bytes: Uint8Array): QuSummaryResult {
+  const all = parseQuSummaryReports(bytes);
+  if (all.length !== 1) throw new Error("This report has one column per day. Read it with parseQuSummaryReports.");
+  return all[0];
+}
+
+/**
+ * Read a QU Summary Report (one result for the whole range) or a Summary By Date Report
+ * (one result per day column, so tips and sales land on the day they happened). The
+ * by-date "Total" column is ignored: the days already add up to it.
+ */
+export function parseQuSummaryReports(bytes: Uint8Array): QuSummaryResult[] {
   const text = new TextDecoder().decode(bytes).replace(/^\uFEFF/, "");
   const rows = Papa.parse<string[]>(text, { skipEmptyLines: true }).data;
 
@@ -57,17 +71,31 @@ export function parseQuSummaryReport(bytes: Uint8Array): QuSummaryResult {
 
   const headerIdx = rows.findIndex((r) => r[0]?.trim().toLowerCase() === "section" && r[1]?.trim().toLowerCase() === "metric");
   if (headerIdx < 0) throw new Error("Could not find the Section, Metric, Value columns.");
+  const header = rows[headerIdx];
+  const dayColumns: { col: number; date: string }[] = [];
+  for (let c = 2; c < header.length; c++) {
+    const m = /(\d{1,2}\/\d{1,2}\/\d{2,4})\s*$/.exec(header[c] ?? "");
+    const date = m ? normalizeDate(m[1]) : null;
+    if (date) dayColumns.push({ col: c, date });
+  }
+  if (!dayColumns.length) return [readColumn(rows, headerIdx, 2, start, end)];
+  if (new Set(dayColumns.map((d) => d.date)).size !== dayColumns.length) throw new Error("The same day appears in two columns.");
+  for (const d of dayColumns) if (d.date < start || d.date > end) throw new Error(`The column for ${d.date} is outside the report's dates.`);
+  return dayColumns.map((d) => readColumn(rows, headerIdx, d.col, d.date, d.date));
+}
 
+function readColumn(rows: string[][], headerIdx: number, col: number, start: string, end: string): QuSummaryResult {
   const values = new Map<string, Map<string, string>>();
   const groups: QuSummaryResult["groups"] = [];
   let section = "";
   let checkCount: string | null = null;
   let totalChecks: string | null = null;
   for (const r of rows.slice(headerIdx + 1)) {
-    if (r.length < 3) continue;
+    if (r.length <= col) continue;
     if (r[0]?.trim()) section = r[0].trim();
-    const metric = (r[1] ?? "").trim();
-    const value = (r[2] ?? "").trim();
+    // The by-date export adds " (Value)" to every metric name.
+    const metric = (r[1] ?? "").trim().replace(/\s*\(value\)$/i, "");
+    const value = (r[col] ?? "").trim();
     if (section === "Checks" && /^total checks? count$/i.test(metric)) totalChecks = value;
     else if (checkCount === null && !SKIP_FOR_CHECKS.test(section) && CHECK_COUNT_METRIC.test(metric)) checkCount = value;
     if (!["Sales", "Refunded and Returned", "Tips", "Item Groups"].includes(section)) continue;
