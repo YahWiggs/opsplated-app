@@ -17,7 +17,7 @@ import {
 } from "@/domain/sales/sales";
 import { isQuSummaryReport, parseQuSummaryReports } from "@/domain/sales/quSummary";
 import { parseCsvTable, parseXlsxTable } from "@/domain/spreadsheets";
-import { audit, can, LocationContext, requirePermission } from "../access";
+import { audit, can, LocationContext, requireAnyPermission, requirePermission } from "../access";
 import { AppError } from "../errors";
 import type { Storage } from "../storage";
 
@@ -304,7 +304,7 @@ export async function enterSalesManually(db: Db, ctx: LocationContext, input: Ma
 }
 
 export async function listSalesReports(db: DbOrTx, ctx: LocationContext) {
-  requirePermission(ctx, "location:read");
+  requireAnyPermission(ctx, "sales:import", "sales:approve", "reports:read");
   return db
     .select()
     .from(salesReports)
@@ -314,7 +314,7 @@ export async function listSalesReports(db: DbOrTx, ctx: LocationContext) {
 }
 
 export async function getSalesReport(db: DbOrTx, ctx: LocationContext, reportId: string) {
-  requirePermission(ctx, "location:read");
+  requireAnyPermission(ctx, "sales:import", "sales:approve", "reports:read");
   if (!/^[0-9a-f-]{36}$/i.test(reportId)) throw new AppError("not_found", "Sales report not found.");
   const [report] = await db
     .select()
@@ -430,8 +430,8 @@ export async function rejectSalesReport(db: Db, ctx: LocationContext, reportId: 
 
 /** Whether to offer deleting a sales or item sales upload (the server re-checks everything). */
 export function canOfferSalesDelete(ctx: LocationContext, status: string, createdBy: string) {
-  if (can(ctx.role, "sales:approve")) return true;
-  return can(ctx.role, "sales:import") && createdBy === ctx.userId && status !== "approved" && status !== "replaced";
+  if (can(ctx, "sales:approve")) return true;
+  return can(ctx, "sales:import") && createdBy === ctx.userId && status !== "approved" && status !== "replaced";
 }
 
 /**

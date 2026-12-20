@@ -19,11 +19,11 @@ const DAY = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "
 export default async function Prep({ params, searchParams }: PageProps<"/l/[locationId]/kitchen/prep">) {
   const { locationId } = await params;
   const sp = await searchParams;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["kitchen:prep", "ops:manage"]);
   const { today } = await locationToday(db, ctx);
   const tomorrow = addDays(today, 1);
   const date = typeof sp.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(sp.date) && sp.date <= tomorrow ? sp.date : today;
-  const manage = can(ctx.role, "ops:manage");
+  const manage = can(ctx, "ops:manage");
   const [chart, allItems, [forecast]] = await Promise.all([prepChart(db, ctx, date), manage ? listPrepItems(db, ctx, true) : Promise.resolve([]), salesForecast(db, ctx, date, 1)]);
   const printView = sp.print === "1";
   const stations = [...new Set(allItems.flatMap((i) => (i.station ? [i.station] : [])))].sort();
@@ -87,7 +87,7 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
         <PrepChartForm
           key={date}
           action={savePrepChartAction.bind(null, locationId, date)}
-          readOnly={!can(ctx.role, "ops:log")}
+          readOnly={!can(ctx, "kitchen:prep")}
           rows={chart.map((c) => ({ id: c.item.id, name: c.item.name, unit: c.item.unit, station: c.item.station, shelfLifeDays: c.item.shelfLifeDays, par: c.par, onHand: c.onHand, prepped: c.prepped, done: c.done, initials: c.initials }))}
         />
       )}

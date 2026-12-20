@@ -17,11 +17,11 @@ export const metadata: Metadata = { title: "End of day" };
 export default async function EndOfDay({ params, searchParams }: PageProps<"/l/[locationId]/kitchen/eod">) {
   const { locationId } = await params;
   const sp = await searchParams;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, "ops:manage");
   const { today, loc } = await locationToday(db, ctx);
   const date = typeof sp.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(sp.date) && sp.date <= today ? sp.date : today;
   const d = await endOfDay(db, ctx, date);
-  const manage = can(ctx.role, "ops:manage");
+  const manage = can(ctx, "ops:manage");
   const time = (t: Date) => t.toLocaleString("en-US", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: loc.timezone });
   const base = `/l/${locationId}/kitchen`;
   const vsForecast = d.netSales && d.forecast ? Number(d.netSales) - Number(d.forecast) : null;
@@ -51,7 +51,7 @@ export default async function EndOfDay({ params, searchParams }: PageProps<"/l/[
       </div>
 
       <div className="cards">
-        {stat("Net sales", d.netSales ? usd(d.netSales, 0) : "—", d.netSales ? (vsForecast !== null ? `${vsForecast >= 0 ? "+" : "−"}${usd(Math.abs(vsForecast).toFixed(2), 0)} vs forecast` : undefined) : d.forecast ? `forecast ${usd(d.forecast, 0)} · import sales to fill in` : "import sales to fill in")}
+        {can(ctx, "reports:read") && stat("Net sales", d.netSales ? usd(d.netSales, 0) : "—", d.netSales ? (vsForecast !== null ? `${vsForecast >= 0 ? "+" : "−"}${usd(Math.abs(vsForecast).toFixed(2), 0)} vs forecast` : undefined) : d.forecast ? `forecast ${usd(d.forecast, 0)} · import sales to fill in` : "import sales to fill in")}
         {stat("Scheduled hours", d.scheduledHours, `${d.shifts.length} shifts${splh ? ` · ${usd(splh.toFixed(2), 0)} sales per labor hour` : ""}`)}
         {stat("Temp checks", `${d.checksDone}/${d.checksTotal}`, `${d.readings} readings · ${d.outOfTemp.length} out of temp${d.signoff ? ` · signed ${d.signoff.initials}` : ""}`, d.outOfTemp.length ? "bad" : undefined)}
         {stat("Prep", d.prepTotal ? `${d.prepDone}/${d.prepTotal}` : "—", "items done")}

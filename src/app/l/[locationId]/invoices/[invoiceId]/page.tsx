@@ -13,11 +13,11 @@ export const metadata: Metadata = { title: "Review invoice" };
 
 export default async function InvoicePage({ params }: PageProps<"/l/[locationId]/invoices/[invoiceId]">) {
   const { locationId, invoiceId } = await params;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["invoice:upload", "invoice:review", "invoice:approve"]);
   const storage = getStorage();
   const view = await getInvoiceForReview(db, storage, ctx, invoiceId);
   const inv = view.invoice;
-  const editable = (inv.status === "needs_review" || inv.status === "duplicate") && can(ctx.role, "invoice:review");
+  const editable = (inv.status === "needs_review" || inv.status === "duplicate") && can(ctx, "invoice:review");
 
   let preview: React.ReactNode;
   if (view.document.mime === "application/pdf") preview = <iframe src={view.document.url} title="Original invoice" />;
@@ -49,8 +49,8 @@ export default async function InvoicePage({ params }: PageProps<"/l/[locationId]
           locationId={locationId}
           invoiceId={inv.id}
           status={inv.status}
-          canApprove={can(ctx.role, "invoice:approve")}
-          canReview={can(ctx.role, "invoice:review")}
+          canApprove={can(ctx, "invoice:approve")}
+          canReview={can(ctx, "invoice:review")}
           fileName={view.document.name}
           invoiceCount={view.document.invoiceCount}
         />
@@ -79,7 +79,7 @@ export default async function InvoicePage({ params }: PageProps<"/l/[locationId]
           key={`${inv.id}:${inv.version}`}
           locationId={locationId}
           editable={editable}
-          canApprove={can(ctx.role, "invoice:approve")}
+          canApprove={can(ctx, "invoice:approve")}
           invoice={{
             id: inv.id, version: inv.version, status: inv.status, vendorId: inv.vendorId, vendorNameRaw: inv.vendorNameRaw,
             invoiceNumber: inv.invoiceNumber, deliveryDate: inv.deliveryDate, subtotal: inv.subtotal, tax: inv.tax, fees: inv.fees,

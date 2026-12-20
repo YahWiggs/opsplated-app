@@ -10,6 +10,7 @@ export async function withLocationApi<T>(locationId: string, permission: Permiss
   try {
     const session = await getAuth().api.getSession({ headers: await headers() });
     if (!session) throw new AppError("unauthenticated", "Sign in again.");
+    if ((session.user as { mustChangePassword?: boolean }).mustChangePassword) throw new AppError("forbidden", "Choose your own password first.");
     const ctx = await requireLocation(getDb(), session.user.id, locationId, permission);
     const result = await fn(ctx);
     return result instanceof Response ? result : NextResponse.json(result);

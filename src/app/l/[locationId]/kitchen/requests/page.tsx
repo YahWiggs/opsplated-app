@@ -15,8 +15,8 @@ const STATUS_TONE: Record<string, string> = { pending: "warn", approved: "ok", d
 
 export default async function Requests({ params }: PageProps<"/l/[locationId]/kitchen/requests">) {
   const { locationId } = await params;
-  const { ctx, db, user } = await requireLocationCtx(locationId);
-  const manage = can(ctx.role, "ops:manage");
+  const { ctx, db, user } = await requireLocationCtx(locationId, ["kitchen:requests", "ops:manage"]);
+  const manage = can(ctx, "ops:manage");
   const [rows, names] = await Promise.all([listRequests(db, ctx), knownStaffNames(db, ctx)]);
   const visible = manage ? rows : rows.filter((r) => r.submittedBy === ctx.userId);
   const pending = visible.filter((r) => r.status === "pending");
@@ -29,7 +29,7 @@ export default async function Requests({ params }: PageProps<"/l/[locationId]/ki
     <div className="stack">
       <p className="small"><Link href={base}>← Kitchen</Link></p>
       <h1>Employee requests</h1>
-      {can(ctx.role, "ops:log") && (
+      {can(ctx, "kitchen:requests") && (
         <>
           <h2>New request</h2>
           <RequestForm action={submitRequestAction.bind(null, locationId)} names={names} defaultName={manage ? "" : user.name} />

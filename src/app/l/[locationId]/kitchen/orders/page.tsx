@@ -18,11 +18,11 @@ export const metadata: Metadata = { title: "Order guide" };
 export default async function Orders({ params, searchParams }: PageProps<"/l/[locationId]/kitchen/orders">) {
   const { locationId } = await params;
   const sp = await searchParams;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["kitchen:orders", "ops:manage"]);
   const { today } = await locationToday(db, ctx);
   const date = typeof sp.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(sp.date) && sp.date <= today ? sp.date : today;
-  const manage = can(ctx.role, "ops:manage");
-  const logger = can(ctx.role, "ops:log");
+  const manage = can(ctx, "ops:manage");
+  const logger = can(ctx, "kitchen:orders");
   const [sheet, allItems, vendorRows] = await Promise.all([
     orderSheet(db, ctx, date),
     manage ? listOrderItems(db, ctx, true) : Promise.resolve([]),

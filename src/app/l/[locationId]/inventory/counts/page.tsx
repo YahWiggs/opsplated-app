@@ -17,7 +17,7 @@ const TYPE: Record<string, string> = { opening: "Opening", full: "Full", spot: "
 
 export default async function Counts({ params }: PageProps<"/l/[locationId]/inventory/counts">) {
   const { locationId } = await params;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["inventory:count", "inventory:approve", "inventory:manage"]);
   const [sessions, ings, [loc]] = await Promise.all([listCountSessions(db, ctx), listIngredients(db, ctx), db.select().from(locations).where(eq(locations.id, ctx.locationId))]);
   const today = businessDate(new Date(), loc.timezone, loc.businessDayCutoff);
   const hasBoundary = sessions.some((s) => s.s.status === "approved" && s.s.type !== "spot");
@@ -25,7 +25,7 @@ export default async function Counts({ params }: PageProps<"/l/[locationId]/inve
     <div className="stack">
       <p className="small"><Link href={`/l/${locationId}/inventory`}>← Inventory</Link></p>
       <h1>Counts</h1>
-      {can(ctx.role, "inventory:count") && (ings.length ? (
+      {can(ctx, "inventory:count") && (ings.length ? (
         <NewCountForm action={createCountAction.bind(null, locationId)} today={today} hasBoundary={hasBoundary} ingredients={ings.map((i) => ({ id: i.id, name: i.name, storageArea: i.storageArea }))} />
       ) : <p className="notice warn">Add ingredients before counting.</p>)}
       <h2>History</h2>

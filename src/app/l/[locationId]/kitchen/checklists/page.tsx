@@ -22,11 +22,11 @@ function currentShift(time: string) {
 export default async function Checklists({ params, searchParams }: PageProps<"/l/[locationId]/kitchen/checklists">) {
   const { locationId } = await params;
   const sp = await searchParams;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["kitchen:checklists", "ops:manage"]);
   const { today, loc } = await locationToday(db, ctx);
   const date = typeof sp.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(sp.date) && sp.date <= today ? sp.date : today;
-  const manage = can(ctx.role, "ops:manage");
-  const logger = can(ctx.role, "ops:log");
+  const manage = can(ctx, "ops:manage");
+  const logger = can(ctx, "kitchen:checklists");
   const view = sp.view === "manager" && manage ? "manager" : sp.view === "setup" && manage ? "setup" : "do";
   const shift = typeof sp.shift === "string" && (sp.shift === "all" || SHIFTS.some((s) => s.key === sp.shift)) ? sp.shift : currentShift(localDateTime(new Date(), loc.timezone).time);
   const pos = typeof sp.pos === "string" && POSITIONS.some((p) => p.key === sp.pos) ? sp.pos : "all";

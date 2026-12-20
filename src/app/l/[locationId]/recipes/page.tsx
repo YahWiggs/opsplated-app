@@ -23,10 +23,10 @@ export const metadata: Metadata = { title: "Recipes" };
 export default async function Recipes({ params, searchParams }: PageProps<"/l/[locationId]/recipes">) {
   const { locationId } = await params;
   const q = String((await searchParams).q ?? "").trim();
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["inventory:manage", "reports:read"]);
   const [loc] = await db.select().from(locations).where(eq(locations.id, ctx.locationId));
   const today = businessDate(new Date(), loc.timezone, loc.businessDayCutoff);
-  const manage = can(ctx.role, "inventory:manage");
+  const manage = can(ctx, "inventory:manage");
   const admin = isPlatformAdmin(ctx.userId);
   const [{ books, versionsWithoutBook }, found, sets] = await Promise.all([
     listRecipeBooks(db, ctx, today),
@@ -42,7 +42,7 @@ export default async function Recipes({ params, searchParams }: PageProps<"/l/[l
         <h1>Recipes</h1>
         <div className="row">
           {manage && <Link className="btn" href={`${base}/new`}>New recipe</Link>}
-          {can(ctx.role, "reports:export") && <a className="btn secondary" href={`/api/locations/${locationId}/recipes/export`}>Export CSV</a>}
+          {can(ctx, "reports:export") && <a className="btn secondary" href={`/api/locations/${locationId}/recipes/export`}>Export CSV</a>}
         </div>
       </div>
 

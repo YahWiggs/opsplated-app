@@ -20,7 +20,7 @@ export default async function Budget({ params }: PageProps<"/l/[locationId]/kitc
   const { locationId } = await params;
   const { ctx, db } = await requireLocationCtx(locationId, "reports:read");
   const { today } = await locationToday(db, ctx);
-  const manage = can(ctx.role, "ops:manage");
+  const manage = can(ctx, "ops:manage");
   const [items, invoiceSpend] = await Promise.all([listBudgetItems(db, ctx), nonFoodSpendYtd(db, ctx, today)]);
   const s = budgetSummary(items, today, addDays(today, 90));
   const open = items.filter((i) => i.status === "planned" || i.status === "approved");

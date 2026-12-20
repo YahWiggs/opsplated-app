@@ -21,11 +21,11 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 export default async function TempLogs({ params, searchParams }: PageProps<"/l/[locationId]/kitchen/temps">) {
   const { locationId } = await params;
   const sp = await searchParams;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["kitchen:temps", "ops:manage"]);
   const { today, loc } = await locationToday(db, ctx);
   const date = typeof sp.date === "string" && DATE.test(sp.date) && sp.date <= today ? sp.date : today;
-  const logger = can(ctx.role, "ops:log");
-  const manager = can(ctx.role, "ops:manage");
+  const logger = can(ctx, "kitchen:temps");
+  const manager = can(ctx, "ops:manage");
   const [checkpoints, readings, days, settings, signoff, calibrations] = await Promise.all([
     listCheckpoints(db, ctx, true),
     readingsForDate(db, ctx, date),

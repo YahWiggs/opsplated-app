@@ -20,14 +20,14 @@ const STATUS: Record<string, { text: string; tone: string }> = {
 export default async function RecipeBookPage({ params, searchParams }: PageProps<"/l/[locationId]/recipes/books/[bookId]">) {
   const { locationId, bookId } = await params;
   const everything = (await searchParams).all === "1";
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["inventory:manage", "reports:read"]);
   const [loc] = await db.select().from(locations).where(eq(locations.id, ctx.locationId));
   const today = businessDate(new Date(), loc.timezone, loc.businessDayCutoff);
   const base = `/l/${locationId}/recipes`;
   const d = await getRecipeBookDetail(db, ctx, bookId, today, everything).catch(() => null);
   if (!d) return <div className="card">Recipe book not found. <Link href={base}>Back</Link></div>;
   const { book, rows } = d;
-  const manage = can(ctx.role, "inventory:manage");
+  const manage = can(ctx, "inventory:manage");
   const table = (kind: "menu" | "prep") => {
     const list = rows.filter((r) => r.kind === kind);
     if (!list.length) return <div className="card muted">None in this book.</div>;

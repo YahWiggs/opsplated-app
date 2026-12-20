@@ -11,8 +11,8 @@ export const metadata: Metadata = { title: "Menu items and modifiers" };
 
 export default async function MenuItemsPage({ params }: PageProps<"/l/[locationId]/recipes/menu-items">) {
   const { locationId } = await params;
-  const { ctx, db } = await requireLocationCtx(locationId);
-  const manage = can(ctx.role, "inventory:manage");
+  const { ctx, db } = await requireLocationCtx(locationId, ["inventory:manage", "reports:read"]);
+  const manage = can(ctx, "inventory:manage");
   const [items, mods, ings, menuRecipes] = await Promise.all([listMenuItems(db, ctx), listModifiers(db, ctx), listIngredients(db, ctx), menuRecipeNames(db, ctx)]);
   const ingName = new Map(ings.map((i) => [i.id, i.name]));
   const base = `/l/${locationId}/recipes`;

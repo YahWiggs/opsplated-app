@@ -102,6 +102,8 @@ export const memberships = pgTable(
     /** null = every location in the organization (owners, accountants). */
     locationId: uuid("location_id").references(() => locations.id),
     role: roleEnum("role").notNull(),
+    /** This person's own checklist. null = use the organization's checklist for their role. */
+    permissions: text("permissions").array(),
     createdAt: created(),
     updatedAt: updated(),
   },
@@ -110,6 +112,21 @@ export const memberships = pgTable(
     uniqueIndex("memberships_user_org_all_uq").on(t.userId, t.organizationId).where(sql`${t.locationId} is null`),
     index("memberships_user_idx").on(t.userId),
   ],
+);
+
+/** An owner's checklist for a role across the organization. No row = the built-in defaults. */
+export const rolePermissions = pgTable(
+  "role_permissions",
+  {
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    role: roleEnum("role").notNull(),
+    permissions: text("permissions").array().notNull(),
+    updatedBy: text("updated_by").references(() => user.id),
+    updatedAt: updated(),
+  },
+  (t) => [uniqueIndex("role_permissions_org_role_uq").on(t.organizationId, t.role)],
 );
 
 export const auditEvents = pgTable(

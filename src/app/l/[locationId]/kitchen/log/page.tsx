@@ -16,12 +16,12 @@ export const metadata: Metadata = { title: "Manager log book" };
 export default async function LogBook({ params, searchParams }: PageProps<"/l/[locationId]/kitchen/log">) {
   const { locationId } = await params;
   const sp = await searchParams;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["kitchen:log", "ops:manage"]);
   const { today, loc } = await locationToday(db, ctx);
   const category = typeof sp.type === "string" && sp.type in LOG_CATEGORY_LABEL ? sp.type : null;
   const entries = (await logEntries(db, ctx, addDays(today, -29), today)).filter((e) => !category || e.category === category);
   const dates = [...new Set(entries.map((e) => e.businessDate))];
-  const manage = can(ctx.role, "ops:manage");
+  const manage = can(ctx, "ops:manage");
   const time = (d: Date) => d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: loc.timezone });
   const base = `/l/${locationId}/kitchen`;
 
@@ -30,7 +30,7 @@ export default async function LogBook({ params, searchParams }: PageProps<"/l/[l
       <p className="small"><Link href={base}>← Kitchen</Link></p>
       <h1>Manager log book</h1>
       <p className="muted">Shift notes for the next manager: repairs, staff issues, guest complaints, deliveries. Last 30 days.</p>
-      {can(ctx.role, "ops:log") && <LogForm action={addLogEntryAction.bind(null, locationId)} />}
+      {can(ctx, "kitchen:log") && <LogForm action={addLogEntryAction.bind(null, locationId)} />}
       <div className="row">
         <Link className={`btn small ${category ? "secondary" : ""}`} href="?">All</Link>
         {Object.entries(LOG_CATEGORY_LABEL).map(([k, v]) => <Link key={k} className={`btn small ${category === k ? "" : "secondary"}`} href={`?type=${k}`}>{v}</Link>)}

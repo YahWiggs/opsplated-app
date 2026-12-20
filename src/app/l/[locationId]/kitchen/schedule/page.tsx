@@ -29,12 +29,12 @@ const hrs = (d: { toFixed: (n: number) => string }) => Number(d.toFixed(2)).toSt
 export default async function Schedule({ params, searchParams }: PageProps<"/l/[locationId]/kitchen/schedule">) {
   const { locationId } = await params;
   const sp = await searchParams;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["kitchen:schedule", "ops:manage"]);
   const { loc, today, weekStart: thisWeek } = await locationToday(db, ctx);
   const week = typeof sp.week === "string" && /^\d{4}-\d{2}-\d{2}$/.test(sp.week) ? startOfWeek(sp.week, loc.weekStart) : thisWeek;
   const days = Array.from({ length: 7 }, (_, i) => addDays(week, i));
-  const manage = can(ctx.role, "ops:manage");
-  const logger = can(ctx.role, "ops:log");
+  const manage = can(ctx, "ops:manage");
+  const logger = can(ctx, "kitchen:schedule");
   const [shifts, timeOff, names, availability, forecast] = await Promise.all([
     shiftsForWeek(db, ctx, week),
     approvedTimeOff(db, ctx, week, days[6]),

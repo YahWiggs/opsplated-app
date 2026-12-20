@@ -13,9 +13,9 @@ export const metadata: Metadata = { title: "Sales" };
 
 export default async function Sales({ params }: PageProps<"/l/[locationId]/sales">) {
   const { locationId } = await params;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["sales:import", "sales:approve", "reports:read"]);
   const reports = await listSalesReports(db, ctx);
-  const canImport = can(ctx.role, "sales:import");
+  const canImport = can(ctx, "sales:import");
   const missingChecks = canImport ? await countPeriodsMissingChecks(db, ctx) : 0;
   return (
     <div className="stack">

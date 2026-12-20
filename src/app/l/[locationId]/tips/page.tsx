@@ -56,7 +56,7 @@ export default async function Tips({ params, searchParams }: PageProps<"/l/[loca
       : [];
   const estTotalHours = withHours.reduce((n, s) => n + Number(est.hours.get(s.id)), 0);
   const canSave = daysBetweenInclusive(from, to) <= 62;
-  const canManage = can(ctx.role, "labor:manage");
+  const canManage = can(ctx, "labor:manage");
   const base = `/l/${locationId}/tips`;
   return (
     <div className="stack">

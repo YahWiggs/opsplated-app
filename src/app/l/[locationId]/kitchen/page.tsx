@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { can } from "@/server/access";
+import { KITCHEN_TABS, KitchenTab, kitchenPermission } from "@/domain/permissions";
 import { checklistDay, kitchenAlerts, orderSheet, salesForecast } from "@/server/services/kitchen";
 import { getKitchenSettings, listBudgetItems, listCheckpoints, listRequests, locationToday, prepChart, readingsForDate, shiftsForWeek, wasteBetween } from "@/server/services/ops";
 import { requireLocationCtx } from "@/server/session";
@@ -15,8 +16,10 @@ export default async function Kitchen({ params }: PageProps<"/l/[locationId]/kit
   const { locationId } = await params;
   const { ctx, db } = await requireLocationCtx(locationId);
   const { today, weekStart } = await locationToday(db, ctx);
-  const manage = can(ctx.role, "ops:manage");
-  const seeBudget = can(ctx.role, "reports:read");
+  const manage = can(ctx, "ops:manage");
+  const seeBudget = can(ctx, "reports:read");
+  const seeNumbers = seeBudget;
+  const tab = (k: KitchenTab) => manage || can(ctx, kitchenPermission(k));
   const [checkpoints, readings, prep, shifts, waste, requests, budget, settings, alerts, lists, order, [forecast]] = await Promise.all([
     listCheckpoints(db, ctx),
     readingsForDate(db, ctx, today),
@@ -29,9 +32,9 @@ export default async function Kitchen({ params }: PageProps<"/l/[locationId]/kit
     kitchenAlerts(db, ctx),
     checklistDay(db, ctx, today),
     orderSheet(db, ctx, today),
-    salesForecast(db, ctx, today, 1),
+    seeNumbers ? salesForecast(db, ctx, today, 1) : Promise.resolve([]),
   ]);
-  const show = (k: string) => !settings.hidden.has(k);
+  const show = (k: string) => !settings.hidden.has(k) && ((KITCHEN_TABS as readonly string[]).includes(k) ? tab(k as KitchenTab) : true);
   const tasksTotal = lists.reduce((t, l) => t + l.tasks.length, 0);
   const tasksDone = lists.reduce((t, l) => t + l.doneCount, 0);
   const toOrder = order.filter((o) => Number(o.orderQty ?? o.suggested ?? 0) > 0).length;
@@ -83,11 +86,13 @@ export default async function Kitchen({ params }: PageProps<"/l/[locationId]/kit
         {show("checklists") && tile("checklists", "Checklists", tasksTotal ? `${tasksDone}/${tasksTotal}` : "Set up", tasksTotal ? "tasks done today" : "opening, closing, cleaning")}
         {show("schedule") && tile("schedule", "Schedule", String(todayShifts.length), `on today · ${shifts.length} shifts this week`)}
         {show("requests") && tile("requests", "Employee requests", String(pending), manage ? "waiting for your answer" : "of yours pending", pending && manage ? "warn" : undefined)}
-        {show("waste") && tile("waste", "Waste", usd(sum(waste.map((w) => D(w.estimatedCost ?? 0))).toFixed(2), 0), `${waste.length} entries this week`)}
+        {show("waste") && (seeNumbers
+          ? tile("waste", "Waste", usd(sum(waste.map((w) => D(w.estimatedCost ?? 0))).toFixed(2), 0), `${waste.length} entries this week`)
+          : tile("waste", "Waste", String(waste.length), "entries this week"))}
         {show("orders") && tile("orders", "Order guide", order.length ? String(toOrder) : "Set up", order.length ? "items to order today" : "add items and pars")}
-        {show("forecast") && tile("forecast", "Sales forecast", forecast?.forecast ? usd(forecast.forecast.toFixed(2), 0) : "—", forecast?.forecast ? "expected today" : "needs daily sales")}
+        {seeNumbers && show("forecast") && tile("forecast", "Sales forecast", forecast?.forecast ? usd(forecast.forecast.toFixed(2), 0) : "—", forecast?.forecast ? "expected today" : "needs daily sales")}
         {show("log") && tile("log", "Manager log book", "Notes", "shift notes for the next manager")}
-        {show("eod") && tile("eod", "End of day", "Close out", "today's numbers and sign-off")}
+        {manage && show("eod") && tile("eod", "End of day", "Close out", "today's numbers and sign-off")}
         {seeBudget && show("budget") && tile("budget", "Budget", usd(b.next90Total.toFixed(2), 0), `due in 90 days · ${b.openCount} open items`, b.overdueCount ? "warn" : undefined)}
       </div>
     </div>

@@ -9,7 +9,7 @@ import { requireLocationCtx } from "@/server/session";
 export default async function Week({ params }: PageProps<"/l/[locationId]/reports/week/[start]">) {
   const { locationId, start } = await params;
   const { ctx, db } = await requireLocationCtx(locationId);
-  if (!can(ctx.role, "reports:read") || !/^\d{4}-\d{2}-\d{2}$/.test(start)) notFound();
+  if (!can(ctx, "reports:read") || !/^\d{4}-\d{2}-\d{2}$/.test(start)) notFound();
   const d = await weekDetail(db, ctx, start);
   const inScope = d.postings.filter((p) => (d.cogsCategories as string[]).includes(p.category));
   return (
