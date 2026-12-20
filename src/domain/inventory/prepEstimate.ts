@@ -1,0 +1,206 @@
+import { dayOfWeek } from "../calendar";
+import { D, Decimal, DecimalInput, ZERO } from "../money";
+import { addDays } from "../sales/sales";
+import { amountInYieldUnits, ItemSaleRow, MenuItemDef, ModifierDef, RecipeBook, versionOn } from "./recipes";
+import { toBase } from "./units";
+
+/**
+ * Prep estimates: how much of each prep item to have ready so it lasts until a set time
+ * (2 pm by default) the next day, from the product mix of the same weekdays in the past
+ * six weeks and the recipes.
+ *
+ * Sales are exploded through the recipes into every node they touch: raw ingredients (in
+ * base units), prep recipes such as chicken salad (in that recipe's yield unit) and the
+ * menu items themselves (count sold). A prep item links to one of those nodes, plus how
+ * much of it one prep unit holds (1 pan = 3 lb turkey), so usage turns into prep units.
+ */
+
+/** Node keys: "i:<ingredientId>", "r:<recipeId>", "m:<menuItemId>". */
+export type NodeUsage = Map<string, Decimal>;
+
+export const HISTORY_WEEKS = 6;
+
+/** Usage of every ingredient and sub-recipe for ONE yield unit of a recipe, on a date. */
+export function explodeNodes(book: RecipeBook, recipeId: string, date: string, cache = new Map<string, NodeUsage | null>(), path: string[] = []): NodeUsage | null {
+  const key = `${recipeId}@${date}`;
+  if (cache.has(key)) return cache.get(key)!;
+  if (path.includes(recipeId)) return null;
+  const v = versionOn(book, recipeId, date);
+  const yieldQty = v ? D(v.yieldQuantity) : ZERO;
+  if (!v || yieldQty.lte(0)) {
+    cache.set(key, null);
+    return null;
+  }
+  const out: NodeUsage = new Map();
+  for (const line of v.lines) {
+    const trim = D(line.trimYield ?? 1);
+    if (trim.lte(0) || trim.gt(1)) continue;
+    if (line.ingredientId) {
+      const ing = book.ingredients.get(line.ingredientId);
+      const base = ing ? toBase(line.quantity, line.unit, ing) : null;
+      if (base?.ok) add(out, `i:${line.ingredientId}`, base.value.div(trim).div(yieldQty));
+    } else if (line.subRecipeId) {
+      const subV = versionOn(book, line.subRecipeId, date);
+      if (!subV) continue;
+      const amount = amountInYieldUnits(D(line.quantity), line.unit, subV.yieldUnit);
+      if (typeof amount === "string") continue;
+      const factor = amount.div(trim).div(yieldQty);
+      add(out, `r:${line.subRecipeId}`, factor);
+      const sub = explodeNodes(book, line.subRecipeId, date, cache, [...path, recipeId]);
+      if (sub) for (const [k, q] of sub) add(out, k, q.times(factor));
+    }
+  }
+  cache.set(key, out);
+  return out;
+}
+
+/** Usage of every node per business date, from item-level sales. */
+export function nodeUsageByDate(
+  sales: ItemSaleRow[],
+  book: RecipeBook,
+  menuItems: Map<string, MenuItemDef>,
+  modifiers: Map<string, ModifierDef> = new Map(),
+): Map<string, NodeUsage> {
+  const byDate = new Map<string, NodeUsage>();
+  const cache = new Map<string, NodeUsage | null>();
+  for (const s of sales) {
+    const consumed = D(s.quantity).plus(s.preparedVoids ?? 0);
+    let day = byDate.get(s.businessDate);
+    if (!day) byDate.set(s.businessDate, (day = new Map()));
+    if (s.modifierId) {
+      const mod = modifiers.get(s.modifierId);
+      for (const l of mod?.lines ?? []) {
+        const ing = book.ingredients.get(l.ingredientId);
+        const base = ing ? toBase(l.quantity, l.unit, ing) : null;
+        if (base?.ok) add(day, `i:${l.ingredientId}`, base.value.times(consumed));
+      }
+      continue;
+    }
+    if (!s.menuItemId) continue;
+    add(day, `m:${s.menuItemId}`, consumed);
+    const recipeId = menuItems.get(s.menuItemId)?.recipeId;
+    if (!recipeId) continue;
+    add(day, `r:${recipeId}`, consumed);
+    const ex = explodeNodes(book, recipeId, s.businessDate, cache);
+    if (ex) for (const [k, q] of ex) add(day, k, q.times(consumed));
+  }
+  return byDate;
+}
+
+export interface PrepSource {
+  ingredientId?: string | null;
+  recipeId?: string | null;
+  menuItemId?: string | null;
+  perUnitQuantity?: DecimalInput | null;
+  perUnitUnit?: string | null;
+  /** The prep item's own unit, used when no per-unit amount is given and it converts (e.g. "lb"). */
+  unit?: string | null;
+}
+
+export type SourceConversion = { ok: true; key: string; perUnit: Decimal; whole: boolean } | { ok: false; error: string } | null;
+
+/**
+ * The node a prep item draws from, and how much of that node one prep unit holds.
+ * Null when the item is not linked. `whole` means the item comes in whole pieces, so the
+ * estimate is rounded up to a whole number.
+ */
+export function sourceConversion(src: PrepSource, book: RecipeBook, date: string): SourceConversion {
+  const qty = src.perUnitQuantity === null || src.perUnitQuantity === undefined || src.perUnitQuantity === "" ? D(1) : D(src.perUnitQuantity);
+  if (qty.lte(0)) return { ok: false, error: "The amount in one prep unit must be more than zero." };
+  const own = src.unit?.trim() || null;
+  const explicit = src.perUnitUnit?.trim() || null;
+  if (src.menuItemId) return { ok: true, key: `m:${src.menuItemId}`, perUnit: qty, whole: true };
+  if (src.ingredientId) {
+    const ing = book.ingredients.get(src.ingredientId);
+    if (!ing) return { ok: false, error: "That ingredient no longer exists." };
+    const unit = explicit ?? (own && toBase(1, own, ing).ok ? own : null);
+    const base = toBase(qty, unit ?? ing.baseUnit, ing);
+    if (!base.ok) return { ok: false, error: `${ing.name ?? "Ingredient"}: ${base.error}` };
+    return { ok: true, key: `i:${src.ingredientId}`, perUnit: base.value, whole: ing.baseUnit === "each" && (!unit || unit === "each" || unit === "ea") };
+  }
+  if (src.recipeId) {
+    const v = versionOn(book, src.recipeId, date);
+    if (!v) return { ok: false, error: "That recipe has no version in effect." };
+    const unit = explicit ?? (own && typeof amountInYieldUnits(D(1), own, v.yieldUnit) !== "string" ? own : null);
+    const amount = amountInYieldUnits(qty, unit ?? v.yieldUnit, v.yieldUnit);
+    if (typeof amount === "string") return { ok: false, error: amount };
+    return { ok: true, key: `r:${src.recipeId}`, perUnit: amount, whole: false };
+  }
+  return null;
+}
+
+export type CountAt = "open" | "after_lunch" | "close";
+
+export interface CoverSettings {
+  /** When on-hand is counted on the prep day. */
+  countAt: CountAt;
+  /** Percent of a day's sales done by the cover-until time (e.g. by 2 pm). */
+  coverShare: number;
+  /** Extra percent on top of the estimate. */
+  cushionPct: number;
+}
+
+/**
+ * Share of the prep day and of the next day the prep has to cover.
+ * Counted at open: all of today, plus tomorrow up to the cover time.
+ * Counted after lunch (around the cover time): the rest of today, plus tomorrow up to the cover time.
+ * Counted at close: tomorrow up to the cover time.
+ */
+export function coverShares(s: CoverSettings): { today: Decimal; tomorrow: Decimal } {
+  const share = Decimal.min(Decimal.max(D(s.coverShare), 0), 100).div(100);
+  const today = s.countAt === "open" ? D(1) : s.countAt === "after_lunch" ? D(1).minus(share) : ZERO;
+  return { today, tomorrow: share };
+}
+
+/** The past dates (newest first) with the same weekday as `target`, within the history window before `prepDate`. */
+export function sameWeekdays(target: string, prepDate: string, weeks = HISTORY_WEEKS): string[] {
+  const dow = dayOfWeek(target);
+  const out: string[] = [];
+  for (let d = addDays(prepDate, -1); d >= addDays(prepDate, -7 * weeks); d = addDays(d, -1)) if (dayOfWeek(d) === dow) out.push(d);
+  return out;
+}
+
+export interface DayAverage {
+  /** Average prep units used on that weekday, or null without history. */
+  average: Decimal | null;
+  /** How many of those weekdays had item sales. */
+  days: number;
+}
+
+export interface PrepEstimate {
+  /** Recommended amount to have ready, in prep units, after the cushion and rounding. Null without history. */
+  need: Decimal | null;
+  today: DayAverage;
+  tomorrow: DayAverage;
+  error: string | null;
+}
+
+function dayAverage(key: string, perUnit: Decimal, dates: string[], usage: Map<string, NodeUsage>): DayAverage {
+  const withData = dates.filter((d) => usage.has(d));
+  if (!withData.length) return { average: null, days: 0 };
+  const total = withData.reduce((s, d) => s.plus(usage.get(d)!.get(key) ?? ZERO), ZERO);
+  return { average: total.div(withData.length).div(perUnit), days: withData.length };
+}
+
+/**
+ * The estimate for one prep item prepped on `prepDate`: average use on the last six of the
+ * same weekday (for the prep day and for the next day), weighted by the share of each day
+ * the prep covers, plus the cushion. Rounded up to 0.1, or to a whole number for pieces.
+ */
+export function estimatePrep(conv: SourceConversion, prepDate: string, usage: Map<string, NodeUsage>, settings: CoverSettings): PrepEstimate {
+  const empty = { average: null, days: 0 };
+  if (!conv) return { need: null, today: empty, tomorrow: empty, error: null };
+  if (!conv.ok) return { need: null, today: empty, tomorrow: empty, error: conv.error };
+  const shares = coverShares(settings);
+  const today = dayAverage(conv.key, conv.perUnit, sameWeekdays(prepDate, prepDate), usage);
+  const tomorrow = dayAverage(conv.key, conv.perUnit, sameWeekdays(addDays(prepDate, 1), prepDate), usage);
+  const needToday = shares.today.gt(0);
+  if ((needToday && today.average === null) || tomorrow.average === null) return { need: null, today, tomorrow, error: null };
+  const raw = (needToday ? today.average!.times(shares.today) : ZERO).plus(tomorrow.average.times(shares.tomorrow)).times(D(100).plus(settings.cushionPct).div(100));
+  const need = conv.whole ? raw.ceil() : raw.times(10).ceil().div(10);
+  return { need, today, tomorrow, error: null };
+}
+
+function add(m: NodeUsage, k: string, q: Decimal) {
+  m.set(k, (m.get(k) ?? ZERO).plus(q));
+}

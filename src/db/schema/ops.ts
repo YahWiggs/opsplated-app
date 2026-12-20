@@ -15,6 +15,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { locations, organizations } from "./app";
 import { user } from "./auth";
+import { ingredients, menuItems, recipes } from "./inventory";
 
 /**
  * Kitchen operations: temp logs, schedule, waste, employee requests, prep chart and
@@ -187,6 +188,17 @@ export const prepItems = pgTable(
     /** Par level per day, Sunday first (7 values). */
     pars: qty("pars").array().notNull(),
     shelfLifeDays: smallint("shelf_life_days"),
+    /**
+     * What sales use up this item, for estimating how much to prep. At most one is set:
+     * an ingredient (bread, sliced meat), a prep recipe (chicken salad) or a menu item
+     * sold as is (cookies, Cinnabons). None set means the fixed pars are used.
+     */
+    ingredientId: uuid("ingredient_id").references(() => ingredients.id, { onDelete: "set null" }),
+    recipeId: uuid("recipe_id").references(() => recipes.id, { onDelete: "set null" }),
+    menuItemId: uuid("menu_item_id").references(() => menuItems.id, { onDelete: "set null" }),
+    /** One prep unit holds this much of the linked source, e.g. 1 pan = 3 lb, or 1 tray = 12 sold. */
+    perUnitQuantity: qty("per_unit_quantity"),
+    perUnitUnit: text("per_unit_unit"),
     sortOrder: integer("sort_order").notNull().default(0),
     active: boolean("active").notNull().default(true),
     createdAt: created(),
@@ -269,6 +281,14 @@ export const kitchenSettings = pgTable(
     hiddenFeatures: text("hidden_features").array().notNull().default([]),
     /** Notification kinds turned off. Everything is on unless listed here. */
     mutedAlerts: text("muted_alerts").array().notNull().default([]),
+    /** When the prep count is taken: open (morning), after_lunch or close. */
+    prepCountAt: text("prep_count_at").notNull().default("open"),
+    /** The time prep has to last until the next day (label for the estimate). */
+    prepCoverUntil: text("prep_cover_until").notNull().default("14:00"),
+    /** Percent of a day's sales done by prepCoverUntil. */
+    prepCoverShare: smallint("prep_cover_share").notNull().default(60),
+    /** Extra percent added on top of the estimate. */
+    prepCushionPct: smallint("prep_cushion_pct").notNull().default(10),
     updatedAt: updated(),
   },
   (t) => [uniqueIndex("kitchen_settings_loc_uq").on(t.locationId)],

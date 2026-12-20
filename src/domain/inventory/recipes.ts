@@ -80,7 +80,7 @@ export function findCycle(book: RecipeBook, recipeId: string, lines: RecipeLineD
 }
 
 /** Converts an amount of a sub-recipe into that sub-recipe's yield units. */
-function amountInYieldUnits(qty: Decimal, unit: string, yieldUnit: string): Decimal | string {
+export function amountInYieldUnits(qty: Decimal, unit: string, yieldUnit: string): Decimal | string {
   const u = normalizeUnit(unit);
   const y = normalizeUnit(yieldUnit);
   if (u === y) return qty;
