@@ -5,6 +5,7 @@ import {
   addLogEntry,
   deleteAvailability,
   deleteLogEntry,
+  loadStarterChecklists,
   logCalibration,
   removeChecklistTask,
   saveAvailability,
@@ -120,8 +121,22 @@ export async function saveOrderSheetAction(locationId: string, date: string, _p:
 
 export async function saveChecklistAction(locationId: string, id: string | null, _p: unknown, f: FormData) {
   return run(locationId, async ({ db, ctx }) => {
-    await saveChecklist(db, ctx, id, { name: str(f, "name"), dueTime: str(f, "dueTime"), active: id ? f.get("active") === "on" : true, tasks: str(f, "tasks") });
+    await saveChecklist(db, ctx, id, {
+      name: str(f, "name"),
+      shift: str(f, "shift"),
+      position: str(f, "position"),
+      dueTime: str(f, "dueTime"),
+      active: id ? f.get("active") === "on" : true,
+      tasks: str(f, "tasks"),
+    });
     return id ? "Saved." : `Added the ${str(f, "name").trim()} checklist.`;
+  });
+}
+
+export async function loadStarterChecklistsAction(locationId: string) {
+  return run(locationId, async ({ db, ctx }) => {
+    const n = await loadStarterChecklists(db, ctx);
+    return n ? `Added ${n} starter checklists. Edit or remove any task to fit your store.` : "The starter checklists are already loaded.";
   });
 }
 

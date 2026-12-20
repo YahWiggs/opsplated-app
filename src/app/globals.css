@@ -166,3 +166,7 @@ td.temp-cell.missing { color: var(--muted); font-weight: 500; }
 .task-row.done .task-title { text-decoration: line-through; color: var(--muted, #6b7280); }
 .print-only { display: none; }
 @media print { .print-only { display: block; } }
+.progress { height: 6px; background: #e8ecf4; border-radius: 99px; overflow: hidden; margin: 4px 0; }
+.progress span { display: block; height: 100%; background: var(--ok); }
+.task-section { font: 700 12px/1 var(--body); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 10px 0 2px; }
+details summary { cursor: pointer; color: var(--bad); }

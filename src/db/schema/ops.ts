@@ -391,6 +391,10 @@ export const checklists = pgTable(
     organizationId: org(),
     locationId: loc(),
     name: text("name").notNull(),
+    /** open, mid, close, weekly. Null means any shift. */
+    shift: text("shift"),
+    /** line, prep, front, dish, manager. Null means everyone. */
+    position: text("position"),
     /** Optional HH:MM it should be finished by. */
     dueTime: text("due_time"),
     sortOrder: integer("sort_order").notNull().default(0),
@@ -407,6 +411,8 @@ export const checklistTasks = pgTable(
     organizationId: org(),
     locationId: loc(),
     checklistId: uuid("checklist_id").notNull().references(() => checklists.id, { onDelete: "cascade" }),
+    /** Group within the list, e.g. "Cleaning" or "Stocking". */
+    section: text("section"),
     title: text("title").notNull(),
     sortOrder: integer("sort_order").notNull().default(0),
     active: boolean("active").notNull().default(true),
