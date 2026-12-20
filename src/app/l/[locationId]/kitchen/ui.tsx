@@ -95,3 +95,8 @@ export function Editable({ summary, children }: { summary: ReactNode; children: 
     </div>
   );
 }
+
+/** Opens the browser's print dialog for the current page. */
+export function PrintButton({ label = "Print" }: { label?: string }) {
+  return <button type="button" className="btn small secondary no-print" onClick={() => window.print()}>{label}</button>;
+}

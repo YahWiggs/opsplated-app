@@ -1,5 +1,6 @@
 import {
   boolean,
+  jsonb,
   date,
   index,
   integer,
@@ -57,6 +58,8 @@ export const tempCheckpoints = pgTable(
     maxF: numeric("max_f", { precision: 6, scale: 1 }),
     /** Shown next to the item on the log, e.g. "Probe the center of the pan". */
     instructions: text("instructions"),
+    /** Which of the day's checks this item is temped on. Null means every check. */
+    rounds: smallint("rounds").array(),
     sortOrder: integer("sort_order").notNull().default(0),
     active: boolean("active").notNull().default(true),
     createdAt: created(),
@@ -239,4 +242,228 @@ export const budgetItems = pgTable(
     updatedAt: updated(),
   },
   (t) => [index("budget_items_loc_status_idx").on(t.locationId, t.status)],
+);
+
+// ---------------------------------------------------------------------------
+// Kitchen settings: check names and times, hidden tabs, notification toggles
+// ---------------------------------------------------------------------------
+
+export interface TempCheckSetting {
+  round: number;
+  label: string;
+  /** Local wall-clock HH:MM the check is due. */
+  time: string;
+}
+
+export const kitchenSettings = pgTable(
+  "kitchen_settings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    /** The day's temp checks. Null uses the default four. */
+    tempChecks: jsonb("temp_checks").$type<TempCheckSetting[]>(),
+    /** Minutes after a check's time before it counts as missed. */
+    lateAfterMinutes: smallint("late_after_minutes").notNull().default(60),
+    /** Kitchen sections a manager has hidden from the Kitchen page. */
+    hiddenFeatures: text("hidden_features").array().notNull().default([]),
+    /** Notification kinds turned off. Everything is on unless listed here. */
+    mutedAlerts: text("muted_alerts").array().notNull().default([]),
+    updatedAt: updated(),
+  },
+  (t) => [uniqueIndex("kitchen_settings_loc_uq").on(t.locationId)],
+);
+
+// ---------------------------------------------------------------------------
+// Temp log sign-off and thermometer calibration
+// ---------------------------------------------------------------------------
+
+/** A manager's review of a day's temp log. One per day. */
+export const tempSignoffs = pgTable(
+  "temp_signoffs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    businessDate: date("business_date").notNull(),
+    initials: text("initials").notNull(),
+    note: text("note"),
+    signedBy: text("signed_by").references(() => user.id),
+    createdAt: created(),
+  },
+  (t) => [uniqueIndex("temp_signoffs_loc_date_uq").on(t.locationId, t.businessDate)],
+);
+
+export const thermometerCalibrations = pgTable(
+  "thermometer_calibrations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    businessDate: date("business_date").notNull(),
+    thermometer: text("thermometer").notNull(),
+    /** "ice" (should read 32°F) or "boiling" (212°F at sea level). */
+    method: text("method").notNull(),
+    readingF: numeric("reading_f", { precision: 6, scale: 1 }).notNull(),
+    passed: boolean("passed").notNull(),
+    correctiveAction: text("corrective_action"),
+    initials: text("initials").notNull(),
+    loggedBy: text("logged_by").references(() => user.id),
+    createdAt: created(),
+  },
+  (t) => [index("thermometer_calibrations_loc_date_idx").on(t.locationId, t.businessDate)],
+);
+
+// ---------------------------------------------------------------------------
+// Employee availability
+// ---------------------------------------------------------------------------
+
+/** When someone can work on a weekday. No times and not unavailable means any time. */
+export const staffAvailability = pgTable(
+  "staff_availability",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    employeeName: text("employee_name").notNull(),
+    staffMemberId: uuid("staff_member_id"),
+    /** 0 = Sunday. */
+    weekday: smallint("weekday").notNull(),
+    unavailable: boolean("unavailable").notNull().default(false),
+    fromTime: text("from_time"),
+    toTime: text("to_time"),
+    updatedBy: text("updated_by").references(() => user.id),
+    updatedAt: updated(),
+  },
+  (t) => [uniqueIndex("staff_availability_loc_name_day_uq").on(t.locationId, t.employeeName, t.weekday)],
+);
+
+// ---------------------------------------------------------------------------
+// Order guide
+// ---------------------------------------------------------------------------
+
+export const orderGuideItems = pgTable(
+  "order_guide_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    name: text("name").notNull(),
+    vendor: text("vendor"),
+    /** What it's ordered in: "case", "bag", "each". */
+    unit: text("unit").notNull(),
+    par: qty("par").notNull(),
+    storageArea: text("storage_area"),
+    sortOrder: integer("sort_order").notNull().default(0),
+    active: boolean("active").notNull().default(true),
+    createdAt: created(),
+    updatedAt: updated(),
+  },
+  (t) => [index("order_guide_items_loc_idx").on(t.locationId)],
+);
+
+/** One line of an order: what was on hand and what was ordered on a date. */
+export const orderGuideEntries = pgTable(
+  "order_guide_entries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    itemId: uuid("item_id").notNull().references(() => orderGuideItems.id, { onDelete: "cascade" }),
+    businessDate: date("business_date").notNull(),
+    par: qty("par").notNull(),
+    onHand: qty("on_hand"),
+    orderQty: qty("order_qty"),
+    updatedBy: text("updated_by").references(() => user.id),
+    updatedAt: updated(),
+  },
+  (t) => [uniqueIndex("order_guide_entries_item_date_uq").on(t.itemId, t.businessDate)],
+);
+
+// ---------------------------------------------------------------------------
+// Opening, closing and cleaning checklists
+// ---------------------------------------------------------------------------
+
+export const checklists = pgTable(
+  "checklists",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    name: text("name").notNull(),
+    /** Optional HH:MM it should be finished by. */
+    dueTime: text("due_time"),
+    sortOrder: integer("sort_order").notNull().default(0),
+    active: boolean("active").notNull().default(true),
+    createdAt: created(),
+  },
+  (t) => [index("checklists_loc_idx").on(t.locationId)],
+);
+
+export const checklistTasks = pgTable(
+  "checklist_tasks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    checklistId: uuid("checklist_id").notNull().references(() => checklists.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    sortOrder: integer("sort_order").notNull().default(0),
+    active: boolean("active").notNull().default(true),
+  },
+  (t) => [index("checklist_tasks_list_idx").on(t.checklistId)],
+);
+
+export const checklistCompletions = pgTable(
+  "checklist_completions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    taskId: uuid("task_id").notNull().references(() => checklistTasks.id, { onDelete: "cascade" }),
+    businessDate: date("business_date").notNull(),
+    initials: text("initials"),
+    doneBy: text("done_by").references(() => user.id),
+    doneAt: ts("done_at").notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("checklist_completions_task_date_uq").on(t.taskId, t.businessDate)],
+);
+
+// ---------------------------------------------------------------------------
+// Manager log book and end-of-day report
+// ---------------------------------------------------------------------------
+
+export const managerLogEntries = pgTable(
+  "manager_log_entries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    businessDate: date("business_date").notNull(),
+    category: text("category").notNull(),
+    body: text("body").notNull(),
+    initials: text("initials"),
+    authorId: text("author_id").references(() => user.id),
+    createdAt: created(),
+  },
+  (t) => [index("manager_log_entries_loc_date_idx").on(t.locationId, t.businessDate)],
+);
+
+export const endOfDayReports = pgTable(
+  "end_of_day_reports",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    businessDate: date("business_date").notNull(),
+    /** Cash counted minus cash expected. Negative is short. */
+    cashOverShort: money("cash_over_short"),
+    deposit: money("deposit"),
+    notes: text("notes"),
+    initials: text("initials"),
+    signedBy: text("signed_by").references(() => user.id),
+    signedAt: ts("signed_at"),
+    updatedAt: updated(),
+  },
+  (t) => [uniqueIndex("end_of_day_reports_loc_date_uq").on(t.locationId, t.businessDate)],
 );

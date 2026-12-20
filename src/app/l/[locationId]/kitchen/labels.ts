@@ -37,3 +37,13 @@ export const BUDGET_CATEGORY_LABEL: Record<string, string> = {
 
 export const BUDGET_PRIORITY_LABEL: Record<string, string> = { urgent: "Urgent", soon: "Soon", later: "Later" };
 export const BUDGET_STATUS_LABEL: Record<string, string> = { planned: "Planned", approved: "Approved", purchased: "Purchased", cancelled: "Cancelled" };
+
+export const LOG_CATEGORY_LABEL: Record<string, string> = {
+  general: "General",
+  food_safety: "Food safety",
+  maintenance: "Maintenance / repairs",
+  staff: "Staff",
+  guest: "Guest / complaint",
+  delivery: "Delivery",
+  cash: "Cash / safe",
+};

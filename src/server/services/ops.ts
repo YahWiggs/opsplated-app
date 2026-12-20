@@ -5,6 +5,7 @@ import type { DbOrTx } from "@/db/client";
 import {
   budgetItems,
   employeeRequests,
+  kitchenSettings,
   locations,
   prepEntries,
   prepItems,
@@ -18,7 +19,7 @@ import {
 } from "@/db/schema";
 import { businessDate, dayOfWeek, startOfWeek } from "@/domain/calendar";
 import { parseAmount } from "@/domain/money";
-import { parseCheckpointLine, TEMP_DEFAULTS, tempInRange } from "@/domain/ops";
+import { DEFAULT_TEMP_CHECKS, MAX_TEMP_CHECKS, parseCheckpointLine, TEMP_DEFAULTS, TempCheck, tempInRange } from "@/domain/ops";
 import { addDays } from "@/domain/sales/sales";
 import { audit, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
@@ -29,13 +30,13 @@ import { AppError } from "../errors";
  * together with the caller's location.
  */
 
-const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a date");
-const TIME = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use a time");
-const optText = (max: number) =>
+export const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a date");
+export const TIME = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use a time");
+export const optText = (max: number) =>
   z.preprocess((v) => (typeof v === "string" && v.trim() === "" ? null : v), z.string().trim().max(max).nullable().optional());
-const optDate = z.preprocess((v) => (v === "" || v === undefined ? null : v), DATE.nullable());
+export const optDate = z.preprocess((v) => (v === "" || v === undefined ? null : v), DATE.nullable());
 
-function amount(raw: unknown, field: string, opts: { required?: boolean; min?: number } = {}): string | null {
+export function amount(raw: unknown, field: string, opts: { required?: boolean; min?: number } = {}): string | null {
   if (raw === null || raw === undefined || (typeof raw === "string" && raw.trim() === "")) {
     if (opts.required) throw new AppError("bad_request", `Enter ${field}.`);
     return null;
@@ -46,7 +47,7 @@ function amount(raw: unknown, field: string, opts: { required?: boolean; min?: n
   return d.toString();
 }
 
-function parse<T extends z.ZodType>(schema: T, input: unknown): z.infer<T> {
+export function parse<T extends z.ZodType>(schema: T, input: unknown): z.infer<T> {
   const r = schema.safeParse(input);
   if (!r.success) {
     const i = r.error.issues[0];
@@ -61,11 +62,51 @@ export async function locationToday(db: DbOrTx, ctx: LocationContext) {
   return { loc, today, weekStart: startOfWeek(today, loc.weekStart) };
 }
 
+/** The location's kitchen settings, with defaults when none are saved. */
+export async function getKitchenSettings(db: DbOrTx, ctx: LocationContext) {
+  const [row] = await db.select().from(kitchenSettings).where(eq(kitchenSettings.locationId, ctx.locationId));
+  const checks: TempCheck[] = row?.tempChecks?.length ? row.tempChecks : DEFAULT_TEMP_CHECKS;
+  return {
+    checks,
+    lateAfterMinutes: row?.lateAfterMinutes ?? 60,
+    hidden: new Set(row?.hiddenFeatures ?? []),
+    muted: new Set(row?.mutedAlerts ?? []),
+  };
+}
+
+export async function upsertKitchenSettings(
+  db: DbOrTx,
+  ctx: LocationContext,
+  values: Partial<Pick<typeof kitchenSettings.$inferInsert, "tempChecks" | "lateAfterMinutes" | "hiddenFeatures" | "mutedAlerts">>,
+) {
+  requirePermission(ctx, "ops:manage");
+  await db
+    .insert(kitchenSettings)
+    .values({ organizationId: ctx.organizationId, locationId: ctx.locationId, ...values })
+    .onConflictDoUpdate({ target: kitchenSettings.locationId, set: { ...values, updatedAt: new Date() } });
+}
+
+/** Save the day's temp checks: 1 to 6, each with a name and a time, in time order. */
+export async function saveTempChecks(db: DbOrTx, ctx: LocationContext, rows: { label: string; time: string }[], lateAfterMinutes: number) {
+  const filled = rows.filter((r) => r.label.trim() || r.time.trim());
+  if (filled.length === 0) throw new AppError("bad_request", "Keep at least one check.");
+  if (filled.length > MAX_TEMP_CHECKS) throw new AppError("bad_request", `Use at most ${MAX_TEMP_CHECKS} checks.`);
+  const checks = filled.map((r, i) => {
+    const label = r.label.trim().slice(0, 30);
+    if (!label) throw new AppError("bad_request", `Name check ${i + 1}.`);
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(r.time)) throw new AppError("bad_request", `Give ${label} a time.`);
+    return { label, time: r.time };
+  });
+  checks.sort((a, b) => (a.time < b.time ? -1 : 1));
+  if (!Number.isInteger(lateAfterMinutes) || lateAfterMinutes < 0 || lateAfterMinutes > 600) throw new AppError("bad_request", "Late after must be 0 to 600 minutes.");
+  await upsertKitchenSettings(db, ctx, { tempChecks: checks.map((c, i) => ({ round: i + 1, ...c })), lateAfterMinutes });
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type LocationTable = PgTableWithColumns<any> & { id: AnyPgColumn; locationId: AnyPgColumn };
 
 /** Load a row by id only if it belongs to the caller's location. */
-async function owned<T extends LocationTable>(db: DbOrTx, table: T, id: string, ctx: LocationContext, what: string): Promise<T["$inferSelect"]> {
+export async function owned<T extends LocationTable>(db: DbOrTx, table: T, id: string, ctx: LocationContext, what: string): Promise<T["$inferSelect"]> {
   if (!/^[0-9a-f-]{36}$/i.test(id)) throw new AppError("not_found", `${what} not found.`);
   const [row] = await db.select().from(table as LocationTable).where(and(eq(table.id, id), eq(table.locationId, ctx.locationId)));
   if (!row) throw new AppError("not_found", `${what} not found.`);
@@ -87,6 +128,13 @@ export async function listCheckpoints(db: DbOrTx, ctx: LocationContext, includeI
   return includeInactive ? rows : rows.filter((r) => r.active);
 }
 
+/** Which checks an item is on. Empty or every check means all checks (stored as null). */
+function checkpointRounds(raw: unknown): number[] | null {
+  if (!Array.isArray(raw)) return null;
+  const r = [...new Set(raw.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= MAX_TEMP_CHECKS))].sort();
+  return r.length === 0 ? null : r;
+}
+
 /** Staff set up the items they temp, so any role that logs temps can add or edit them. */
 export async function saveCheckpoint(db: DbOrTx, ctx: LocationContext, id: string | null, input: Record<string, unknown>) {
   requirePermission(ctx, "ops:log");
@@ -100,6 +148,7 @@ export async function saveCheckpoint(db: DbOrTx, ctx: LocationContext, id: strin
     active: v.active,
     station: v.station ?? null,
     instructions: v.instructions ?? null,
+    rounds: checkpointRounds(input.rounds),
     minF: amount(input.minF, "the low limit"),
     maxF: amount(input.maxF, "the high limit"),
   };
@@ -176,7 +225,8 @@ export interface ReadingInput {
 /** Log several readings at once (one round of checks). Out-of-range readings need a corrective action. */
 export async function logReadings(db: DbOrTx, ctx: LocationContext, round: number, readings: ReadingInput[], initials: string | null) {
   requirePermission(ctx, "ops:log");
-  if (!Number.isInteger(round) || round < 1 || round > 4) throw new AppError("bad_request", "Pick which check this is (1 to 4).");
+  const { checks } = await getKitchenSettings(db, ctx);
+  if (!checks.some((c) => c.round === round)) throw new AppError("bad_request", "Pick which check this is.");
   if (!initials?.trim()) throw new AppError("bad_request", "Enter your initials.");
   const filled = readings.filter((r) => r.tempF.trim() !== "");
   if (filled.length === 0) throw new AppError("bad_request", "Enter at least one temperature.");
@@ -236,7 +286,7 @@ export async function recentTempDays(db: DbOrTx, ctx: LocationContext, from: str
 }
 
 /** The roster entry with this name at the caller's location, if any. */
-async function rosterId(db: DbOrTx, ctx: LocationContext, name: string): Promise<string | null> {
+export async function rosterId(db: DbOrTx, ctx: LocationContext, name: string): Promise<string | null> {
   const [row] = await db
     .select({ id: staffMembers.id })
     .from(staffMembers)

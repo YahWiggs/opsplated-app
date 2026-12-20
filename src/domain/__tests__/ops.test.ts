@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { budgetSummary, nextRound, parseCheckpointLine, prepNeeded, shiftHours, tempInRange } from "../ops";
+import { availabilityConflict, budgetSummary, calibrationPassed, clockLabel, DEFAULT_TEMP_CHECKS, forecastSales, missedChecks, nextRound, orderNeeded, parseCheckpointLine, prepNeeded, shiftHours, tempInRange } from "../ops";
 
 describe("tempInRange", () => {
   it("checks open-ended ranges", () => {
@@ -53,9 +53,16 @@ describe("budgetSummary", () => {
 
 describe("nextRound", () => {
   it("picks the first check with items still missing", () => {
-    expect(nextRound(["a", "b"], [])).toBe(1);
-    expect(nextRound(["a", "b"], [{ checkpointId: "a", round: 1 }, { checkpointId: "b", round: 1 }, { checkpointId: "a", round: 2 }])).toBe(2);
-    expect(nextRound(["a"], [1, 2, 3, 4].map((round) => ({ checkpointId: "a", round })))).toBe(4);
+    const C = DEFAULT_TEMP_CHECKS;
+    const ab = [{ id: "a" }, { id: "b" }];
+    expect(nextRound(C, ab, [])).toBe(1);
+    expect(nextRound(C, ab, [{ checkpointId: "a", round: 1 }, { checkpointId: "b", round: 1 }, { checkpointId: "a", round: 2 }])).toBe(2);
+    expect(nextRound(C, [{ id: "a" }], [1, 2, 3, 4].map((round) => ({ checkpointId: "a", round })))).toBe(4);
+  });
+  it("skips items that aren't on a check", () => {
+    const items = [{ id: "a" }, { id: "b", rounds: [1] }];
+    expect(nextRound(DEFAULT_TEMP_CHECKS, items, [{ checkpointId: "a", round: 1 }, { checkpointId: "b", round: 1 }])).toBe(2);
+    expect(nextRound(DEFAULT_TEMP_CHECKS, items, [1, 2].map((round) => ({ checkpointId: "a", round })).concat([{ checkpointId: "b", round: 1 }]))).toBe(3);
   });
 });
 
@@ -64,5 +71,72 @@ describe("parseCheckpointLine", () => {
     expect(parseCheckpointLine(" Finish table: Avocado ")).toEqual({ station: "Finish table", name: "Avocado" });
     expect(parseCheckpointLine("Walk-in cooler")).toEqual({ station: null, name: "Walk-in cooler" });
     expect(parseCheckpointLine("   ")).toBeNull();
+  });
+});
+
+describe("missedChecks", () => {
+  const items = [{ id: "a" }];
+  it("flags checks past their time plus grace that aren't done", () => {
+    expect(missedChecks(DEFAULT_TEMP_CHECKS, items, [], 8 * 60 + 59, 60)).toEqual([]);
+    expect(missedChecks(DEFAULT_TEMP_CHECKS, items, [], 9 * 60, 60).map((c) => c.label)).toEqual(["Open"]);
+    expect(missedChecks(DEFAULT_TEMP_CHECKS, items, [{ checkpointId: "a", round: 1 }], 12 * 60, 60).map((c) => c.label)).toEqual(["Lunch"]);
+  });
+  it("counts past midnight as the same business day", () => {
+    expect(missedChecks(DEFAULT_TEMP_CHECKS, items, [], 25 * 60, 60)).toHaveLength(4);
+  });
+});
+
+describe("clockLabel", () => {
+  it("formats times", () => {
+    expect(clockLabel("08:00")).toBe("8 AM");
+    expect(clockLabel("15:30")).toBe("3:30 PM");
+    expect(clockLabel("00:00")).toBe("12 AM");
+    expect(clockLabel("12:05")).toBe("12:05 PM");
+  });
+});
+
+describe("calibrationPassed", () => {
+  it("allows 2°F either way", () => {
+    expect(calibrationPassed("ice", "33.5")).toBe(true);
+    expect(calibrationPassed("ice", "34.1")).toBe(false);
+    expect(calibrationPassed("boiling", "210")).toBe(true);
+    expect(calibrationPassed("boiling", "209")).toBe(false);
+  });
+});
+
+describe("orderNeeded", () => {
+  it("rounds up to whole units and never goes negative", () => {
+    expect(orderNeeded("6", "2.5").toString()).toBe("4");
+    expect(orderNeeded("6", "8").toString()).toBe("0");
+    expect(orderNeeded("6", null).toString()).toBe("6");
+  });
+});
+
+describe("forecastSales", () => {
+  it("averages the same weekday over recent weeks", () => {
+    const history = [
+      { date: "2026-12-07", netSales: "1000" },
+      { date: "2026-12-14", netSales: "1200" },
+      { date: "2026-12-15", netSales: "900" },
+    ];
+    const [mon, tue, wed] = forecastSales(history, ["2026-12-21", "2026-12-22", "2026-12-23"]);
+    expect(mon.forecast?.toString()).toBe("1100");
+    expect(mon.basedOn).toBe(2);
+    expect(tue.forecast?.toString()).toBe("900");
+    expect(wed.forecast).toBeNull();
+  });
+  it("uses only the most recent weeks", () => {
+    const history = ["2026-11-02", "2026-11-09", "2026-11-16", "2026-11-23", "2026-11-30"].map((date, i) => ({ date, netSales: String(i * 100) }));
+    expect(forecastSales(history, ["2026-12-07"], 4)[0].forecast?.toString()).toBe("250");
+  });
+});
+
+describe("availabilityConflict", () => {
+  it("checks a shift against availability", () => {
+    expect(availabilityConflict(undefined, "09:00", "17:00")).toBeNull();
+    expect(availabilityConflict({ weekday: 1, unavailable: true, fromTime: null, toTime: null }, "09:00", "17:00")).toBe("not available this day");
+    expect(availabilityConflict({ weekday: 1, unavailable: false, fromTime: "10:00", toTime: "16:00" }, "09:00", "15:00")).toBe("available 10 AM–4 PM");
+    expect(availabilityConflict({ weekday: 1, unavailable: false, fromTime: "10:00", toTime: null }, "10:30", "23:00")).toBeNull();
+    expect(availabilityConflict({ weekday: 1, unavailable: false, fromTime: "16:00", toTime: "01:00" }, "17:00", "00:30")).toBeNull();
   });
 });

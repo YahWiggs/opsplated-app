@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { can } from "@/server/access";
-import { listBudgetItems, listCheckpoints, listRequests, locationToday, prepChart, readingsForDate, shiftsForWeek, wasteBetween } from "@/server/services/ops";
+import { checklistDay, kitchenAlerts, orderSheet, salesForecast } from "@/server/services/kitchen";
+import { getKitchenSettings, listBudgetItems, listCheckpoints, listRequests, locationToday, prepChart, readingsForDate, shiftsForWeek, wasteBetween } from "@/server/services/ops";
 import { requireLocationCtx } from "@/server/session";
 import { usd } from "@/lib/format";
 import { budgetSummary } from "@/domain/ops";
@@ -16,7 +17,7 @@ export default async function Kitchen({ params }: PageProps<"/l/[locationId]/kit
   const { today, weekStart } = await locationToday(db, ctx);
   const manage = can(ctx.role, "ops:manage");
   const seeBudget = can(ctx.role, "reports:read");
-  const [checkpoints, readings, prep, shifts, waste, requests, budget] = await Promise.all([
+  const [checkpoints, readings, prep, shifts, waste, requests, budget, settings, alerts, lists, order, [forecast]] = await Promise.all([
     listCheckpoints(db, ctx),
     readingsForDate(db, ctx, today),
     prepChart(db, ctx, today),
@@ -24,7 +25,16 @@ export default async function Kitchen({ params }: PageProps<"/l/[locationId]/kit
     wasteBetween(db, ctx, weekStart, today),
     listRequests(db, ctx),
     seeBudget ? listBudgetItems(db, ctx) : Promise.resolve([]),
+    getKitchenSettings(db, ctx),
+    kitchenAlerts(db, ctx),
+    checklistDay(db, ctx, today),
+    orderSheet(db, ctx, today),
+    salesForecast(db, ctx, today, 1),
   ]);
+  const show = (k: string) => !settings.hidden.has(k);
+  const tasksTotal = lists.reduce((t, l) => t + l.tasks.length, 0);
+  const tasksDone = lists.reduce((t, l) => t + l.doneCount, 0);
+  const toOrder = order.filter((o) => Number(o.orderQty ?? o.suggested ?? 0) > 0).length;
   const checkedToday = new Set(readings.map((r) => r.r.checkpointId));
   const outToday = readings.filter((r) => !r.r.inRange).length;
   const pending = requests.filter((r) => r.status === "pending" && (manage || r.submittedBy === ctx.userId)).length;
@@ -42,26 +52,43 @@ export default async function Kitchen({ params }: PageProps<"/l/[locationId]/kit
 
   return (
     <div className="stack">
-      <h1>Kitchen</h1>
-      <p className="muted">Today&apos;s checks, prep and staffing in one place.</p>
+      <div className="spread">
+        <div>
+          <h1>Kitchen</h1>
+          <p className="muted">Today&apos;s checks, prep and staffing in one place.</p>
+        </div>
+        {manage && <Link className="btn small secondary" href={`${base}/settings`}>Kitchen settings</Link>}
+      </div>
+      {alerts.length > 0 && (
+        <div className="card stack" style={{ gap: 8 }}>
+          <strong>Needs attention</strong>
+          <div className="alert-list">
+            {alerts.map((a, i) => (
+              <Link key={i} href={`${base}/${a.href}`} className={`notice ${a.tone}`}>
+                <span aria-hidden>{a.tone === "bad" ? "⚠" : "•"}</span> <span>{a.text}</span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="cards">
-        {tile(
+        {show("temps") && tile(
           "temps",
           "Temp logs",
           checkpoints.length ? `${checkedToday.size}/${checkpoints.length}` : "Set up",
-          checkpoints.length ? (outToday ? `${outToday} out of range today` : "units checked today") : "add the units you check",
+          checkpoints.length ? (outToday ? `${outToday} out of range today` : "items checked today") : "add the items you temp",
           outToday ? "bad" : checkpoints.length && checkedToday.size < checkpoints.length ? "warn" : undefined,
         )}
-        {tile(
-          "prep",
-          "Prep chart",
-          prep.length ? `${prep.filter((p) => p.done).length}/${prep.length}` : "Set up",
-          prep.length ? "items done today" : "add prep items and pars",
-        )}
-        {tile("schedule", "Schedule", String(todayShifts.length), `on today · ${shifts.length} shifts this week`)}
-        {tile("waste", "Waste", usd(sum(waste.map((w) => D(w.estimatedCost ?? 0))).toFixed(2), 0), `${waste.length} entries this week`)}
-        {tile("requests", "Employee requests", String(pending), manage ? "waiting for your answer" : "of yours pending", pending && manage ? "warn" : undefined)}
-        {seeBudget && tile("budget", "Budget", usd(b.next90Total.toFixed(2), 0), `due in 90 days · ${b.openCount} open items`, b.overdueCount ? "warn" : undefined)}
+        {show("prep") && tile("prep", "Prep chart", prep.length ? `${prep.filter((p) => p.done).length}/${prep.length}` : "Set up", prep.length ? "items done today" : "add prep items and pars")}
+        {show("checklists") && tile("checklists", "Checklists", tasksTotal ? `${tasksDone}/${tasksTotal}` : "Set up", tasksTotal ? "tasks done today" : "opening, closing, cleaning")}
+        {show("schedule") && tile("schedule", "Schedule", String(todayShifts.length), `on today · ${shifts.length} shifts this week`)}
+        {show("requests") && tile("requests", "Employee requests", String(pending), manage ? "waiting for your answer" : "of yours pending", pending && manage ? "warn" : undefined)}
+        {show("waste") && tile("waste", "Waste", usd(sum(waste.map((w) => D(w.estimatedCost ?? 0))).toFixed(2), 0), `${waste.length} entries this week`)}
+        {show("orders") && tile("orders", "Order guide", order.length ? String(toOrder) : "Set up", order.length ? "items to order today" : "add items and pars")}
+        {show("forecast") && tile("forecast", "Sales forecast", forecast?.forecast ? usd(forecast.forecast.toFixed(2), 0) : "—", forecast?.forecast ? "expected today" : "needs daily sales")}
+        {show("log") && tile("log", "Manager log book", "Notes", "shift notes for the next manager")}
+        {show("eod") && tile("eod", "End of day", "Close out", "today's numbers and sign-off")}
+        {seeBudget && show("budget") && tile("budget", "Budget", usd(b.next90Total.toFixed(2), 0), `due in 90 days · ${b.openCount} open items`, b.overdueCount ? "warn" : undefined)}
       </div>
     </div>
   );
