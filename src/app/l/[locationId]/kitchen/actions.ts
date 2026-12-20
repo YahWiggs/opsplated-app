@@ -1,5 +1,6 @@
 "use server";
 import { refresh } from "next/cache";
+import { TEMP_ROUNDS } from "@/domain/ops";
 import { isAppError } from "@/server/errors";
 import {
   copyPreviousWeek,
@@ -8,7 +9,9 @@ import {
   deleteShift,
   deleteWaste,
   logReadings,
+  addCheckpoints,
   logWaste,
+  moveCheckpoint,
   saveBudgetItem,
   saveCheckpoint,
   savePrepChart,
@@ -46,7 +49,15 @@ async function run(locationId: string, fn: (a: Awaited<ReturnType<typeof require
 
 export async function saveCheckpointAction(locationId: string, id: string | null, _p: KitchenResult, f: FormData) {
   return run(locationId, async ({ db, ctx }) => {
-    await saveCheckpoint(db, ctx, id, { name: str(f, "name"), kind: str(f, "kind"), minF: str(f, "minF"), maxF: str(f, "maxF"), active: id ? f.get("active") === "on" : true });
+    await saveCheckpoint(db, ctx, id, {
+      name: str(f, "name"),
+      station: str(f, "station"),
+      instructions: str(f, "instructions"),
+      kind: str(f, "kind"),
+      minF: str(f, "minF"),
+      maxF: str(f, "maxF"),
+      active: id ? f.get("active") === "on" : true,
+    });
     return id ? "Saved." : `Added ${str(f, "name").trim()}.`;
   });
 }
@@ -56,9 +67,23 @@ export async function logReadingsAction(locationId: string, _p: KitchenResult, f
     const ids = f.getAll("checkpointId").map(String);
     const temps = f.getAll("tempF").map(String);
     const actions = f.getAll("correctiveAction").map(String);
-    const r = await logReadings(db, ctx, ids.map((checkpointId, i) => ({ checkpointId, tempF: temps[i] ?? "", correctiveAction: actions[i] })), str(f, "initials"));
+    const r = await logReadings(db, ctx, Number(str(f, "round")), ids.map((checkpointId, i) => ({ checkpointId, tempF: temps[i] ?? "", correctiveAction: actions[i] })), str(f, "initials"));
     const bad = r.filter((x) => !x.inRange).length;
-    return `Logged ${r.length} reading${r.length === 1 ? "" : "s"}${bad ? `, ${bad} out of range with a corrective action` : ", all in range"}.`;
+    return `${TEMP_ROUNDS.find((x) => String(x.round) === str(f, "round"))?.label ?? "Temp"} check saved: ${r.length} reading${r.length === 1 ? "" : "s"}${bad ? `, ${bad} out of range with a corrective action` : ", all in range"}.`;
+  });
+}
+
+export async function addCheckpointsAction(locationId: string, _p: KitchenResult, f: FormData) {
+  return run(locationId, async ({ db, ctx }) => {
+    const n = await addCheckpoints(db, ctx, str(f, "lines"), str(f, "kind"));
+    return `Added ${n} item${n === 1 ? "" : "s"}. Check the safe ranges and order below.`;
+  });
+}
+
+export async function moveCheckpointAction(locationId: string, id: string, direction: "up" | "down") {
+  return run(locationId, async ({ db, ctx }) => {
+    await moveCheckpoint(db, ctx, id, direction);
+    return "Moved.";
   });
 }
 

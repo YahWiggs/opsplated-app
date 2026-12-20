@@ -49,10 +49,14 @@ export const tempCheckpoints = pgTable(
     organizationId: org(),
     locationId: loc(),
     name: text("name").notNull(),
+    /** Where it sits on the line ("Finish table", "Pizza station"); the log is grouped by it. */
+    station: text("station"),
     kind: tempKindEnum("kind").notNull(),
     /** Safe range in °F. Either bound may be open. */
     minF: numeric("min_f", { precision: 6, scale: 1 }),
     maxF: numeric("max_f", { precision: 6, scale: 1 }),
+    /** Shown next to the item on the log, e.g. "Probe the center of the pan". */
+    instructions: text("instructions"),
     sortOrder: integer("sort_order").notNull().default(0),
     active: boolean("active").notNull().default(true),
     createdAt: created(),
@@ -69,6 +73,8 @@ export const tempReadings = pgTable(
     locationId: loc(),
     checkpointId: uuid("checkpoint_id").notNull().references(() => tempCheckpoints.id),
     businessDate: date("business_date").notNull(),
+    /** Which of the day's checks (1–4) this reading belongs to. Null for readings from before rounds existed. */
+    round: smallint("round"),
     takenAt: ts("taken_at").notNull().defaultNow(),
     tempF: numeric("temp_f", { precision: 6, scale: 1 }).notNull(),
     /** The range in force when the reading was taken, so later edits don't rewrite history. */

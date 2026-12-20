@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { budgetSummary, prepNeeded, shiftHours, tempInRange } from "../ops";
+import { budgetSummary, nextRound, parseCheckpointLine, prepNeeded, shiftHours, tempInRange } from "../ops";
 
 describe("tempInRange", () => {
   it("checks open-ended ranges", () => {
@@ -48,5 +48,21 @@ describe("budgetSummary", () => {
     expect(s.overdueCount).toBe(1);
     expect(s.unestimatedCount).toBe(1);
     expect(s.spentYtd.toString()).toBe("275.5");
+  });
+});
+
+describe("nextRound", () => {
+  it("picks the first check with items still missing", () => {
+    expect(nextRound(["a", "b"], [])).toBe(1);
+    expect(nextRound(["a", "b"], [{ checkpointId: "a", round: 1 }, { checkpointId: "b", round: 1 }, { checkpointId: "a", round: 2 }])).toBe(2);
+    expect(nextRound(["a"], [1, 2, 3, 4].map((round) => ({ checkpointId: "a", round })))).toBe(4);
+  });
+});
+
+describe("parseCheckpointLine", () => {
+  it("splits an optional station", () => {
+    expect(parseCheckpointLine(" Finish table: Avocado ")).toEqual({ station: "Finish table", name: "Avocado" });
+    expect(parseCheckpointLine("Walk-in cooler")).toEqual({ station: null, name: "Walk-in cooler" });
+    expect(parseCheckpointLine("   ")).toBeNull();
   });
 });

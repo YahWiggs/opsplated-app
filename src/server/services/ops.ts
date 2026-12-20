@@ -18,7 +18,7 @@ import {
 } from "@/db/schema";
 import { businessDate, dayOfWeek, startOfWeek } from "@/domain/calendar";
 import { parseAmount } from "@/domain/money";
-import { tempInRange } from "@/domain/ops";
+import { parseCheckpointLine, TEMP_DEFAULTS, tempInRange } from "@/domain/ops";
 import { addDays } from "@/domain/sales/sales";
 import { audit, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
@@ -87,13 +87,19 @@ export async function listCheckpoints(db: DbOrTx, ctx: LocationContext, includeI
   return includeInactive ? rows : rows.filter((r) => r.active);
 }
 
+/** Staff set up the items they temp, so any role that logs temps can add or edit them. */
 export async function saveCheckpoint(db: DbOrTx, ctx: LocationContext, id: string | null, input: Record<string, unknown>) {
-  requirePermission(ctx, "ops:manage");
-  const v = parse(z.object({ name: z.string().trim().min(1).max(80), kind: z.enum(KINDS), active: z.boolean() }), input);
+  requirePermission(ctx, "ops:log");
+  const v = parse(
+    z.object({ name: z.string().trim().min(1).max(80), kind: z.enum(KINDS), active: z.boolean(), station: optText(40), instructions: optText(200) }),
+    input,
+  );
   const values = {
     name: v.name,
     kind: v.kind,
     active: v.active,
+    station: v.station ?? null,
+    instructions: v.instructions ?? null,
     minF: amount(input.minF, "the low limit"),
     maxF: amount(input.maxF, "the high limit"),
   };
@@ -103,12 +109,62 @@ export async function saveCheckpoint(db: DbOrTx, ctx: LocationContext, id: strin
     await db.update(tempCheckpoints).set({ ...values, updatedAt: new Date() }).where(eq(tempCheckpoints.id, id));
     return id;
   }
-  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(tempCheckpoints).where(eq(tempCheckpoints.locationId, ctx.locationId));
+  const [{ n }] = await db
+    .select({ n: sql<number>`coalesce(max(${tempCheckpoints.sortOrder}) + 1, 0)::int` })
+    .from(tempCheckpoints)
+    .where(eq(tempCheckpoints.locationId, ctx.locationId));
   const [row] = await db
     .insert(tempCheckpoints)
     .values({ ...values, organizationId: ctx.organizationId, locationId: ctx.locationId, sortOrder: n })
     .returning({ id: tempCheckpoints.id });
   return row.id;
+}
+
+/**
+ * Add many items at once, one per line ("Station: Item"), at the end of the order,
+ * with the type's default safe range. Names already on the list are skipped.
+ */
+export async function addCheckpoints(db: DbOrTx, ctx: LocationContext, text: string, kind: string) {
+  requirePermission(ctx, "ops:log");
+  const k = parse(z.enum(KINDS), kind);
+  const existing = await listCheckpoints(db, ctx, true);
+  const seen = new Set(existing.map((c) => `${(c.station ?? "").toLowerCase()}|${c.name.toLowerCase()}`));
+  let order = existing.reduce((m, c) => Math.max(m, c.sortOrder + 1), 0);
+  const rows = [];
+  for (const line of text.split(/\r?\n/).slice(0, 200)) {
+    const p = parseCheckpointLine(line);
+    if (!p) continue;
+    const key = `${(p.station ?? "").toLowerCase()}|${p.name.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push({
+      organizationId: ctx.organizationId,
+      locationId: ctx.locationId,
+      name: p.name.slice(0, 80),
+      station: p.station?.slice(0, 40) ?? null,
+      kind: k,
+      minF: TEMP_DEFAULTS[k].min,
+      maxF: TEMP_DEFAULTS[k].max,
+      sortOrder: order++,
+    });
+  }
+  if (rows.length === 0) throw new AppError("bad_request", "Nothing new to add. Put one item per line.");
+  await db.insert(tempCheckpoints).values(rows);
+  return rows.length;
+}
+
+/** Move a checkpoint one place up or down the walk-through order. */
+export async function moveCheckpoint(db: DbOrTx, ctx: LocationContext, id: string, direction: "up" | "down") {
+  requirePermission(ctx, "ops:log");
+  await owned(db, tempCheckpoints, id, ctx, "Checkpoint");
+  const list = await listCheckpoints(db, ctx, true);
+  const i = list.findIndex((c) => c.id === id);
+  const j = direction === "up" ? i - 1 : i + 1;
+  if (j < 0 || j >= list.length) return;
+  [list[i], list[j]] = [list[j], list[i]];
+  for (let k = 0; k < list.length; k++) {
+    if (list[k].sortOrder !== k) await db.update(tempCheckpoints).set({ sortOrder: k }).where(eq(tempCheckpoints.id, list[k].id));
+  }
 }
 
 export interface ReadingInput {
@@ -118,8 +174,10 @@ export interface ReadingInput {
 }
 
 /** Log several readings at once (one round of checks). Out-of-range readings need a corrective action. */
-export async function logReadings(db: DbOrTx, ctx: LocationContext, readings: ReadingInput[], initials: string | null) {
+export async function logReadings(db: DbOrTx, ctx: LocationContext, round: number, readings: ReadingInput[], initials: string | null) {
   requirePermission(ctx, "ops:log");
+  if (!Number.isInteger(round) || round < 1 || round > 4) throw new AppError("bad_request", "Pick which check this is (1 to 4).");
+  if (!initials?.trim()) throw new AppError("bad_request", "Enter your initials.");
   const filled = readings.filter((r) => r.tempF.trim() !== "");
   if (filled.length === 0) throw new AppError("bad_request", "Enter at least one temperature.");
   const { loc } = await locationToday(db, ctx);
@@ -140,6 +198,7 @@ export async function logReadings(db: DbOrTx, ctx: LocationContext, readings: Re
       locationId: ctx.locationId,
       checkpointId: cp.id,
       businessDate: date,
+      round,
       takenAt: now,
       tempF: t,
       minF: cp.minF,

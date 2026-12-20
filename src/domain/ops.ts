@@ -11,13 +11,30 @@ export function tempInRange(temp: Decimal.Value, minF: Decimal.Value | null, max
 
 /** Food-safety defaults (°F) a new checkpoint starts with. Stores can change them. */
 export const TEMP_DEFAULTS: Record<string, { min: string | null; max: string | null; label: string }> = {
-  cold_hold: { min: null, max: "41", label: "Cooler / cold hold" },
+  cold_hold: { min: "34", max: "40", label: "Cold (cooler, cold table, cold food)" },
   freezer: { min: null, max: "0", label: "Freezer" },
-  hot_hold: { min: "135", max: null, label: "Hot hold" },
+  hot_hold: { min: "135", max: null, label: "Hot (hot well, soup, hot hold)" },
   cooking: { min: "165", max: null, label: "Cooking (final temp)" },
-  receiving: { min: null, max: "41", label: "Receiving" },
+  receiving: { min: null, max: "41", label: "Receiving (deliveries)" },
   other: { min: null, max: null, label: "Other" },
 };
+
+/** The day's four temp checks. */
+export const TEMP_ROUNDS = [
+  { round: 1, label: "Open", hint: "8 AM" },
+  { round: 2, label: "Lunch", hint: "11 AM" },
+  { round: 3, label: "Afternoon", hint: "3 PM" },
+  { round: 4, label: "Evening", hint: "7 PM" },
+] as const;
+
+/** The first check of the day that still has items without a reading, or the last check when all are done. */
+export function nextRound(checkpointIds: string[], logged: { checkpointId: string; round: number | null }[]): number {
+  for (const { round } of TEMP_ROUNDS) {
+    const done = new Set(logged.filter((l) => l.round === round).map((l) => l.checkpointId));
+    if (checkpointIds.some((id) => !done.has(id))) return round;
+  }
+  return TEMP_ROUNDS.length;
+}
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -68,4 +85,13 @@ export function budgetSummary(rows: BudgetRow[], today: string, in90: string) {
     unestimatedCount: open.filter((r) => r.estimatedCost === null).length,
     spentYtd: sum(purchased.map((r) => D(r.actualCost ?? r.estimatedCost ?? 0))),
   };
+}
+
+/** "Finish table: Sliced tomatoes" → station "Finish table", name "Sliced tomatoes". Lines without a colon have no station. */
+export function parseCheckpointLine(line: string): { station: string | null; name: string } | null {
+  const t = line.trim();
+  if (!t) return null;
+  const i = t.indexOf(":");
+  if (i <= 0 || i === t.length - 1) return { station: null, name: t };
+  return { station: t.slice(0, i).trim(), name: t.slice(i + 1).trim() };
 }

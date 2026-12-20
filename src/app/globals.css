@@ -135,3 +135,20 @@ td.flag-cell { box-shadow: inset 0 0 0 2px #e7a39d; }
 
 .dropzone { border: 2px dashed var(--line); border-radius: 8px; padding: 22px; text-align: center; background: #fff; display: grid; gap: 10px; justify-items: center; }
 .dropzone.active { border-color: var(--orange); background: #fffaf0; }
+
+/* Temp log: readings glow green when safe and red when out of range */
+input.temp-ok { border-color: #2f9e5b; background: #e9f8ee; box-shadow: 0 0 0 3px rgba(47, 158, 91, .25), 0 0 14px rgba(47, 158, 91, .45); }
+input.temp-bad { border-color: #d43c30; background: #fdecea; box-shadow: 0 0 0 3px rgba(212, 60, 48, .25), 0 0 14px rgba(212, 60, 48, .5); }
+td.temp-cell { text-align: center; font-family: var(--mono); font-weight: 700; }
+td.temp-cell.ok { background: #e3f5e9; color: var(--ok); }
+td.temp-cell.bad { background: #fbe0de; color: var(--bad); }
+td.temp-cell.missing { color: var(--muted); font-weight: 500; }
+.round-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.round-tabs a { text-decoration: none; padding: 8px 12px; border-radius: 6px; border: 1.5px solid var(--line); background: #fff; font-weight: 700; font-size: 14px; }
+.round-tabs a[aria-current="page"] { background: var(--teal); color: #fff; border-color: var(--teal); }
+.round-tabs a .small { font-weight: 500; }
+@media print {
+  .side, .topbar, .bottomnav, .no-print { display: none !important; }
+  .shell { display: block; }
+  .main { padding: 0; }
+}

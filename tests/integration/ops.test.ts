@@ -12,7 +12,9 @@ import {
   listCheckpoints,
   listRequests,
   locationToday,
+  addCheckpoints,
   logReadings,
+  moveCheckpoint,
   logWaste,
   prepChart,
   readingsForDate,
@@ -72,18 +74,27 @@ describe("temp logs", () => {
   it("flags out-of-range readings and requires a corrective action", async () => {
     const cooler = await saveCheckpoint(db, owner, null, { name: "Walk-in cooler", kind: "cold_hold", minF: "", maxF: "41", active: true });
     const well = await saveCheckpoint(db, owner, null, { name: "Hot well", kind: "hot_hold", minF: "135", maxF: "", active: true });
-    await expectAppError(saveCheckpoint(db, cook, null, { name: "Freezer", kind: "freezer", maxF: "0", active: true }), "forbidden");
-    await expectAppError(logReadings(db, cook, [{ checkpointId: well, tempF: "120" }], "AB"), "bad_request");
-    const r = await logReadings(db, cook, [
+    const freezer = await saveCheckpoint(db, cook, null, { name: "Freezer", kind: "freezer", maxF: "0", active: true });
+    await moveCheckpoint(db, cook, freezer, "up");
+    expect((await listCheckpoints(db, owner)).map((c) => c.name)).toEqual(["Walk-in cooler", "Freezer", "Hot well"]);
+    expect(await addCheckpoints(db, cook, "Finish table: Sliced tomatoes\n\nFinish table: Avocado\nWalk-in cooler", "cold_hold")).toBe(2);
+    const all = await listCheckpoints(db, owner);
+    expect(all.slice(3).map((c) => [c.station, c.name, c.minF, c.maxF])).toEqual([["Finish table", "Sliced tomatoes", "34.0", "40.0"], ["Finish table", "Avocado", "34.0", "40.0"]]);
+    for (const c of all.slice(3)) await saveCheckpoint(db, owner, c.id, { name: c.name, kind: c.kind, minF: "34", maxF: "40", active: false });
+    await expectAppError(logReadings(db, cook, 1, [{ checkpointId: cooler, tempF: "38" }], ""), "bad_request");
+    await expectAppError(logReadings(db, cook, 5, [{ checkpointId: cooler, tempF: "38" }], "AB"), "bad_request");
+    await expectAppError(logReadings(db, cook, 1, [{ checkpointId: well, tempF: "120" }], "AB"), "bad_request");
+    const r = await logReadings(db, cook, 2, [
       { checkpointId: cooler, tempF: "38" },
       { checkpointId: well, tempF: "120", correctiveAction: "Reheated to 165" },
     ], "AB");
     expect(r.map((x) => x.inRange)).toEqual([true, false]);
     const rows = await readingsForDate(db, owner, today);
     expect(rows).toHaveLength(2);
+    expect(rows.every((x) => x.r.round === 2)).toBe(true);
     expect(rows.find((x) => x.name === "Hot well")!.r.correctiveAction).toBe("Reheated to 165");
     expect(await listCheckpoints(db, other)).toHaveLength(0);
-    await expectAppError(logReadings(db, other, [{ checkpointId: cooler, tempF: "38" }], null), "not_found");
+    await expectAppError(logReadings(db, other, 1, [{ checkpointId: cooler, tempF: "38" }], "ZZ"), "not_found");
   });
 });
 
