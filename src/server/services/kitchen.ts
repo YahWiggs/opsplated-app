@@ -20,7 +20,11 @@ import {
 } from "@/db/schema";
 import { localDateTime } from "@/domain/calendar";
 import { D, sum } from "@/domain/money";
-import { calibrationPassed, clockLabel, forecastSales, KITCHEN_FEATURES, minutes, missedChecks, onRound, orderNeeded, shiftHours } from "@/domain/ops";
+import { POSITIONS, positionLabel, SHIFTS, shiftLabel, STARTER_CHECKLISTS } from "@/domain/checklistTemplates";
+import { calibrationPassed, clockLabel, forecastSales, KITCHEN_FEATURES, minutes, missedChecks, onRound, orderNeeded, parseCheckpointLine, shiftHours } from "@/domain/ops";
+
+const SHIFT_KEYS = SHIFTS.map((s) => s.key) as [string, ...string[]];
+const POSITION_KEYS = POSITIONS.map((p) => p.key) as [string, ...string[]];
 import { addDays } from "@/domain/sales/sales";
 import { LocationContext, can, requirePermission } from "../access";
 import { AppError } from "../errors";
@@ -46,9 +50,9 @@ import {
  * end-of-day report, kitchen alerts and the settings that hide what a store doesn't use.
  */
 
-const initialsOf = (raw: string | null | undefined, required = true) => {
-  const v = raw?.trim().slice(0, 8) || null;
-  if (required && !v) throw new AppError("bad_request", "Enter your initials.");
+const initialsOf = (raw: string | null | undefined, required = true, max = 8) => {
+  const v = raw?.trim().slice(0, max) || null;
+  if (required && !v) throw new AppError("bad_request", max > 8 ? "Enter your name or initials." : "Enter your initials.");
   return v;
 };
 
@@ -300,7 +304,9 @@ export async function saveChecklist(db: DbOrTx, ctx: LocationContext, id: string
   const v = parse(
     z.object({
       name: z.string().trim().min(1, "Name the checklist").max(60),
-      dueTime: z.preprocess((x) => (x === "" ? null : x), TIME.nullable()),
+      shift: z.preprocess((x) => (x === "" || x === undefined ? null : x), z.enum(SHIFT_KEYS).nullable()),
+      position: z.preprocess((x) => (x === "" || x === undefined ? null : x), z.enum(POSITION_KEYS).nullable()),
+      dueTime: z.preprocess((x) => (x === "" || x === undefined ? null : x), TIME.nullable()),
       active: z.boolean(),
     }),
     input,
@@ -321,17 +327,43 @@ export async function saveChecklist(db: DbOrTx, ctx: LocationContext, id: string
 export async function addChecklistTasks(db: DbOrTx, ctx: LocationContext, checklistId: string, text: string) {
   requirePermission(ctx, "ops:manage");
   await owned(db, checklists, checklistId, ctx, "Checklist");
-  const titles = text
+  const lines = text
     .split(/\r?\n/)
-    .map((l) => l.replace(/^[-*•\d.)\s]+/, "").trim())
-    .filter(Boolean)
+    .map((l) => parseCheckpointLine(l.replace(/^[-*•\d.)\s]+/, "")))
+    .filter((l): l is { station: string | null; name: string } => l !== null)
     .slice(0, 100);
-  if (titles.length === 0) throw new AppError("bad_request", "Put one task per line.");
+  if (lines.length === 0) throw new AppError("bad_request", "Put one task per line.");
   const [{ n }] = await db.select({ n: sql<number>`coalesce(max(${checklistTasks.sortOrder}) + 1, 0)::int` }).from(checklistTasks).where(eq(checklistTasks.checklistId, checklistId));
   await db.insert(checklistTasks).values(
-    titles.map((title, i) => ({ organizationId: ctx.organizationId, locationId: ctx.locationId, checklistId, title: title.slice(0, 160), sortOrder: n + i })),
+    lines.map((l, i) => ({
+      organizationId: ctx.organizationId,
+      locationId: ctx.locationId,
+      checklistId,
+      section: l.station?.slice(0, 40) ?? null,
+      title: l.name.slice(0, 160),
+      sortOrder: n + i,
+    })),
   );
-  return titles.length;
+  return lines.length;
+}
+
+/**
+ * Add the starter cleaning and stocking checklists for every shift and position.
+ * Lists whose name already exists are skipped, so loading twice adds nothing.
+ */
+export async function loadStarterChecklists(db: DbOrTx, ctx: LocationContext) {
+  requirePermission(ctx, "ops:manage");
+  const existing = new Set(
+    (await db.select({ name: checklists.name }).from(checklists).where(eq(checklists.locationId, ctx.locationId))).map((r) => r.name.toLowerCase()),
+  );
+  let added = 0;
+  for (const t of STARTER_CHECKLISTS) {
+    const name = t.position ? `${shiftLabel(t.shift)}: ${positionLabel(t.position)}` : `${shiftLabel(t.shift)} deep clean`;
+    if (existing.has(name.toLowerCase())) continue;
+    await saveChecklist(db, ctx, null, { name, shift: t.shift, position: t.position ?? "", dueTime: t.dueTime ?? "", active: true, tasks: t.tasks.join("\n") });
+    added++;
+  }
+  return added;
 }
 
 /** Take a task off its checklist. Past completions stay. */
@@ -374,7 +406,7 @@ export async function setTaskDone(db: DbOrTx, ctx: LocationContext, taskId: stri
   }
   await db
     .insert(checklistCompletions)
-    .values({ organizationId: ctx.organizationId, locationId: ctx.locationId, taskId, businessDate: today, initials: initialsOf(initials), doneBy: ctx.userId })
+    .values({ organizationId: ctx.organizationId, locationId: ctx.locationId, taskId, businessDate: today, initials: initialsOf(initials, true, 30), doneBy: ctx.userId })
     .onConflictDoNothing();
 }
 

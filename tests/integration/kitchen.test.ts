@@ -11,6 +11,7 @@ import {
   endOfDay,
   kitchenAlerts,
   listAvailability,
+  loadStarterChecklists,
   logCalibration,
   logEntries,
   orderSheet,
@@ -31,6 +32,7 @@ import {
 import { getKitchenSettings, listCheckpoints, locationToday, logReadings, saveCheckpoint, saveTempChecks } from "@/server/services/ops";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
 import { ALERT_KINDS } from "@/domain/ops";
+import { STARTER_CHECKLISTS } from "@/domain/checklistTemplates";
 import { addDays } from "@/domain/sales/sales";
 import { createUser, freshDb } from "./setup";
 
@@ -189,6 +191,25 @@ describe("checklists", () => {
   });
 });
 
+describe("starter checklists", () => {
+  it("loads lists for every shift and position once, with sections", async () => {
+    await expectAppError(loadStarterChecklists(db, cook), "forbidden");
+    const n = await loadStarterChecklists(db, owner);
+    expect(n).toBe(STARTER_CHECKLISTS.length);
+    expect(await loadStarterChecklists(db, owner)).toBe(0);
+    const lists = await checklistDay(db, owner, today);
+    const closeLine = lists.find((l) => l.list.name === "Close: Line / sandwich")!;
+    expect(closeLine.list.shift).toBe("close");
+    expect(closeLine.list.position).toBe("line");
+    expect(closeLine.tasks[0].task.section).toBe("Food safety");
+    await setTaskDone(db, cook, closeLine.tasks[0].task.id, true, "Sam Synthetic");
+    const again = (await checklistDay(db, owner, today)).find((l) => l.list.id === closeLine.list.id)!;
+    expect(again.tasks[0].done?.initials).toBe("Sam Synthetic");
+    expect(await checklistDay(db, other, today)).toHaveLength(0);
+    await expectAppError(saveChecklist(db, owner, null, { name: "Bad", shift: "night", active: true }), "bad_request");
+  });
+});
+
 describe("manager log and end of day", () => {
   it("keeps shift notes and a signed close-out", async () => {
     await addLogEntry(db, cook, { category: "maintenance", body: "Walk-in gasket torn", initials: "CK" });
@@ -206,7 +227,7 @@ describe("manager log and end of day", () => {
     expect(d.report?.signedAt).toBeTruthy();
     expect(d.log).toHaveLength(1);
     expect(d.checksTotal).toBe(3);
-    expect(d.checklists).toEqual([{ name: "Opening", done: 1, total: 3 }]);
+    expect(d.checklists[0]).toEqual({ name: "Opening", done: 1, total: 3 });
     expect((await endOfDay(db, other, today)).report).toBeNull();
 
     await deleteLogEntry(db, cook, entry.id);
