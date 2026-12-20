@@ -3,7 +3,9 @@ import Link from "next/link";
 import { Uploader } from "@/components/Uploader";
 import { StatusPill, shortDate } from "@/lib/format";
 import { can } from "@/server/access";
+import { DeleteRecordButton } from "@/components/DeleteRecordButton";
 import { listItemSalesImports } from "@/server/services/itemSales";
+import { canOfferSalesDelete } from "@/server/services/sales";
 import { requireLocationCtx } from "@/server/session";
 
 export const metadata: Metadata = { title: "Item sales" };
@@ -29,12 +31,24 @@ export default async function ItemSales({ params }: PageProps<"/l/[locationId]/s
       {imports.length === 0 ? <div className="card muted">No item sales yet.</div> : (
         <div className="tablewrap">
           <table>
-            <thead><tr><th>Dates</th><th>Status</th></tr></thead>
+            <thead><tr><th>Dates</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
               {imports.map((i) => (
                 <tr key={i.id}>
                   <td><Link href={`/l/${locationId}/sales/items/${i.id}`}>{shortDate(i.startDate)}{i.endDate !== i.startDate ? ` – ${shortDate(i.endDate)}` : ""}</Link></td>
                   <td><StatusPill status={i.status} /></td>
+                  <td>
+                    {canOfferSalesDelete(ctx, i.status, i.createdBy) && (
+                      <DeleteRecordButton
+                        kind="item-sales"
+                        locationId={locationId}
+                        id={i.id}
+                        label={`item sales for ${shortDate(i.startDate)}${i.endDate !== i.startDate ? ` – ${shortDate(i.endDate)}` : ""}`}
+                        approved={i.status === "approved"}
+                        compact
+                      />
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

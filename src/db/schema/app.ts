@@ -40,6 +40,7 @@ export const invoiceStatusEnum = pgEnum("invoice_status", [
   "posted",
   "failed",
   "duplicate",
+  "deleted",
 ]);
 export const jobStatusEnum = pgEnum("job_status", ["queued", "running", "succeeded", "failed", "dead"]);
 export const documentKindEnum = pgEnum("document_kind", ["invoice", "sales", "labor"]);
@@ -202,8 +203,10 @@ export const documents = pgTable(
       .notNull()
       .references(() => user.id),
     createdAt: created(),
+    /** Set when an upload whose records were posted is deleted; the row stays for the ledger history. */
+    deletedAt: ts("deleted_at"),
   },
-  (t) => [uniqueIndex("documents_loc_kind_hash_uq").on(t.locationId, t.kind, t.sha256)],
+  (t) => [uniqueIndex("documents_loc_kind_hash_uq").on(t.locationId, t.kind, t.sha256).where(sql`${t.deletedAt} is null`)],
 );
 
 export const importJobs = pgTable(

@@ -259,6 +259,31 @@ export async function approveItemSales(db: Db, ctx: LocationContext, id: string,
   }
 }
 
+/**
+ * Delete an item sales import and its uploaded file, at any status, so a mistake can
+ * be fixed by uploading the right file. Imports it replaced are not brought back.
+ * Approved or replaced imports, and other people's uploads, take a sales approver.
+ */
+export async function deleteItemSales(db: Db, storage: Storage, ctx: LocationContext, id: string) {
+  requirePermission(ctx, "sales:import");
+  const removed = await db.transaction(async (tx) => {
+    const imp = await getImport(tx, ctx, id, true);
+    if (imp.status === "approved" || imp.status === "replaced" || imp.createdBy !== ctx.userId) requirePermission(ctx, "sales:approve");
+    const [doc] = imp.documentId ? await tx.select().from(documents).where(eq(documents.id, imp.documentId)) : [];
+    await tx.delete(itemSalesImports).where(eq(itemSalesImports.id, imp.id)); // lines cascade
+    if (doc) await tx.delete(documents).where(eq(documents.id, doc.id));
+    await audit(tx, ctx, "item_sales.deleted", "item_sales_import", imp.id, {
+      status: imp.status,
+      startDate: imp.startDate,
+      endDate: imp.endDate,
+      fileName: doc?.originalName ?? null,
+      sha256: doc?.sha256 ?? null,
+    });
+    return { storageKey: doc?.storageKey ?? null };
+  });
+  if (removed.storageKey) await storage.delete(removed.storageKey).catch((e) => console.error("[storage] delete failed", removed.storageKey, e));
+}
+
 export async function rejectItemSales(db: Db, ctx: LocationContext, id: string) {
   requirePermission(ctx, "sales:approve");
   return db.transaction(async (tx) => {

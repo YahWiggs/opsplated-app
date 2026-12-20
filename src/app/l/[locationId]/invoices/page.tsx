@@ -75,7 +75,7 @@ export default async function Invoices({ params, searchParams }: PageProps<"/l/[
                   <td className="small muted">{r.fileName}</td>
                   <td>
                     {deletable.has(r.id) && (
-                      <DeleteUploadButton locationId={locationId} invoiceId={r.id} fileName={r.fileName} invoiceCount={r.fileInvoiceCount} compact />
+                      <DeleteUploadButton locationId={locationId} invoiceId={r.id} fileName={r.fileName} invoiceCount={r.fileInvoiceCount} posted={r.status === "posted" || r.status === "approved"} compact />
                     )}
                   </td>
                 </tr>

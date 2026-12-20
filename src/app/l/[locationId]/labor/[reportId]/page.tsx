@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { shortDate, StatusPill, usd } from "@/lib/format";
 import { can } from "@/server/access";
+import { DeleteRecordButton } from "@/components/DeleteRecordButton";
 import { getLaborReport } from "@/server/services/labor";
 import { requireLocationCtx } from "@/server/session";
 import { RateInput } from "../RateInput";
@@ -27,6 +28,16 @@ export default async function LaborReport({ params }: PageProps<"/l/[locationId]
       <div>
         <Link href={`/l/${locationId}/labor`} className="small">← Labor</Link>
         <h1>Labor {range(report.startDate, report.endDate)} <StatusPill status={report.status} /></h1>
+        {can(ctx.role, "labor:manage") && (
+          <DeleteRecordButton
+            kind="labor"
+            locationId={locationId}
+            id={report.id}
+            label="this labor report"
+            approved={report.status === "approved"}
+            redirectTo={`/l/${locationId}/labor`}
+          />
+        )}
       </div>
 
       <div className="cards">

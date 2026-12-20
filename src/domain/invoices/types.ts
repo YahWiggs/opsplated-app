@@ -70,6 +70,7 @@ export const INVOICE_STATUSES = [
   "posted",
   "failed",
   "duplicate",
+  "deleted",
 ] as const;
 export type InvoiceStatus = (typeof INVOICE_STATUSES)[number];
 
@@ -77,10 +78,11 @@ const TRANSITIONS: Record<InvoiceStatus, InvoiceStatus[]> = {
   uploaded: ["extracting", "duplicate", "failed"],
   extracting: ["needs_review", "duplicate", "failed"],
   needs_review: ["approved", "duplicate", "failed"],
-  approved: ["posted", "needs_review"],
-  posted: ["needs_review"], // reopen: posts reversals first
+  approved: ["posted", "needs_review", "deleted"],
+  posted: ["needs_review", "deleted"], // reopen or delete: both post reversals first
   failed: ["extracting"], // retry
   duplicate: ["needs_review"], // manager-approved exception
+  deleted: [], // kept only so the ledger rows it reversed still point somewhere
 };
 
 export function canTransition(from: InvoiceStatus, to: InvoiceStatus): boolean {

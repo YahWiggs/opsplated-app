@@ -2,7 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { StatusPill, shortDate } from "@/lib/format";
 import { can } from "@/server/access";
+import { DeleteRecordButton } from "@/components/DeleteRecordButton";
 import { getItemSalesImport } from "@/server/services/itemSales";
+import { canOfferSalesDelete } from "@/server/services/sales";
 import { listMenuItems, listModifiers } from "@/server/services/recipes";
 import { requireLocationCtx } from "@/server/session";
 import { ItemSalesActions, NameMapper } from "./ItemSalesReview";
@@ -39,7 +41,19 @@ export default async function ItemSalesImport({ params }: PageProps<"/l/[locatio
       <p className="small"><Link href={`/l/${locationId}/sales/items`}>← Item sales</Link></p>
       <div className="spread">
         <h1>Item sales {shortDate(imp.startDate)}{imp.endDate !== imp.startDate ? ` – ${shortDate(imp.endDate)}` : ""}</h1>
-        <StatusPill status={imp.status} />
+        <div className="row">
+          <StatusPill status={imp.status} />
+          {canOfferSalesDelete(ctx, imp.status, imp.createdBy) && (
+            <DeleteRecordButton
+              kind="item-sales"
+              locationId={locationId}
+              id={imp.id}
+              label="this item sales import"
+              approved={imp.status === "approved"}
+              redirectTo={`/l/${locationId}/sales/items`}
+            />
+          )}
+        </div>
       </div>
       <p className="small muted">
         {view.lineCount} rows · {rows.length} different items{unlinked ? ` · ${unlinked} not linked to a menu item` : ""}
