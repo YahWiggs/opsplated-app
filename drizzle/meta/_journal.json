@@ -71,6 +71,13 @@
       "when": 1797655800000,
       "tag": "0011_staff_pay_rates",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797724455417,
+      "tag": "0012_delete_uploads",
+      "breakpoints": true
     }
   ]
 }

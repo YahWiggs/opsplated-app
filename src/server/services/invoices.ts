@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import type { Db, DbOrTx } from "@/db/client";
 import {
@@ -48,7 +48,7 @@ export async function uploadInvoiceDocument(
     .select({ id: documents.id, invoiceId: invoices.id })
     .from(documents)
     .leftJoin(invoices, eq(invoices.documentId, documents.id))
-    .where(and(eq(documents.locationId, ctx.locationId), eq(documents.kind, "invoice"), eq(documents.sha256, sha256)));
+    .where(and(eq(documents.locationId, ctx.locationId), eq(documents.kind, "invoice"), eq(documents.sha256, sha256), isNull(documents.deletedAt)));
   if (existing) {
     throw new AppError("duplicate", "This exact file was already uploaded for this location.", { invoiceId: existing.invoiceId });
   }
@@ -188,7 +188,7 @@ async function findIdentityDuplicate(db: DbOrTx, locationId: string, identityKey
   const rows = await db
     .select({ id: invoices.id, status: invoices.status })
     .from(invoices)
-    .where(and(eq(invoices.locationId, locationId), eq(invoices.identityKey, identityKey), ne(invoices.id, excludeId)));
+    .where(and(eq(invoices.locationId, locationId), eq(invoices.identityKey, identityKey), ne(invoices.id, excludeId), ne(invoices.status, "deleted")));
   const hit = findDuplicate(
     { documentHash: "", identityKey },
     rows.filter((r) => r.status !== "duplicate").map((r) => ({ id: r.id, identityKey, documentHash: `-${r.id}`, status: r.status })),
@@ -205,14 +205,14 @@ async function loadInvoice(db: DbOrTx, ctx: LocationContext, invoiceId: string) 
   const [inv] = await db
     .select()
     .from(invoices)
-    .where(and(eq(invoices.id, invoiceId), eq(invoices.organizationId, ctx.organizationId), eq(invoices.locationId, ctx.locationId)));
+    .where(and(eq(invoices.id, invoiceId), eq(invoices.organizationId, ctx.organizationId), eq(invoices.locationId, ctx.locationId), ne(invoices.status, "deleted")));
   if (!inv) throw new AppError("not_found", "Invoice not found.");
   return inv;
 }
 
 export async function listInvoices(db: DbOrTx, ctx: LocationContext, opts: { status?: InvoiceStatus[]; limit?: number; offset?: number } = {}) {
   requirePermission(ctx, "location:read");
-  const where = [eq(invoices.organizationId, ctx.organizationId), eq(invoices.locationId, ctx.locationId)];
+  const where = [eq(invoices.organizationId, ctx.organizationId), eq(invoices.locationId, ctx.locationId), ne(invoices.status, "deleted")];
   if (opts.status?.length) where.push(inArray(invoices.status, opts.status));
   return db
     .select({
@@ -227,7 +227,7 @@ export async function listInvoices(db: DbOrTx, ctx: LocationContext, opts: { sta
       fileName: documents.originalName,
       uploadedBy: documents.uploadedBy,
       documentId: invoices.documentId,
-      fileInvoiceCount: sql<number>`(select count(*)::int from ${invoices} f where f.document_id = ${documents.id})`,
+      fileInvoiceCount: sql<number>`(select count(*)::int from ${invoices} f where f.document_id = ${documents.id} and f.status <> 'deleted')`,
     })
     .from(invoices)
     .innerJoin(documents, eq(documents.id, invoices.documentId))
@@ -251,7 +251,7 @@ export async function getInvoiceForReview(db: DbOrTx, storage: Storage, ctx: Loc
   const [{ fromSameFile }] = await db
     .select({ fromSameFile: sql<number>`count(*)::int` })
     .from(invoices)
-    .where(and(eq(invoices.documentId, inv.documentId), eq(invoices.locationId, ctx.locationId)));
+    .where(and(eq(invoices.documentId, inv.documentId), eq(invoices.locationId, ctx.locationId), ne(invoices.status, "deleted")));
   const vendorList = await db
     .select({ id: vendors.id, name: vendors.name })
     .from(vendors)
@@ -664,7 +664,7 @@ export async function reopenInvoice(db: Db, ctx: LocationContext, invoiceId: str
       .from(invoices)
       .where(and(eq(invoices.id, invoiceId), eq(invoices.organizationId, ctx.organizationId), eq(invoices.locationId, ctx.locationId)))
       .for("update");
-    if (!inv) throw new AppError("not_found", "Invoice not found.");
+    if (!inv || inv.status === "deleted") throw new AppError("not_found", "Invoice not found.");
     assertTransition(inv.status as InvoiceStatus, "needs_review");
     const prefix = `invoice:${inv.id}:v${inv.version}:`;
     const live = await tx
@@ -712,7 +712,9 @@ const LOCKED_STATUSES: InvoiceStatus[] = ["approved", "posted"];
 
 /** Whether the delete-upload control should be offered for this invoice (the server re-checks everything). */
 export function canOfferUploadDelete(ctx: LocationContext, status: InvoiceStatus, uploadedBy: string) {
-  if (LOCKED_STATUSES.includes(status) || status === "extracting") return false;
+  if (status === "extracting" || status === "deleted") return false;
+  // Approved invoices are on the books: deleting one posts reversals, so it takes an approver.
+  if (LOCKED_STATUSES.includes(status)) return can(ctx.role, "invoice:approve");
   return can(ctx.role, "invoice:review") || (can(ctx.role, "invoice:upload") && uploadedBy === ctx.userId);
 }
 
@@ -828,11 +830,18 @@ export async function rereadUntouchedDocuments(db: Db, ctx: LocationContext, rea
 }
 
 /**
- * Delete a mistaken upload: the file, every draft read from it, and its read jobs,
- * so it can simply be uploaded again. Refused once any invoice from the file has
- * been approved or posted (even if later reopened), because the ledgers reference
- * it; those are corrected by reopening instead. Reviewers may delete any upload;
- * people who can only upload may delete their own.
+ * Delete a mistaken upload: the file and every invoice read from it, so it can
+ * simply be uploaded again.
+ *
+ * While nothing from the file has ever been posted, the drafts, their read jobs
+ * and the file record are removed outright. Once an invoice from the file has been
+ * approved (even if later reopened), the ledgers reference it and are append-only:
+ * every live purchase posting and stock movement is reversed, its prices are taken
+ * out of price history, and the invoices and file record are kept but marked
+ * deleted, so they drop out of every list and total while the history stays whole.
+ *
+ * Reviewers may delete any upload that was never posted; people who can only
+ * upload may delete their own. Deleting a posted upload takes an approver.
  */
 export async function deleteInvoiceUpload(db: Db, storage: Storage, ctx: LocationContext, invoiceId: string) {
   requirePermission(ctx, "invoice:upload");
@@ -841,7 +850,7 @@ export async function deleteInvoiceUpload(db: Db, storage: Storage, ctx: Locatio
     const [doc] = await tx
       .select()
       .from(documents)
-      .where(and(eq(documents.id, inv.documentId), eq(documents.locationId, ctx.locationId)))
+      .where(and(eq(documents.id, inv.documentId), eq(documents.locationId, ctx.locationId), isNull(documents.deletedAt)))
       .for("update");
     if (!doc) throw new AppError("not_found", "Upload not found.");
     if (doc.uploadedBy !== ctx.userId) requirePermission(ctx, "invoice:review");
@@ -849,12 +858,9 @@ export async function deleteInvoiceUpload(db: Db, storage: Storage, ctx: Locatio
     const drafts = await tx
       .select()
       .from(invoices)
-      .where(and(eq(invoices.documentId, doc.id), eq(invoices.locationId, ctx.locationId)))
+      .where(and(eq(invoices.documentId, doc.id), eq(invoices.locationId, ctx.locationId), ne(invoices.status, "deleted")))
       .for("update");
     const ids = drafts.map((d) => d.id);
-    if (drafts.some((d) => LOCKED_STATUSES.includes(d.status))) {
-      throw new AppError("invalid_state", "An invoice from this file is approved, so the file can't be deleted. Reopen the invoice to correct it.");
-    }
     const [running] = await tx
       .select({ id: importJobs.id })
       .from(importJobs)
@@ -863,21 +869,88 @@ export async function deleteInvoiceUpload(db: Db, storage: Storage, ctx: Locatio
     if (running || drafts.some((d) => d.status === "extracting")) {
       throw new AppError("invalid_state", "This file is being read right now. Try again in a few seconds.");
     }
-    const [posted] = await tx.select({ id: purchasePostings.id }).from(purchasePostings).where(inArray(purchasePostings.invoiceId, ids)).limit(1);
-    if (posted) {
-      throw new AppError("invalid_state", "An invoice from this file was posted before, so its history must be kept. Edit and approve it again instead.");
+    const [posted] = ids.length
+      ? await tx.select({ id: purchasePostings.id }).from(purchasePostings).where(inArray(purchasePostings.invoiceId, ids)).limit(1)
+      : [];
+    const onBooks = !!posted || drafts.some((d) => LOCKED_STATUSES.includes(d.status));
+
+    // Anything flagged as a copy of these invoices is no longer a copy of anything.
+    if (ids.length) {
+      await tx.update(invoices).set({ duplicateOfId: null }).where(and(inArray(invoices.duplicateOfId, ids), eq(invoices.locationId, ctx.locationId)));
     }
 
-    await tx.update(invoices).set({ duplicateOfId: null }).where(and(inArray(invoices.duplicateOfId, ids), eq(invoices.locationId, ctx.locationId)));
-    await tx.delete(invoices).where(inArray(invoices.id, ids)); // lines cascade
-    await tx.delete(importJobs).where(eq(importJobs.documentId, doc.id));
-    await tx.delete(documents).where(eq(documents.id, doc.id));
-    await audit(tx, ctx, "invoice.upload_deleted", "document", doc.id, { fileName: doc.originalName, sha256: doc.sha256, drafts: ids.length });
+    if (!onBooks) {
+      if (ids.length) await tx.delete(invoices).where(inArray(invoices.id, ids)); // lines cascade
+      await tx.delete(importJobs).where(eq(importJobs.documentId, doc.id));
+      await tx.delete(documents).where(eq(documents.id, doc.id));
+      await audit(tx, ctx, "invoice.upload_deleted", "document", doc.id, { fileName: doc.originalName, sha256: doc.sha256, drafts: ids.length });
+      return { storageKey: doc.storageKey, drafts: ids.length, fileName: doc.originalName };
+    }
+
+    requirePermission(ctx, "invoice:approve");
+    const reversed = await reversePurchasePostings(tx, ctx, ids);
+    let stockReversed = 0;
+    for (const id of ids) stockReversed += await reverseMovements(tx, ctx, { prefix: `invoice:${id}:` });
+    const lineIds = (await tx.select({ id: invoiceLines.id }).from(invoiceLines).where(inArray(invoiceLines.invoiceId, ids))).map((l) => l.id);
+    for (let i = 0; i < lineIds.length; i += 500) await tx.delete(priceHistory).where(inArray(priceHistory.invoiceLineId, lineIds.slice(i, i + 500)));
+    for (const d of drafts) {
+      await tx
+        .update(invoices)
+        .set({ status: "deleted", identityKey: null, duplicateOfId: null, version: d.version + 1, updatedAt: new Date() })
+        .where(eq(invoices.id, d.id));
+    }
+    await tx.delete(importJobs).where(and(eq(importJobs.documentId, doc.id), ne(importJobs.status, "running")));
+    await tx.update(documents).set({ deletedAt: new Date() }).where(eq(documents.id, doc.id));
+    await audit(tx, ctx, "invoice.upload_deleted", "document", doc.id, {
+      fileName: doc.originalName,
+      sha256: doc.sha256,
+      drafts: ids.length,
+      postingsReversed: reversed,
+      stockReversed,
+      wasPosted: drafts.filter((d) => LOCKED_STATUSES.includes(d.status)).map((d) => d.id),
+    });
     return { storageKey: doc.storageKey, drafts: ids.length, fileName: doc.originalName };
   });
   // The database no longer points at the file; removing the object itself is best effort.
   await storage.delete(removed.storageKey).catch((e) => console.error("[storage] delete failed", removed.storageKey, e));
   return { drafts: removed.drafts, fileName: removed.fileName };
+}
+
+/** Post a reversal for every purchase posting of these invoices that has not been reversed yet. */
+async function reversePurchasePostings(tx: DbOrTx, ctx: LocationContext, invoiceIds: string[]) {
+  if (!invoiceIds.length) return 0;
+  const live = await tx
+    .select()
+    .from(purchasePostings)
+    .where(
+      and(
+        inArray(purchasePostings.invoiceId, invoiceIds),
+        eq(purchasePostings.organizationId, ctx.organizationId),
+        ne(purchasePostings.kind, "reversal"),
+        sql`not exists (select 1 from purchase_postings r where r.reversal_of_id = "purchase_postings"."id")`,
+      ),
+    );
+  if (!live.length) return 0;
+  await tx
+    .insert(purchasePostings)
+    .values(
+      live.map((p) => ({
+        organizationId: p.organizationId,
+        locationId: p.locationId,
+        invoiceId: p.invoiceId,
+        invoiceLineId: p.invoiceLineId,
+        vendorId: p.vendorId,
+        businessDate: p.businessDate,
+        category: p.category,
+        kind: "reversal" as const,
+        amount: D(p.amount).negated().toString(),
+        sourceKey: `reversal:${p.id}`,
+        reversalOfId: p.id,
+        postedBy: ctx.userId,
+      })),
+    )
+    .onConflictDoNothing({ target: purchasePostings.sourceKey });
+  return live.length;
 }
 
 /** Most invoices one bulk delete may name. */
