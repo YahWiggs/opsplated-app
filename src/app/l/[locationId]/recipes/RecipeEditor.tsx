@@ -21,9 +21,19 @@ interface Line {
 let k = 0;
 const blank = (): Line => ({ key: String(++k), ref: "", quantity: "", unit: "", usable: "100" });
 
-export function RecipeEditor({ locationId, choices, recipe, initial, today }: {
+export interface BookOption {
+  id: string;
+  name: string;
+}
+
+const NEW_BOOK = "__new";
+
+export function RecipeEditor({ locationId, choices, books, defaultBookId, recipe, initial, today }: {
   locationId: string;
   choices: Choice[];
+  /** Recipe books, newest first. The change is saved into the one picked. */
+  books: BookOption[];
+  defaultBookId?: string;
   /** Present when adding a version to an existing recipe. */
   recipe?: { id: string; name: string; kind: "menu" | "prep" };
   initial?: { yieldQuantity: string; yieldUnit: string; lines: { ref: string; quantity: string; unit: string; trimYield: string }[] };
@@ -33,6 +43,8 @@ export function RecipeEditor({ locationId, choices, recipe, initial, today }: {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<"menu" | "prep">(recipe?.kind ?? "menu");
   const [effectiveFrom, setEffectiveFrom] = useState(today);
+  const [bookId, setBookId] = useState(defaultBookId ?? books[0]?.id ?? NEW_BOOK);
+  const [newBook, setNewBook] = useState("");
   const [yieldQuantity, setYieldQuantity] = useState(initial ? String(Number(initial.yieldQuantity)) : "1");
   const [yieldUnit, setYieldUnit] = useState(initial?.yieldUnit ?? "portion");
   const [lines, setLines] = useState<Line[]>(
@@ -53,7 +65,9 @@ export function RecipeEditor({ locationId, choices, recipe, initial, today }: {
   function submit() {
     setError(null);
     setOk(null);
+    if (bookId === NEW_BOOK && !newBook.trim()) return setError("Name the new recipe book, such as \"Q1 menu changes\".");
     const payload = {
+      book: bookId === NEW_BOOK ? { newName: newBook } : { id: bookId },
       effectiveFrom,
       yieldQuantity,
       yieldUnit,
@@ -95,6 +109,14 @@ export function RecipeEditor({ locationId, choices, recipe, initial, today }: {
           </>
         )}
         <label className="field">Starts on<input type="date" value={effectiveFrom} onChange={(e) => setEffectiveFrom(e.target.value)} /></label>
+        <label className="field">
+          Recipe book
+          <select value={bookId} onChange={(e) => setBookId(e.target.value)}>
+            {books.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+            <option value={NEW_BOOK}>New book…</option>
+          </select>
+        </label>
+        {bookId === NEW_BOOK && <label className="field">New book name<input value={newBook} onChange={(e) => setNewBook(e.target.value)} placeholder="Q1 menu changes" maxLength={120} /></label>}
         <div className="row" style={{ alignItems: "end" }}>
           <label className="field" style={{ width: 100 }}>Makes<input inputMode="decimal" value={yieldQuantity} onChange={(e) => setYieldQuantity(e.target.value)} /></label>
           <label className="field" style={{ width: 120 }}>
