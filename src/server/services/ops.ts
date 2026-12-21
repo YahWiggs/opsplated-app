@@ -4,6 +4,13 @@ import { z } from "zod";
 import type { DbOrTx } from "@/db/client";
 import {
   budgetItems,
+  ingredients,
+  itemSalesImports,
+  itemSalesLines,
+  menuItems,
+  modifierLines,
+  modifiers,
+  recipes,
   employeeRequests,
   kitchenSettings,
   locations,
@@ -21,6 +28,9 @@ import { businessDate, dayOfWeek, startOfWeek } from "@/domain/calendar";
 import { parseAmount } from "@/domain/money";
 import { DEFAULT_TEMP_CHECKS, MAX_TEMP_CHECKS, parseCheckpointLine, TEMP_DEFAULTS, TempCheck, tempInRange } from "@/domain/ops";
 import { addDays } from "@/domain/sales/sales";
+import { CountAt, CoverSettings, estimatePrep, HISTORY_WEEKS, nodeUsageByDate, PrepEstimate, sourceConversion } from "@/domain/inventory/prepEstimate";
+import type { ItemSaleRow } from "@/domain/inventory/recipes";
+import { loadRecipeBook, resolvePosNames } from "./recipes";
 import { audit, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
 
@@ -71,13 +81,22 @@ export async function getKitchenSettings(db: DbOrTx, ctx: LocationContext) {
     lateAfterMinutes: row?.lateAfterMinutes ?? 60,
     hidden: new Set(row?.hiddenFeatures ?? []),
     muted: new Set(row?.mutedAlerts ?? []),
+    prep: {
+      countAt: (row?.prepCountAt ?? "open") as CountAt,
+      coverUntil: row?.prepCoverUntil ?? "14:00",
+      coverShare: row?.prepCoverShare ?? 60,
+      cushionPct: row?.prepCushionPct ?? 10,
+    },
   };
 }
 
 export async function upsertKitchenSettings(
   db: DbOrTx,
   ctx: LocationContext,
-  values: Partial<Pick<typeof kitchenSettings.$inferInsert, "tempChecks" | "lateAfterMinutes" | "hiddenFeatures" | "mutedAlerts">>,
+  values: Partial<Pick<
+      typeof kitchenSettings.$inferInsert,
+      "tempChecks" | "lateAfterMinutes" | "hiddenFeatures" | "mutedAlerts" | "prepCountAt" | "prepCoverUntil" | "prepCoverShare" | "prepCushionPct"
+    >>,
 ) {
   requirePermission(ctx, "ops:manage");
   await db
@@ -510,7 +529,43 @@ export async function listPrepItems(db: DbOrTx, ctx: LocationContext, includeIna
   return includeInactive ? rows : rows.filter((r) => r.active);
 }
 
-export async function savePrepItem(db: DbOrTx, ctx: LocationContext, id: string | null, input: Record<string, unknown> & { pars: unknown[] }) {
+/**
+ * Parse what a prep item is estimated from: "i:<id>" (ingredient), "r:<id>" (prep recipe),
+ * "m:<id>" (menu item) or blank for fixed pars, plus how much of it one prep unit holds.
+ */
+async function prepSource(db: DbOrTx, ctx: LocationContext, raw: unknown, perUnitQty: unknown, perUnitUnit: unknown, prepUnit: string) {
+  const none = { ingredientId: null, recipeId: null, menuItemId: null, perUnitQuantity: null, perUnitUnit: null };
+  if (raw === undefined || raw === null || raw === "") return none;
+  const m = typeof raw === "string" ? /^([irm]):([0-9a-f-]{36})$/i.exec(raw) : null;
+  if (!m) throw new AppError("bad_request", "Pick what this item is estimated from.");
+  const [, kind, sourceId] = m;
+  const table = kind === "i" ? ingredients : kind === "r" ? recipes : menuItems;
+  const [found] = await db.select({ id: table.id }).from(table).where(and(eq(table.id, sourceId), eq(table.organizationId, ctx.organizationId)));
+  if (!found) throw new AppError("not_found", "That ingredient, recipe or menu item was not found.");
+  const qty = amount(perUnitQty, "the amount in one prep unit", { min: 0 });
+  if (qty !== null && Number(qty) <= 0) throw new AppError("bad_request", "The amount in one prep unit must be more than zero.");
+  const unit = typeof perUnitUnit === "string" && perUnitUnit.trim() && kind !== "m" ? perUnitUnit.trim().slice(0, 30) : null;
+  const values = {
+    ...none,
+    ingredientId: kind === "i" ? sourceId : null,
+    recipeId: kind === "r" ? sourceId : null,
+    menuItemId: kind === "m" ? sourceId : null,
+    perUnitQuantity: qty,
+    perUnitUnit: unit,
+  };
+  const book = await loadRecipeBook(db, ctx);
+  const { today } = await locationToday(db, ctx);
+  const conv = sourceConversion({ ...values, unit: prepUnit }, book, today);
+  if (conv && !conv.ok) throw new AppError("bad_request", conv.error);
+  return values;
+}
+
+export async function savePrepItem(
+  db: DbOrTx,
+  ctx: LocationContext,
+  id: string | null,
+  input: Record<string, unknown> & { pars: unknown[]; source?: unknown; perUnitQuantity?: unknown; perUnitUnit?: unknown },
+) {
   requirePermission(ctx, "ops:manage");
   const v = parse(
     z.object({
@@ -527,19 +582,67 @@ export async function savePrepItem(db: DbOrTx, ctx: LocationContext, id: string 
   // A blank day uses the day before it, so entering only Sunday sets every day.
   const pars: string[] = [];
   input.pars.forEach((p, i) => pars.push(amount(p, "the par", { min: 0 }) ?? (i === 0 ? first : pars[i - 1])));
+  const source = await prepSource(db, ctx, input.source, input.perUnitQuantity, input.perUnitUnit, v.unit);
   if (id) {
     await owned(db, prepItems, id, ctx, "Prep item");
-    await db.update(prepItems).set({ ...v, pars, updatedAt: new Date() }).where(eq(prepItems.id, id));
+    await db.update(prepItems).set({ ...v, ...source, pars, updatedAt: new Date() }).where(eq(prepItems.id, id));
     return id;
   }
   const [row] = await db
     .insert(prepItems)
-    .values({ ...v, pars, organizationId: ctx.organizationId, locationId: ctx.locationId, sortOrder: 0 })
+    .values({ ...v, ...source, pars, organizationId: ctx.organizationId, locationId: ctx.locationId, sortOrder: 0 })
     .returning({ id: prepItems.id });
   return row.id;
 }
 
-/** The prep chart for a date: every active item with that weekday's par and any saved progress. */
+/**
+ * Estimates for linked prep items prepped on `date`, from per-day item sales of the
+ * past six weeks. Items that are not linked get no entry.
+ */
+export async function prepEstimates(db: DbOrTx, ctx: LocationContext, date: string, items: (typeof prepItems.$inferSelect)[], settings: CoverSettings) {
+  const out = new Map<string, PrepEstimate>();
+  const linked = items.filter((i) => i.ingredientId || i.recipeId || i.menuItemId);
+  if (!linked.length) return out;
+  const from = addDays(date, -7 * HISTORY_WEEKS);
+  const to = addDays(date, -1);
+  const lines = await db
+    .select({ businessDate: itemSalesLines.businessDate, alias: itemSalesLines.alias, rawName: itemSalesLines.rawName, quantity: itemSalesLines.quantity, preparedVoids: itemSalesLines.preparedVoids })
+    .from(itemSalesLines)
+    .innerJoin(itemSalesImports, eq(itemSalesImports.id, itemSalesLines.importId))
+    .where(
+      and(
+        eq(itemSalesLines.locationId, ctx.locationId),
+        eq(itemSalesImports.active, true),
+        gte(itemSalesLines.businessDate, from),
+        lte(itemSalesLines.businessDate, to),
+      ),
+    );
+  const names = await resolvePosNames(db, ctx);
+  const rows: ItemSaleRow[] = [];
+  for (const l of lines) {
+    const t = names.get(l.alias);
+    if (!l.businessDate || t?.ignored) continue;
+    rows.push({ businessDate: l.businessDate, menuItemId: t?.menuItemId ?? null, modifierId: t?.modifierId ?? null, rawName: l.rawName, quantity: l.quantity, preparedVoids: l.preparedVoids });
+  }
+  const book = await loadRecipeBook(db, ctx);
+  const items_ = await db.select({ id: menuItems.id, recipeId: menuItems.recipeId }).from(menuItems).where(eq(menuItems.organizationId, ctx.organizationId));
+  const mods = await db.select().from(modifiers).where(eq(modifiers.organizationId, ctx.organizationId));
+  const mlines = mods.length ? await db.select().from(modifierLines).where(inArray(modifierLines.modifierId, mods.map((m) => m.id))) : [];
+  const usage = nodeUsageByDate(
+    rows,
+    book,
+    new Map(items_.map((i) => [i.id, i])),
+    new Map(mods.map((m) => [m.id, { id: m.id, lines: mlines.filter((l) => l.modifierId === m.id) }])),
+  );
+  for (const item of linked) out.set(item.id, estimatePrep(sourceConversion(item, book, date), date, usage, settings));
+  return out;
+}
+
+/**
+ * The prep chart for a date: every active item with the amount to have ready and any saved
+ * progress. Linked items with sales history use the estimate; the rest use that weekday's par.
+ * Past days keep the amount saved with them.
+ */
 export async function prepChart(db: DbOrTx, ctx: LocationContext, date: string) {
   const items = await listPrepItems(db, ctx);
   const entries = items.length
@@ -548,11 +651,39 @@ export async function prepChart(db: DbOrTx, ctx: LocationContext, date: string) 
         .from(prepEntries)
         .where(and(eq(prepEntries.locationId, ctx.locationId), eq(prepEntries.businessDate, date), inArray(prepEntries.prepItemId, items.map((i) => i.id))))
     : [];
+  const { today } = await locationToday(db, ctx);
+  const { prep } = await getKitchenSettings(db, ctx);
+  const estimates = date >= today ? await prepEstimates(db, ctx, date, items, prep) : new Map<string, PrepEstimate>();
   const dow = dayOfWeek(date);
   return items.map((item) => {
     const e = entries.find((x) => x.prepItemId === item.id);
-    return { item, par: e?.par ?? item.pars[dow], onHand: e?.onHand ?? null, prepped: e?.prepped ?? null, done: e?.done ?? false, initials: e?.initials ?? null };
+    const estimate = estimates.get(item.id) ?? null;
+    const par = estimate?.need ? estimate.need.toFixed(6) : (e?.par ?? item.pars[dow]);
+    return {
+      item,
+      par,
+      parSource: (estimate?.need ? "estimate" : e ? "saved" : "par") as "estimate" | "saved" | "par",
+      estimate,
+      onHand: e?.onHand ?? null,
+      prepped: e?.prepped ?? null,
+      done: e?.done ?? false,
+      initials: e?.initials ?? null,
+    };
   });
+}
+
+/** Save how prep estimates are worked out for this location. */
+export async function savePrepSettings(db: DbOrTx, ctx: LocationContext, input: Record<string, unknown>) {
+  const v = parse(
+    z.object({
+      countAt: z.enum(["open", "after_lunch", "close"]),
+      coverUntil: TIME,
+      coverShare: z.coerce.number({ message: "Enter a percent" }).int("Use a whole percent").min(0).max(100),
+      cushionPct: z.coerce.number({ message: "Enter a percent" }).int("Use a whole percent").min(0).max(100),
+    }),
+    input,
+  );
+  await upsertKitchenSettings(db, ctx, { prepCountAt: v.countAt, prepCoverUntil: v.coverUntil, prepCoverShare: v.coverShare, prepCushionPct: v.cushionPct });
 }
 
 export interface PrepLineInput {
@@ -573,10 +704,10 @@ export async function savePrepChart(db: DbOrTx, ctx: LocationContext, date: stri
     const prepped = amount(l.prepped, `prepped for ${row.item.name}`, { min: 0 });
     const changed = onHand !== row.onHand || prepped !== row.prepped || l.done !== row.done;
     if (!changed) continue;
-    const values = { onHand, prepped, done: l.done, initials: l.done ? initials?.trim().slice(0, 8) || row.initials : row.initials, updatedBy: ctx.userId, updatedAt: new Date() };
+    const values = { par: row.par, onHand, prepped, done: l.done, initials: l.done ? initials?.trim().slice(0, 8) || row.initials : row.initials, updatedBy: ctx.userId, updatedAt: new Date() };
     await db
       .insert(prepEntries)
-      .values({ organizationId: ctx.organizationId, locationId: ctx.locationId, prepItemId: row.item.id, businessDate: date, par: row.par, ...values })
+      .values({ organizationId: ctx.organizationId, locationId: ctx.locationId, prepItemId: row.item.id, businessDate: date, ...values })
       .onConflictDoUpdate({ target: [prepEntries.prepItemId, prepEntries.businessDate], set: values });
   }
 }
@@ -667,4 +798,20 @@ export async function nonFoodSpendYtd(db: DbOrTx, ctx: LocationContext, today: s
     .groupBy(purchasePostings.category, vendors.name)
     .orderBy(desc(sql`sum(${purchasePostings.amount})`));
   return rows.filter((r) => Number(r.amount) !== 0);
+}
+
+/** What a manager can link a prep item to: ingredients, prep recipes and menu items, by name. */
+export async function prepSourceOptions(db: DbOrTx, ctx: LocationContext) {
+  requirePermission(ctx, "ops:manage");
+  const org = ctx.organizationId;
+  const [ings, recs, items] = await Promise.all([
+    db.select({ id: ingredients.id, name: ingredients.name, baseUnit: ingredients.baseUnit }).from(ingredients).where(and(eq(ingredients.organizationId, org), eq(ingredients.active, true))).orderBy(asc(ingredients.name)),
+    db.select({ id: recipes.id, name: recipes.name }).from(recipes).where(and(eq(recipes.organizationId, org), eq(recipes.active, true), eq(recipes.kind, "prep"))).orderBy(asc(recipes.name)),
+    db.select({ id: menuItems.id, name: menuItems.name }).from(menuItems).where(and(eq(menuItems.organizationId, org), eq(menuItems.active, true))).orderBy(asc(menuItems.name)),
+  ]);
+  return {
+    ingredients: ings.map((i) => ({ value: `i:${i.id}`, label: i.name, unit: i.baseUnit as string })),
+    recipes: recs.map((r) => ({ value: `r:${r.id}`, label: r.name, unit: "" })),
+    menuItems: items.map((m) => ({ value: `m:${m.id}`, label: m.name, unit: "sold" })),
+  };
 }

@@ -13,6 +13,7 @@ import {
   saveCheckpoint,
   savePrepChart,
   savePrepItem,
+  savePrepSettings,
   saveShift,
   submitRequest,
   getKitchenSettings,
@@ -159,8 +160,18 @@ export async function savePrepItemAction(locationId: string, id: string | null, 
       shelfLifeDays: str(f, "shelfLifeDays"),
       active: id ? f.get("active") === "on" : true,
       pars: f.getAll("par").map(String),
+      source: str(f, "source"),
+      perUnitQuantity: str(f, "perUnitQuantity"),
+      perUnitUnit: str(f, "perUnitUnit"),
     });
     return id ? "Saved." : `Added ${str(f, "name").trim()}.`;
+  });
+}
+
+export async function savePrepSettingsAction(locationId: string, _p: unknown, f: FormData) {
+  return run(locationId, async ({ db, ctx }) => {
+    await savePrepSettings(db, ctx, { countAt: str(f, "countAt"), coverUntil: str(f, "coverUntil"), coverShare: str(f, "coverShare"), cushionPct: str(f, "cushionPct") });
+    return "Estimate settings saved.";
   });
 }
 
