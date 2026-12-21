@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Db, DbOrTx } from "@/db/client";
 import { ingredients, menuItems, prepSheetLines, prepSheets, recipes } from "@/db/schema";
-import { buildPrepSheet, HISTORY_WEEKS, SheetNode, toMake } from "@/domain/inventory/prepEstimate";
+import { buildPrepSheet, HISTORY_WEEKS, PREP_GROUPS, prepGroup, SheetNode, toMake } from "@/domain/inventory/prepEstimate";
 import { versionOn } from "@/domain/inventory/recipes";
 import { defaultDisplayUnit, normalizeUnit, toBase } from "@/domain/inventory/units";
 import { D, ZERO } from "@/domain/money";
@@ -19,8 +19,6 @@ import { salesNodeUsage } from "./recipes";
  * and Continue works out what to make. Items left blank are skipped.
  */
 
-const CATEGORY_LABEL: Record<string, string> = { food: "Food", beverage: "Beverages" };
-
 /** Everything that can go on a prep sheet, in the unit it is counted in. */
 async function sheetNodes(db: DbOrTx, ctx: LocationContext, date: string, soldKeys: Set<string>, book: Awaited<ReturnType<typeof salesNodeUsage>>["book"]): Promise<SheetNode[]> {
   const org = ctx.organizationId;
@@ -35,7 +33,7 @@ async function sheetNodes(db: DbOrTx, ctx: LocationContext, date: string, soldKe
     const unit = i.displayUnit ? normalizeUnit(i.displayUnit) : defaultDisplayUnit(i.baseUnit);
     const per = toBase(1, unit, book.ingredients.get(i.id) ?? { baseUnit: i.baseUnit });
     if (!per.ok || per.value.lte(0)) continue;
-    nodes.push({ key: `i:${i.id}`, name: i.name, group: i.storageArea?.trim() || CATEGORY_LABEL[i.category] || "Other", unit, perUnit: per.value, whole: i.baseUnit === "each" && unit === "each" });
+    nodes.push({ key: `i:${i.id}`, name: i.name, group: prepGroup(i.name), unit, perUnit: per.value, whole: i.baseUnit === "each" && unit === "each" });
   }
   // Prep recipes made ahead (dough, buns, chicken salad, tea). Ones that yield a portion are
   // sandwich builds and catering trays made to order, so they stay off the sheet.
@@ -44,12 +42,12 @@ async function sheetNodes(db: DbOrTx, ctx: LocationContext, date: string, soldKe
     if (!v) continue;
     const unit = normalizeUnit(v.yieldUnit);
     if (unit === "portion") continue;
-    nodes.push({ key: `r:${r.id}`, name: r.name, group: "Prep recipes", unit, perUnit: D(1), whole: unit === "each" });
+    nodes.push({ key: `r:${r.id}`, name: r.name, group: prepGroup(r.name), unit, perUnit: D(1), whole: unit === "each" });
   }
   // Items sold as is (cookies, Cinnabons): menu items without a recipe that sold recently.
   for (const m of items) {
     if (m.recipeId || !soldKeys.has(`m:${m.id}`)) continue;
-    nodes.push({ key: `m:${m.id}`, name: m.name, group: "Sold as is", unit: "each", perUnit: D(1), whole: true });
+    nodes.push({ key: `m:${m.id}`, name: m.name, group: prepGroup(m.name), unit: "each", perUnit: D(1), whole: true });
   }
   return nodes;
 }
@@ -61,9 +59,10 @@ export async function getPrepSheet(db: DbOrTx, ctx: LocationContext, date: strin
   return { sheet, lines };
 }
 
-/** Group order: prep recipes first, then ingredient groups A–Z, then items sold as is. */
+/** Section order: bread, desserts, meat, then everything else. */
 function groupRank(g: string) {
-  return g === "Prep recipes" ? 0 : g === "Sold as is" ? 2 : 1;
+  const i = (PREP_GROUPS as readonly string[]).indexOf(g);
+  return i < 0 ? PREP_GROUPS.length : i;
 }
 
 /**
