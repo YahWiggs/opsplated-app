@@ -33,7 +33,8 @@ export default async function More({ params }: PageProps<"/l/[locationId]/more">
     a.labor && <Link key="t" href={`${base}/tips`}>Tip tracker</Link>,
   ].filter(Boolean);
   const kitchen = [
-    ...KITCHEN_TABS.filter((t) => manage || can(ctx, kitchenPermission(t))).map((t) => <Link key={t} href={`${base}/kitchen/${t}`}>{KITCHEN_LINKS[t]}</Link>),
+    ...KITCHEN_TABS.filter((t) => manage || can(ctx, kitchenPermission(t))).map((t) => <Link key={t} href={t === "schedule" ? `${base}/schedule` : t === "requests" ? `${base}/schedule/requests` : `${base}/kitchen/${t}`}>{KITCHEN_LINKS[t]}</Link>),
+    manage && <Link key="emp" href={`${base}/schedule/employees`}>Employees</Link>,
     a.reports && <Link key="f" href={`${base}/kitchen/forecast`}>Sales forecast</Link>,
     manage && <Link key="e" href={`${base}/kitchen/eod`}>End of day</Link>,
     a.reports && <Link key="b" href={`${base}/kitchen/budget`}>Budget and upcoming expenses</Link>,

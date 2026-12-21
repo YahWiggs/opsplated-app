@@ -1,9 +1,7 @@
 "use server";
 import {
-  copyPreviousWeek,
   decideRequest,
   deleteBudgetItem,
-  deleteShift,
   deleteWaste,
   logReadings,
   addCheckpoints,
@@ -12,7 +10,6 @@ import {
   saveBudgetItem,
   saveCheckpoint,
   savePrepSettings,
-  saveShift,
   submitRequest,
   getKitchenSettings,
   withdrawRequest,
@@ -63,41 +60,6 @@ export async function moveCheckpointAction(locationId: string, id: string, direc
   return run(locationId, async ({ db, ctx }) => {
     await moveCheckpoint(db, ctx, id, direction);
     return "Moved.";
-  });
-}
-
-// Schedule -------------------------------------------------------------------
-
-function shiftFrom(f: FormData) {
-  return {
-    employeeName: str(f, "employeeName"),
-    position: str(f, "position"),
-    shiftDate: str(f, "shiftDate"),
-    startTime: str(f, "startTime"),
-    endTime: str(f, "endTime"),
-    breakMinutes: str(f, "breakMinutes") || "0",
-    notes: str(f, "notes"),
-  };
-}
-
-export async function saveShiftAction(locationId: string, id: string | null, _p: unknown, f: FormData) {
-  return run(locationId, async ({ db, ctx }) => {
-    await saveShift(db, ctx, id, shiftFrom(f));
-    return id ? "Shift saved." : `Added a shift for ${str(f, "employeeName").trim()}.`;
-  });
-}
-
-export async function deleteShiftAction(locationId: string, id: string) {
-  return run(locationId, async ({ db, ctx }) => {
-    await deleteShift(db, ctx, id);
-    return "Shift deleted.";
-  });
-}
-
-export async function copyWeekAction(locationId: string, weekStart: string) {
-  return run(locationId, async ({ db, ctx }) => {
-    const n = await copyPreviousWeek(db, ctx, weekStart);
-    return `Copied ${n} shift${n === 1 ? "" : "s"} from last week.`;
   });
 }
 

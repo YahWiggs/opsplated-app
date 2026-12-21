@@ -27,6 +27,12 @@ export const tipPoolKindEnum = pgEnum("tip_pool_kind", ["in_store", "catering"])
 export const tipSplitMethodEnum = pgEnum("tip_split_method", ["hours", "even", "custom"]);
 export const tipPoolStatusEnum = pgEnum("tip_pool_status", ["open", "paid"]);
 
+export interface StaffJob {
+  position: string;
+  /** Hourly rate for this position. Null means their base rate. */
+  rate: string | null;
+}
+
 /** People who work at a location. Not app users: most staff never sign in. */
 export const staffMembers = pgTable(
   "staff_members",
@@ -38,6 +44,17 @@ export const staffMembers = pgTable(
     jobTitle: text("job_title"),
     /** Base hourly pay. Used to work out labor cost when a labor file has hours but no pay. */
     hourlyRate: money("hourly_rate"),
+    /** Other positions this person can work, each with its own rate when it pays differently. */
+    jobs: jsonb("jobs").$type<StaffJob[]>().notNull().default([]),
+    phone: text("phone"),
+    email: text("email"),
+    hireDate: date("hire_date"),
+    /** Hours a week they want at least / can work at most. The schedule warns outside these. */
+    minHoursWeek: numeric("min_hours_week", { precision: 5, scale: 2 }),
+    maxHoursWeek: numeric("max_hours_week", { precision: 5, scale: 2 }),
+    maxDaysWeek: integer("max_days_week"),
+    /** Manager-only notes ("closes Fridays only", "training on grill"). */
+    notes: text("notes"),
     active: boolean("active").notNull().default(true),
     createdAt: created(),
     updatedAt: updated(),

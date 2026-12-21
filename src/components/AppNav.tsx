@@ -23,6 +23,7 @@ export function AppNav({ locationId, locations, access: a }: Props) {
     { href: inventoryHref, label: "Inventory", show: a.inventory },
     { href: `${base}/recipes`, label: "Recipes", show: a.recipes },
     { href: `${base}/kitchen`, label: "Kitchen", show: a.kitchen },
+    { href: `${base}/schedule`, label: "Schedule", show: a.schedule },
     { href: `${base}/labor`, label: "Labor", show: a.labor },
     { href: `${base}/tips`, label: "Tips", show: a.labor },
     { href: `${base}/reports`, label: "Reports", show: a.reports },
@@ -60,6 +61,7 @@ export function AppNav({ locationId, locations, access: a }: Props) {
       <nav className="bottomnav" aria-label="Main">
         <Link href={base} aria-current={current(base, true)}>{a.overview ? "Overview" : "Home"}</Link>
         {a.temps && <Link href={`${base}/kitchen/temps`} aria-current={current(`${base}/kitchen/temps`)}>Temps</Link>}
+        {a.schedule && <Link href={`${base}/schedule`} aria-current={current(`${base}/schedule`)}>Schedule</Link>}
         {a.invoiceUpload && <Link href={`${base}/invoices`} aria-current={current(`${base}/invoices`)}>Upload</Link>}
         {a.count && <Link href={`${base}/inventory/counts`} aria-current={current(`${base}/inventory`)}>Count</Link>}
         <Link href={`${base}/more`} aria-current={current(`${base}/more`)}>More</Link>
