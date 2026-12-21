@@ -1,0 +1,1 @@
+ALTER TABLE "kitchen_settings" ADD COLUMN "prep_hidden" text[] DEFAULT '{}' NOT NULL;

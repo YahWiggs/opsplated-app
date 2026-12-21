@@ -110,6 +110,7 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
           {date !== today && <Link className="btn small secondary" href="?">Today</Link>}
           {date < tomorrow && <Link className="btn small secondary" href={`?date=${addDays(date, 1)}`}>Next day →</Link>}
           {found && <Link className="btn small secondary" href={`?date=${date}&print=1`}>Print</Link>}
+          {manage && <Link className="btn small secondary" href={`${base}/prep/items`}>Choose items</Link>}
         </div>
       </div>
 
@@ -162,6 +163,7 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
         <>
           <h2>Estimate settings</h2>
           <PrepSettingsForm action={savePrepSettingsAction.bind(null, locationId)} initial={settings.prep} />
+          <p className="small muted"><Link href={`${base}/prep/items`}>Choose which items are on the prep sheet</Link>.</p>
           <p className="small muted">Items come from your recipes: food ingredients, prep recipes (not builds that make one portion to order) and items sold as is, such as cookies. Item sales must be imported by day for the estimates to work.</p>
         </>
       )}

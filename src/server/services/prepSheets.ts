@@ -8,7 +8,7 @@ import { D, ZERO } from "@/domain/money";
 import { addDays } from "@/domain/sales/sales";
 import { LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
-import { amount, DATE, getKitchenSettings, locationToday, parse } from "./ops";
+import { amount, DATE, getKitchenSettings, locationToday, parse, upsertKitchenSettings } from "./ops";
 import { salesNodeUsage } from "./recipes";
 
 /**
@@ -69,16 +69,52 @@ function groupRank(g: string) {
  * Create (or refresh) the prep sheet for a day. Refreshing recalculates every need from the
  * latest sales and settings and keeps the counts already entered.
  */
+/** Every item that could go on a prep sheet for a date, with the sales usage behind it. */
+async function candidates(db: DbOrTx, ctx: LocationContext, date: string) {
+  const { usage, book } = await salesNodeUsage(db, ctx, addDays(date, -7 * HISTORY_WEEKS), addDays(date, -1));
+  const sold = new Set<string>();
+  for (const day of usage.values()) for (const k of day.keys()) if (k.startsWith("m:")) sold.add(k);
+  const nodes = await sheetNodes(db, ctx, date, sold, book);
+  nodes.sort((a, b) => groupRank(prepGroup(a.name)) - groupRank(prepGroup(b.name)) || a.name.localeCompare(b.name));
+  return { nodes, usage };
+}
+
+/** For managers: every item that can be on the prep sheet, and whether it is on it. */
+export async function prepSheetItems(db: DbOrTx, ctx: LocationContext) {
+  requirePermission(ctx, "ops:manage");
+  const { today } = await locationToday(db, ctx);
+  const [{ nodes }, { prep }] = await Promise.all([candidates(db, ctx, today), getKitchenSettings(db, ctx)]);
+  return nodes.map((n) => ({ key: n.key, name: n.name, group: n.group, unit: n.unit, shown: !prep.hidden.has(n.key) }));
+}
+
+/**
+ * Choose which items show on the prep sheet. `listed` is every item the manager saw and
+ * `shown` the ones left ticked; items not listed (added to recipes later) keep showing.
+ */
+export async function savePrepSheetItems(db: DbOrTx, ctx: LocationContext, listed: string[], shown: string[]) {
+  requirePermission(ctx, "ops:manage");
+  const KEY = /^[irm]:[0-9a-f-]{36}$/i;
+  if (listed.length > 5000 || [...listed, ...shown].some((k) => !KEY.test(k))) throw new AppError("bad_request", "Invalid selection.");
+  const { prep } = await getKitchenSettings(db, ctx);
+  const on = new Set(shown);
+  const hidden = new Set(prep.hidden);
+  for (const k of listed) {
+    if (on.has(k)) hidden.delete(k);
+    else hidden.add(k);
+  }
+  await upsertKitchenSettings(db, ctx, { prepHidden: [...hidden] });
+  return listed.filter((k) => on.has(k)).length;
+}
+
 export async function createPrepSheet(db: Db, ctx: LocationContext, date: string) {
   requirePermission(ctx, "kitchen:prep");
   parse(DATE, date);
   const { today } = await locationToday(db, ctx);
   if (date > addDays(today, 1)) throw new AppError("bad_request", "Prep sheets can be made for today or tomorrow at the latest.");
   const { prep } = await getKitchenSettings(db, ctx);
-  const { usage, book } = await salesNodeUsage(db, ctx, addDays(date, -7 * HISTORY_WEEKS), addDays(date, -1));
-  const sold = new Set<string>();
-  for (const day of usage.values()) for (const k of day.keys()) if (k.startsWith("m:")) sold.add(k);
-  const nodes = await sheetNodes(db, ctx, date, sold, book);
+  const all = await candidates(db, ctx, date);
+  const usage = all.usage;
+  const nodes = all.nodes.filter((n) => !prep.hidden.has(n.key));
   const built = buildPrepSheet(nodes, date, usage, prep);
   const wholeOf = new Map(nodes.map((n) => [n.key, n.whole]));
   const lines = built.lines.sort((a, b) => groupRank(a.group) - groupRank(b.group) || a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
