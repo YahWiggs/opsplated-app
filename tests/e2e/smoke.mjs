@@ -135,6 +135,7 @@ const count = async (type, date, values, shot) => {
     if (v === "none") await page.locator(".card", { hasText: name }).locator("button:has-text('None on hand')").click();
     else {
       await page.fill(`input[aria-label="${name} amount"]`, v.amount);
+      if (v.unit) await page.selectOption(`select[aria-label="${name} unit"]`, v.unit);
       if (v.cost) await page.fill(`input[aria-label="${name} cost"]`, v.cost);
     }
   }
@@ -148,14 +149,14 @@ const count = async (type, date, values, shot) => {
 };
 step("opening count");
 await count("opening", "2026-12-06", {
-  "Ham, smoked sliced": { amount: "50", cost: "4.80" },
+  "Ham, smoked sliced": { amount: "50", unit: "lb", cost: "4.80" },
   "Sourdough loaf": { amount: "10", cost: "2.00" },
   "Brisket, choice": "none",
   "Cola syrup": "none",
 }, "14-opening-count.png");
 step("closing count");
 await count("full", "2026-12-13", {
-  "Ham, smoked sliced": { amount: "35" },
+  "Ham, smoked sliced": { amount: "35", unit: "lb" },
   "Sourdough loaf": { amount: "20" },
   "Brisket, choice": { amount: "10" },
   "Cola syrup": "none",

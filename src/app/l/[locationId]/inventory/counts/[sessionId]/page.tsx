@@ -4,7 +4,7 @@ import { DISPLAY_UNITS } from "@/domain/inventory/units";
 import { shortDate, usd } from "@/lib/format";
 import { showQty, showUnitCost } from "@/lib/units";
 import { can } from "@/server/access";
-import { getCountSheet } from "@/server/services/counts";
+import { casePacks, getCountSheet } from "@/server/services/counts";
 import { unitsOf } from "@/server/services/inventory";
 import { requireLocationCtx } from "@/server/session";
 import { CountSheet } from "./CountSheet";
@@ -32,6 +32,7 @@ export default async function CountPage({ params }: PageProps<"/l/[locationId]/i
 
   if (session.status === "draft") {
     if (!can(ctx, "inventory:count")) return <div className="stack">{back}{header}<p className="muted">This count is in progress.</p></div>;
+    const packs = await casePacks(db, ctx, lines.map((l) => l.ing.id), new Map(lines.map((l) => [l.ing.id, l.line.caseSizeBase])));
     return (
       <div className="stack">
         {back}
@@ -47,8 +48,14 @@ export default async function CountPage({ params }: PageProps<"/l/[locationId]/i
             name: ing.name,
             storageArea: ing.storageArea,
             units: { ...unitsOf(ing), displayUnit: ing.displayUnit },
-            unitChoices: [...new Set([ing.displayUnit ?? ing.baseUnit, ...DISPLAY_UNITS[ing.baseUnit], ...Object.keys(ing.customUnits ?? {})])],
+            unitChoices: [...new Set([
+              ...(packs.get(ing.id)?.innerName ? [packs.get(ing.id)!.innerName!] : []),
+              ing.displayUnit ?? ing.baseUnit,
+              ...DISPLAY_UNITS[ing.baseUnit],
+              ...Object.keys(ing.customUnits ?? {}),
+            ])],
             caseSizeBase: line.caseSizeBase,
+            pack: packs.get(ing.id) ?? null,
             cases: line.cases,
             partialQuantity: line.partialQuantity,
             partialUnit: line.partialUnit,
