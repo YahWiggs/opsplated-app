@@ -14,6 +14,7 @@ import {
   saveDayNoteAction,
   saveShiftAction,
   saveWeekNoteAction,
+  setSalesEstimateAction,
   type ScheduleResult,
 } from "./actions";
 import type { BoardData, BoardNote, BoardShift } from "./boardTypes";
@@ -37,6 +38,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
   const [dragOver, setDragOver] = useState<string | null>(null);
   const [editingWeekNote, setEditingWeekNote] = useState(false);
   const [weekNote, setWeekNote] = useState(d.weekNote ?? "");
+  const [salesEdit, setSalesEdit] = useState<{ date: string; value: string } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
 
   const act = (fn: () => Promise<ScheduleResult>, after?: () => void) =>
@@ -56,6 +58,23 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
     if (!d.manage) list = list.filter((p) => d.shifts.some((s) => s.employeeName?.toLowerCase() === p.name.toLowerCase()) || p.name.toLowerCase() === d.myName.toLowerCase());
     return list;
   }, [d, filter, onlyMe]);
+
+  // Shrink the printout so the whole week fits on one landscape page. Heights are rough print-size estimates in px.
+  const printZoom = useMemo(() => {
+    const lines = (t: string | null | undefined) => (t ? Math.ceil(t.length / 26) : 0);
+    const notesH = Math.max(0, ...d.days.map((day) => d.notes.filter((x) => x.noteDate === day.date).reduce((h, x) => h + 3 + 11 * lines(x.title) + 10 * lines(x.details), 0)));
+    const rowH = (name: string | null) => {
+      const tallest = Math.max(0, ...d.days.map((day) => {
+        const list = shiftsFor(name, day.date);
+        const status = name ? (d.people.find((p) => p.name === name)?.dayStatus[day.date] ? 10 : 0) : 0;
+        return status + list.reduce((h, s) => h + 14 + 10 * lines(s.notes), 0);
+      }));
+      return Math.max(24, tallest + 5);
+    };
+    const total = 60 + (d.weekNote ? 22 : 0) + 20 + notesH + 8 + (d.shifts.some((s) => !s.employeeName) ? rowH(null) : 0) + people.reduce((h, p) => h + rowH(p.name), 0) + 18;
+    return Math.min(1, Math.max(0.4, 700 / total)).toFixed(3);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [d, people, filter]);
 
   const myShifts = d.shifts.filter((s) => s.employeeName?.toLowerCase() === d.myName.toLowerCase());
   const openShifts = d.shifts.filter((s) => !s.employeeName);
@@ -133,7 +152,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
   };
 
   return (
-    <div className="stack">
+    <div className="stack week-board" style={{ ["--print-zoom" as string]: printZoom }}>
       <div className="spread">
         <div>
           <h1>Schedule</h1>
@@ -205,7 +224,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
       ) : (
         <>
           {!d.manage && (
-            <div className="card stack" style={{ gap: 8 }}>
+            <div className="card stack no-print" style={{ gap: 8 }}>
               <strong>My shifts this week</strong>
               {myShifts.length === 0 ? <span className="muted">You&apos;re not on the schedule this week.</span> : (
                 <div className="myweek">
@@ -280,6 +299,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
                               <span aria-hidden>{meta.icon}</span> {x.title}
                               {x.atTime && <span className="muted"> · {shortRange(x.atTime, x.atTime).split("–")[0]}</span>}
                               {x.headcount !== null && <span className="muted"> · {x.headcount}</span>}
+                              {x.details && <span className="dnote-details">{x.details}</span>}
                             </button>
                           );
                         })}
@@ -296,7 +316,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
               </thead>
               <tbody>
                 {(d.manage || openShifts.length > 0) && (
-                  <tr className="open-row">
+                  <tr className={`open-row${openShifts.length === 0 ? " no-print" : ""}`}>
                     <td className="bname"><strong>Open shifts</strong><div className="small muted">anyone can pick up</div></td>
                     {d.days.map((day) => cell(null, day.date, null))}
                     <td className="num">{hrs(openShifts.reduce((t, s) => t + s.hours, 0))}</td>
@@ -315,10 +335,10 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
                       {d.days.map((day) => cell(p.name, day.date, p.position, p.dayStatus[day.date]))}
                       <td className="bweek">
                         <b className={over ? "tone-bad" : under ? "tone-warn" : undefined}>{hrs(p.hours)} h</b>
-                        {(p.minHours !== null || p.maxHours !== null) && <div className="small muted" title="Hours they want">want {p.minHours ?? 0}–{p.maxHours ?? "∞"}</div>}
-                        {p.warnings.map((w, i) => <div key={i} className={`small tone-${w.tone}`}>⚠ {w.text}</div>)}
-                        {d.showPay && p.cost !== null && p.hours > 0 && <div className="small muted">{money(p.cost)}</div>}
-                        {d.showPay && p.cost === null && p.hours > 0 && <div className="small tone-warn" title="Set a pay rate on Employees">no rate</div>}
+                        {(p.minHours !== null || p.maxHours !== null) && <div className="small muted no-print" title="Hours they want">want {p.minHours ?? 0}–{p.maxHours ?? "∞"}</div>}
+                        {p.warnings.map((w, i) => <div key={i} className={`small no-print tone-${w.tone}`}>⚠ {w.text}</div>)}
+                        {d.showPay && p.cost !== null && p.hours > 0 && <div className="small muted no-print">{money(p.cost)}</div>}
+                        {d.showPay && p.cost === null && p.hours > 0 && <div className="small tone-warn no-print" title="Set a pay rate on Employees">no rate</div>}
                       </td>
                     </tr>
                   );
@@ -338,21 +358,63 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
                   <td className="num"><b>{hrs(d.totals.hours)}</b></td>
                 </tr>
                 {d.showPay && (
-                  <tr>
+                  <tr className="no-print">
                     <th className="bname">Labor $</th>
                     {d.days.map((day) => <td key={day.date} className="num" title={day.costMissing ? `${day.costMissing} shift(s) with no pay rate` : undefined}>{money(day.cost)}{day.costMissing ? "*" : ""}</td>)}
                     <td className="num"><b>{money(d.totals.cost)}</b></td>
                   </tr>
                 )}
-                {d.totals.sales !== null && (
-                  <tr>
-                    <th className="bname">Sales</th>
-                    {d.days.map((day) => <td key={day.date} className={`num${day.salesIsForecast ? " muted" : ""}`}>{day.sales === null ? "—" : `${day.salesIsForecast ? "~" : ""}${money(day.sales)}`}</td>)}
+                {(d.totals.sales !== null || (d.manage && d.showPay)) && (
+                  <tr className="no-print">
+                    <th className="bname">
+                      Sales
+                      {d.manage && <div className="small muted" style={{ fontWeight: 400 }}>click to edit</div>}
+                    </th>
+                    {d.days.map((day) => {
+                      const text = day.sales === null ? "—" : `${day.salesIsForecast && !day.salesIsSet ? "~" : ""}${money(day.sales)}`;
+                      const actual = !day.salesIsForecast && !day.salesIsSet && day.sales !== null;
+                      if (!d.manage || actual) return <td key={day.date} className={`num${day.salesIsForecast && !day.salesIsSet ? " muted" : ""}`} title={actual ? "Actual sales" : undefined}>{text}</td>;
+                      if (salesEdit?.date === day.date) {
+                        const save = (value: string | null) => act(() => setSalesEstimateAction(d.locationId, day.date, value), () => setSalesEdit(null));
+                        return (
+                          <td key={day.date} className="num sales-edit">
+                            <input
+                              autoFocus
+                              inputMode="decimal"
+                              aria-label={`Estimated sales for ${day.dow} ${day.label}`}
+                              value={salesEdit.value}
+                              onChange={(e) => setSalesEdit({ date: day.date, value: e.target.value })}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") save(salesEdit.value.trim() === "" ? null : salesEdit.value);
+                                if (e.key === "Escape") setSalesEdit(null);
+                              }}
+                            />
+                            <span className="row" style={{ gap: 4, justifyContent: "flex-end" }}>
+                              <button type="button" className="btn small" disabled={pending} onClick={() => save(salesEdit.value.trim() === "" ? null : salesEdit.value)}>Save</button>
+                              {day.salesIsSet && <button type="button" className="btn small secondary" disabled={pending} onClick={() => save(null)} title={day.salesComputed !== null ? `Forecast says ${money(day.salesComputed)}` : undefined}>Use forecast</button>}
+                              <button type="button" className="btn small secondary" onClick={() => setSalesEdit(null)}>Cancel</button>
+                            </span>
+                          </td>
+                        );
+                      }
+                      return (
+                        <td key={day.date} className={`num${day.salesIsSet ? "" : " muted"}`}>
+                          <button
+                            type="button"
+                            className={`sales-btn${day.salesIsSet ? " set" : ""}`}
+                            onClick={() => setSalesEdit({ date: day.date, value: day.sales === null ? "" : String(day.sales) })}
+                            title={day.salesIsSet ? `Your estimate${day.salesComputed !== null ? `. Forecast from past weeks: ${money(day.salesComputed)}` : ""}. Click to change.` : "Forecast from past weeks. Click to set your own estimate."}
+                          >
+                            {text}{day.salesIsSet && <span aria-label="set by you"> ✎</span>}
+                          </button>
+                        </td>
+                      );
+                    })}
                     <td className="num"><b>{money(d.totals.sales)}</b></td>
                   </tr>
                 )}
                 {d.showPay && d.totals.sales !== null && (
-                  <tr>
+                  <tr className="no-print">
                     <th className="bname">Labor %</th>
                     {d.days.map((day) => <td key={day.date} className={`num tone-${pctTone(day.laborPct)}`}>{day.laborPct === null || day.hours === 0 ? "—" : `${day.laborPct.toFixed(1)}%`}</td>)}
                     <td className={`num tone-${pctTone(d.totals.laborPct)}`}><b>{d.totals.laborPct === null ? "—" : `${d.totals.laborPct.toFixed(1)}%`}</b></td>
@@ -361,7 +423,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
               </tfoot>
             </table>
           </div>
-          {d.showPay && d.days.some((x) => x.costMissing) && <p className="small muted">* Some shifts have no pay rate, so labor $ is low. Set rates on Employees.</p>}
+          {d.showPay && d.days.some((x) => x.costMissing) && <p className="small muted no-print">* Some shifts have no pay rate, so labor $ is low. Set rates on Employees.</p>}
         </>
       )}
 

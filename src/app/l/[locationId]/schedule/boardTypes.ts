@@ -36,6 +36,10 @@ export interface BoardDay {
   costMissing: number;
   sales: number | null;
   salesIsForecast: boolean;
+  /** A manager typed their own estimate for this day. */
+  salesIsSet: boolean;
+  /** What the forecast from past weeks says, before any manager estimate. */
+  salesComputed: number | null;
   laborPct: number | null;
 }
 

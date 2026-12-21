@@ -19,6 +19,7 @@ import {
   scheduleWeekData,
   shiftsBetween,
 } from "@/server/services/schedule";
+import { salesForecast, setSalesEstimate } from "@/server/services/kitchen";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
 import { addDays } from "@/domain/sales/sales";
 import { createUser, freshDb } from "./setup";
@@ -168,5 +169,26 @@ describe("requests", () => {
   it("clears a week", async () => {
     expect(await clearWeek(db, owner, week)).toBe(3);
     await expectAppError(clearWeek(db, crew, week), "forbidden");
+  });
+});
+
+describe("sales estimates", () => {
+  it("lets a manager set a day's sales (closed for a holiday) and go back to the forecast", async () => {
+    const day = addDays(week, 3);
+    await setSalesEstimate(db, owner, day, "$0");
+    let f = await salesForecast(db, owner, week, 7);
+    expect(f[3]).toMatchObject({ managerSet: true });
+    expect(f[3].forecast?.toFixed(2)).toBe("0.00");
+    await setSalesEstimate(db, owner, day, "3,250.50");
+    f = await salesForecast(db, owner, week, 7);
+    expect(f[3].forecast?.toFixed(2)).toBe("3250.50");
+    expect((await scheduleWeekData(db, owner, week)).forecast[3].managerSet).toBe(true);
+    // Other tenants and the crew can't touch it.
+    expect((await salesForecast(db, other, week, 7)).some((x) => x.managerSet)).toBe(false);
+    await expectAppError(setSalesEstimate(db, crew, day, "100"), "forbidden");
+    await expectAppError(setSalesEstimate(db, owner, day, "lots"), "bad_request");
+    await setSalesEstimate(db, owner, day, "");
+    f = await salesForecast(db, owner, week, 7);
+    expect(f[3].managerSet).toBe(false);
   });
 });

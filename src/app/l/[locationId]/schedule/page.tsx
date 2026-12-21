@@ -114,6 +114,8 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
       costMissing: c?.missing ?? 0,
       sales,
       salesIsForecast: !f?.actual && !!f?.forecast,
+      salesIsSet: !f?.actual && !!f?.managerSet,
+      salesComputed: f?.computed ? Number(f.computed.toFixed(2)) : null,
       laborPct: n2(laborPct(cost, sales)),
     };
   });
