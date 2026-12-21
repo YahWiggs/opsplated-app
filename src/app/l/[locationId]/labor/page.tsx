@@ -20,7 +20,7 @@ export default async function Labor({ params }: PageProps<"/l/[locationId]/labor
   const { ctx, db } = await requireLocationCtx(locationId, "labor:read");
   const [summary, reports, staff] = await Promise.all([laborSummary(db, ctx), listLaborReports(db, ctx), listStaff(db, ctx)]);
   const withRate = staff.filter((s) => s.hourlyRate !== null).length;
-  const canManage = can(ctx.role, "labor:manage");
+  const canManage = can(ctx, "labor:manage");
   const target = summary.target ? Number(summary.target) : null;
   const latest = summary.rows[0];
   return (

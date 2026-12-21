@@ -1,7 +1,7 @@
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, count, countDistinct, desc, eq, ilike, inArray, isNull, sql } from "drizzle-orm";
 import Papa from "papaparse";
 import type { Db, DbOrTx } from "@/db/client";
-import { ingredients, menuItems, modifierLines, modifiers, posAliases, recipeLines, recipes, recipeVersions } from "@/db/schema";
+import { ingredients, menuItems, modifierLines, modifiers, posAliases, recipeBooks, recipeLines, recipes, recipeVersions } from "@/db/schema";
 import { normalizeDate } from "@/domain/invoices/tabularExtractor";
 import { costUsage, explodeRecipe, findCycle, RecipeBook, RecipeLineDef, RecipeVersionDef, versionOn } from "@/domain/inventory/recipes";
 import { dimensionOf, normalizeUnit, toBase } from "@/domain/inventory/units";
@@ -70,6 +70,8 @@ export interface RecipeVersionInput {
   yieldUnit: string;
   lines: RecipeLineInput[];
   notes?: string | null;
+  /** Which recipe book the change goes in: an existing book, a new one by name, or (neither) the newest book. */
+  book?: BookChoice;
 }
 
 function validateVersion(book: RecipeBook, recipeId: string, input: RecipeVersionInput, knownRecipes: Set<string>): RecipeVersionDef {
@@ -105,7 +107,7 @@ function validateVersion(book: RecipeBook, recipeId: string, input: RecipeVersio
   return { recipeId, version: 0, effectiveFrom: input.effectiveFrom, yieldQuantity: y.toString(), yieldUnit, lines: defs };
 }
 
-async function insertVersion(tx: DbOrTx, ctx: LocationContext, def: RecipeVersionDef, version: number, notes?: string | null) {
+async function insertVersion(tx: DbOrTx, ctx: LocationContext, def: RecipeVersionDef, version: number, notes: string | null | undefined, bookId: string) {
   const [v] = await tx
     .insert(recipeVersions)
     .values({
@@ -116,6 +118,7 @@ async function insertVersion(tx: DbOrTx, ctx: LocationContext, def: RecipeVersio
       yieldQuantity: String(def.yieldQuantity),
       yieldUnit: def.yieldUnit,
       notes: notes?.trim() || null,
+      bookId,
       createdBy: ctx.userId,
     })
     .returning();
@@ -157,7 +160,8 @@ export async function createRecipe(
       const [r] = await tx.insert(recipes).values({ organizationId: ctx.organizationId, name, kind: input.kind }).returning();
       const def = validateVersion(book, r.id, input, known);
       checkExplodes(book, def, 1);
-      await insertVersion(tx, ctx, def, 1, input.notes);
+      const bookId = await bookForEdit(tx, ctx, input.book, def.effectiveFrom);
+      await insertVersion(tx, ctx, def, 1, input.notes, bookId);
       if (input.kind === "menu") {
         await linkMenuItem(tx, ctx, name, r.id, input.salesCategory);
       }
@@ -182,7 +186,8 @@ export async function addRecipeVersion(db: Db, ctx: LocationContext, recipeId: s
       throw new AppError("conflict", `There is already a version starting ${def.effectiveFrom}. Pick another date.`);
     const version = Math.max(0, ...mine.map((v) => v.version)) + 1;
     checkExplodes(book, def, version);
-    const v = await insertVersion(tx, ctx, def, version, input.notes);
+    const bookId = await bookForEdit(tx, ctx, input.book, def.effectiveFrom);
+    const v = await insertVersion(tx, ctx, def, version, input.notes, bookId);
     await audit(tx, ctx, "recipe.version_added", "recipe", r.id, { version, effectiveFrom: def.effectiveFrom });
     return v;
   });
@@ -206,25 +211,6 @@ async function getRecipeRow(db: DbOrTx, ctx: LocationContext, id: string, lock =
   return r;
 }
 
-export async function listRecipes(db: DbOrTx, ctx: LocationContext, today: string) {
-  const rows = await db.select().from(recipes).where(eq(recipes.organizationId, ctx.organizationId)).orderBy(asc(recipes.kind), asc(recipes.name));
-  const book = await loadRecipeBook(db, ctx);
-  const costs = await currentUnitCosts(db, ctx);
-  return rows.map((r) => {
-    const v = versionOn(book, r.id, today) ?? [...book.versions].filter((x) => x.recipeId === r.id).sort((a, b) => b.version - a.version)[0];
-    const ex = v ? explodeRecipe(book, r.id, v.effectiveFrom > today ? v.effectiveFrom : today) : null;
-    const cost = ex && !ex.errors.length ? costUsage(ex.usage, costs) : null;
-    return {
-      ...r,
-      current: v ?? null,
-      versions: book.versions.filter((x) => x.recipeId === r.id).length,
-      costPerYield: cost ? cost.value.toFixed(4) : null,
-      costComplete: cost?.complete ?? false,
-      errors: ex?.errors ?? [],
-    };
-  });
-}
-
 export async function getRecipeDetail(db: DbOrTx, ctx: LocationContext, recipeId: string, date: string) {
   const r = await getRecipeRow(db, ctx, recipeId);
   const versions = await db.select().from(recipeVersions).where(eq(recipeVersions.recipeId, r.id)).orderBy(desc(recipeVersions.version));
@@ -246,6 +232,148 @@ export async function getRecipeDetail(db: DbOrTx, ctx: LocationContext, recipeId
     cost: { value: cost.value.toFixed(4), missingCost: cost.missingCost, complete: cost.complete && ex.errors.length === 0 },
     errors: ex.errors,
   };
+}
+
+
+// ---------------------------------------------------------------------------
+// Recipe books
+// ---------------------------------------------------------------------------
+
+export type BookChoice = { id: string } | { newName: string };
+
+export const BOOK_SOURCE_LABEL: Record<string, string> = { franchise: "Franchise set", import: "CSV import", manual: "Edited by hand", existing: "Saved before books" };
+
+async function createBookRow(tx: DbOrTx, ctx: LocationContext, input: { name: string; source: string; effectiveFrom: string }) {
+  const name = input.name.trim().slice(0, 120);
+  if (!name) throw new AppError("bad_request", "Give the recipe book a name.");
+  const [b] = await tx
+    .insert(recipeBooks)
+    .values({ organizationId: ctx.organizationId, name, source: input.source, effectiveFrom: input.effectiveFrom, createdBy: ctx.userId })
+    .returning();
+  await audit(tx, ctx, "recipe_book.created", "recipe_book", b.id, { name, source: input.source });
+  return b;
+}
+
+async function getBookRow(db: DbOrTx, ctx: LocationContext, id: string) {
+  if (!ID.test(id)) throw new AppError("not_found", "Recipe book not found.");
+  const [b] = await db.select().from(recipeBooks).where(and(eq(recipeBooks.id, id), eq(recipeBooks.organizationId, ctx.organizationId)));
+  if (!b) throw new AppError("not_found", "Recipe book not found.");
+  return b;
+}
+
+/** Book for a hand edit: the one picked, a new one by name, else the newest book (or a first "My recipes" book). */
+async function bookForEdit(tx: DbOrTx, ctx: LocationContext, choice: BookChoice | undefined, effectiveFrom: string) {
+  let b;
+  if (choice && "id" in choice && choice.id) b = await getBookRow(tx, ctx, choice.id);
+  else if (choice && "newName" in choice) b = await createBookRow(tx, ctx, { name: choice.newName, source: "manual", effectiveFrom });
+  else {
+    [b] = await tx.select().from(recipeBooks).where(eq(recipeBooks.organizationId, ctx.organizationId)).orderBy(desc(recipeBooks.effectiveFrom), desc(recipeBooks.createdAt)).limit(1);
+    b ??= await createBookRow(tx, ctx, { name: "My recipes", source: "manual", effectiveFrom });
+  }
+  if (effectiveFrom < b.effectiveFrom) await tx.update(recipeBooks).set({ effectiveFrom }).where(eq(recipeBooks.id, b.id));
+  return b.id;
+}
+
+/** Books, newest first, with how many recipes each one added or changed. No recipe lines or costs are read. */
+export async function listRecipeBooks(db: DbOrTx, ctx: LocationContext, today: string) {
+  const rows = await db
+    .select({ book: recipeBooks, recipes: countDistinct(recipeVersions.recipeId) })
+    .from(recipeBooks)
+    .leftJoin(recipeVersions, eq(recipeVersions.bookId, recipeBooks.id))
+    .where(eq(recipeBooks.organizationId, ctx.organizationId))
+    .groupBy(recipeBooks.id)
+    .orderBy(desc(recipeBooks.effectiveFrom), desc(recipeBooks.createdAt));
+  const currentId = rows.find((r) => r.book.effectiveFrom <= today)?.book.id ?? null;
+  const [loose] = await db
+    .select({ n: count() })
+    .from(recipeVersions)
+    .where(and(eq(recipeVersions.organizationId, ctx.organizationId), isNull(recipeVersions.bookId)));
+  return {
+    books: rows.map((r) => ({
+      ...r.book,
+      recipes: Number(r.recipes),
+      status: r.book.id === currentId ? ("current" as const) : r.book.effectiveFrom > today ? ("upcoming" as const) : ("past" as const),
+    })),
+    versionsWithoutBook: Number(loose?.n ?? 0),
+  };
+}
+
+/** Small list for pickers: id, name and start date of every book. */
+export async function bookChoices(db: DbOrTx, ctx: LocationContext) {
+  return db
+    .select({ id: recipeBooks.id, name: recipeBooks.name, effectiveFrom: recipeBooks.effectiveFrom })
+    .from(recipeBooks)
+    .where(eq(recipeBooks.organizationId, ctx.organizationId))
+    .orderBy(desc(recipeBooks.effectiveFrom), desc(recipeBooks.createdAt));
+}
+
+type VersionHead = { id: string; recipeId: string; version: number; effectiveFrom: string; bookId: string | null };
+
+function inUse<T extends VersionHead>(heads: T[], date: string) {
+  const best = new Map<string, T>();
+  for (const v of heads) {
+    if (v.effectiveFrom > date) continue;
+    const b = best.get(v.recipeId);
+    if (!b || v.effectiveFrom > b.effectiveFrom || (v.effectiveFrom === b.effectiveFrom && v.version > b.version)) best.set(v.recipeId, v);
+  }
+  return best;
+}
+
+/**
+ * One book's recipes. bookId "none" lists versions saved without a book. With `everything`,
+ * lists every recipe in use on the book's start date instead, each with the book it came from.
+ * Reads version headers only (no lines, no costs), so it stays quick with hundreds of recipes.
+ */
+export async function getRecipeBookDetail(db: DbOrTx, ctx: LocationContext, bookId: string, today: string, everything = false) {
+  const book = bookId === "none" ? null : await getBookRow(db, ctx, bookId);
+  const rs = await db.select({ id: recipes.id, name: recipes.name, kind: recipes.kind }).from(recipes).where(eq(recipes.organizationId, ctx.organizationId));
+  const heads: (VersionHead & { yieldQuantity: string; yieldUnit: string })[] = await db
+    .select({ id: recipeVersions.id, recipeId: recipeVersions.recipeId, version: recipeVersions.version, effectiveFrom: recipeVersions.effectiveFrom, bookId: recipeVersions.bookId, yieldQuantity: recipeVersions.yieldQuantity, yieldUnit: recipeVersions.yieldUnit })
+    .from(recipeVersions)
+    .where(eq(recipeVersions.organizationId, ctx.organizationId));
+  const books = new Map((await bookChoices(db, ctx)).map((b) => [b.id, b.name]));
+  const usingNow = inUse(heads, today);
+  const rById = new Map(rs.map((r) => [r.id, r]));
+  const picked = everything && book ? [...inUse(heads, book.effectiveFrom).values()] : heads.filter((v) => v.bookId === (book?.id ?? null));
+  const rows = picked
+    .map((v) => {
+      const r = rById.get(v.recipeId)!;
+      const now = usingNow.get(v.recipeId);
+      const status = now?.id === v.id ? "in use" : v.effectiveFrom > today ? "upcoming" : "replaced";
+      return { recipeId: r.id, name: r.name, kind: r.kind, version: v.version, effectiveFrom: v.effectiveFrom, yieldQuantity: v.yieldQuantity, yieldUnit: v.yieldUnit, status, replacedBy: status === "replaced" && now ? now.version : null, bookId: v.bookId, bookName: v.bookId ? books.get(v.bookId) ?? null : null };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name) || a.version - b.version);
+  return { book, rows };
+}
+
+export async function updateRecipeBook(db: DbOrTx, ctx: LocationContext, bookId: string, input: { name: string; notes?: string | null }) {
+  requirePermission(ctx, "inventory:manage");
+  const b = await getBookRow(db, ctx, bookId);
+  const name = input.name?.trim().slice(0, 120);
+  if (!name) throw new AppError("bad_request", "Give the recipe book a name.");
+  await db.update(recipeBooks).set({ name, notes: input.notes?.trim() || null }).where(eq(recipeBooks.id, b.id));
+  await audit(db, ctx, "recipe_book.renamed", "recipe_book", b.id, { from: b.name, to: name });
+}
+
+/** Find recipes by name without loading the whole book. */
+export async function searchRecipes(db: DbOrTx, ctx: LocationContext, q: string) {
+  const term = q.trim().slice(0, 80);
+  if (!term) return [];
+  return db
+    .select({ id: recipes.id, name: recipes.name, kind: recipes.kind })
+    .from(recipes)
+    .where(and(eq(recipes.organizationId, ctx.organizationId), ilike(recipes.name, `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`)))
+    .orderBy(asc(recipes.name))
+    .limit(50);
+}
+
+/** Menu recipe names for menu item pickers. */
+export async function menuRecipeNames(db: DbOrTx, ctx: LocationContext) {
+  return db
+    .select({ id: recipes.id, name: recipes.name })
+    .from(recipes)
+    .where(and(eq(recipes.organizationId, ctx.organizationId), eq(recipes.kind, "menu")))
+    .orderBy(asc(recipes.name));
 }
 
 // ---------------------------------------------------------------------------
@@ -279,7 +407,7 @@ export async function exportRecipesCsv(db: DbOrTx, ctx: LocationContext) {
 }
 
 /** Import recipes from CSV. Each (recipe, effective_from) group becomes one version. Unknown ingredients are errors, never created silently. */
-export async function importRecipesCsv(db: Db, ctx: LocationContext, text: string) {
+export async function importRecipesCsv(db: Db, ctx: LocationContext, text: string, into: { name?: string; source?: "import" | "franchise" } = {}) {
   requirePermission(ctx, "inventory:manage");
   const parsed = Papa.parse<Record<string, string>>(text.replace(/^\uFEFF/, ""), { header: true, skipEmptyLines: true, transformHeader: (h) => h.trim().toLowerCase() });
   const missingCols = RECIPE_CSV_COLUMNS.filter((c) => c !== "usable_yield" && !parsed.meta.fields?.includes(c));
@@ -318,6 +446,8 @@ export async function importRecipesCsv(db: Db, ctx: LocationContext, text: strin
     const ordered = [...groups.values()].sort((a, b) => (a.kind === b.kind ? a.effectiveFrom.localeCompare(b.effectiveFrom) : a.kind === "prep" ? -1 : 1));
     let created = 0;
     let skipped = 0;
+    let bookId: string | null = null;
+    let bookFrom: string | null = null;
     for (const g of ordered) {
       const r = recipeBy.get(g.name.toLowerCase())!;
       const book = await loadRecipeBook(tx, ctx);
@@ -341,11 +471,15 @@ export async function importRecipesCsv(db: Db, ctx: LocationContext, text: strin
       }
       const version = Math.max(0, ...book.versions.filter((v) => v.recipeId === r.id).map((v) => v.version)) + 1;
       checkExplodes(book, def, version);
-      await insertVersion(tx, ctx, def, version);
+      // The book is made on the first new version, so re-importing a file that adds nothing leaves no empty book.
+      bookId ??= (await createBookRow(tx, ctx, { name: into.name?.trim() || `Recipe import ${new Date().toISOString().slice(0, 10)}`, source: into.source ?? "import", effectiveFrom: def.effectiveFrom })).id;
+      if (!bookFrom || def.effectiveFrom < bookFrom) bookFrom = def.effectiveFrom;
+      await insertVersion(tx, ctx, def, version, null, bookId);
       created++;
     }
-    await audit(tx, ctx, "recipe.imported", "recipe", ctx.organizationId, { created, skipped });
-    return { created, skipped };
+    if (bookId && bookFrom) await tx.update(recipeBooks).set({ effectiveFrom: bookFrom }).where(eq(recipeBooks.id, bookId));
+    await audit(tx, ctx, "recipe.imported", "recipe", ctx.organizationId, { created, skipped, bookId });
+    return { created, skipped, bookId };
   });
 }
 

@@ -3,8 +3,9 @@
 - **POS and vendor templates:** only the generic CSV/XLSX templates exist. Specific POS sales exports and broadline vendor invoice layouts need authorized sample files before templates are added.
 - **PDF and photo invoices** need `ANTHROPIC_API_KEY`. Without it they are stored and keyed in by hand on the review screen.
 - **Malware scanning:** uploads are type-sniffed and active PDF/XLSX content is rejected, but there is no antivirus scan yet.
-- **Email:** no email provider is wired up, so there is no email verification, password reset email or team invite email.
-- **Team management:** no UI yet for inviting users or changing roles (the permission model is in place).
+- **Email:** no email provider is wired up, so there is no email verification, password reset email or team invite email. Owners create team logins with a temporary password and pass it on; the person picks their own on first sign-in.
+- **Team logins need an email address** as the sign-in name. Username-only logins for staff without email are not built yet.
+- **Recipes for team members:** recipe pages show costs, so they need "Edit ingredients, costs and recipes" or "See sales, purchasing and food cost numbers". A cost-free recipe view for the line is not built yet.
 - **Billing:** no subscription billing yet.
 - **Scheduling:** not built in the app yet; it lives in the Excel toolkit today.
 - **Virtual inventory between counts, waste logging, transfers, variance and ordering:** phase P3. On-hand today is "last count + deliveries"; sales usage is not subtracted between counts yet, so count variance is not shown.

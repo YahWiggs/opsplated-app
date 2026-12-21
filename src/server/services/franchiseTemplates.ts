@@ -121,13 +121,13 @@ export async function saveTemplateFile(db: Db, userId: string, input: { key: str
   }
   if (header.includes("recipe") && header.includes("item_type")) {
     const r = checkRecipesCsv(text, new Set((existing?.ingredients ?? []).map((i) => i.name.toLowerCase())));
-    await upsert(db, userId, key, name, { recipesCsv: text.replace(/^\uFEFF/, "") });
+    await upsert(db, userId, key, name, { recipesCsv: text.replace(/^\uFEFF/, ""), recipeCount: r.recipes });
     return { kind: "recipes" as const, count: r.recipes, message: `Saved ${r.recipes} recipes (${r.lines} lines) to ${name}.` };
   }
   throw new AppError("bad_request", "Upload the ingredient list (with a base_unit column) or the recipe CSV.");
 }
 
-async function upsert(db: Db, userId: string, key: string, name: string, patch: { ingredients?: FranchiseTemplateIngredient[]; recipesCsv?: string }) {
+async function upsert(db: Db, userId: string, key: string, name: string, patch: { ingredients?: FranchiseTemplateIngredient[]; recipesCsv?: string; recipeCount?: number }) {
   await db
     .insert(franchiseTemplates)
     .values({ key, name, updatedBy: userId, ...patch })
@@ -137,7 +137,9 @@ async function upsert(db: Db, userId: string, key: string, name: string, patch: 
     });
 }
 
-/** Sets a store can choose from, with sizes. Content is never sent to the browser. */
+const countRecipes = (csv: string) => (csv ? new Set(parseCsv(csv).data.map((x) => (x.recipe ?? "").trim().toLowerCase())).size : 0);
+
+/** Sets a store can choose from, with sizes. Content is never sent to the browser, and the recipe CSV is not read. */
 export async function listTemplates(db: Db) {
   const rows = await db
     .select({
@@ -147,16 +149,24 @@ export async function listTemplates(db: Db) {
       version: franchiseTemplates.version,
       updatedAt: franchiseTemplates.updatedAt,
       ingredientCount: sql<number>`jsonb_array_length(${franchiseTemplates.ingredients})`,
-      recipesCsv: franchiseTemplates.recipesCsv,
+      recipeCount: franchiseTemplates.recipeCount,
     })
     .from(franchiseTemplates)
     .where(eq(franchiseTemplates.active, true))
     .orderBy(asc(franchiseTemplates.name));
-  return rows.map(({ recipesCsv, ...r }) => ({
-    ...r,
-    ingredientCount: Number(r.ingredientCount),
-    recipeCount: recipesCsv ? new Set(parseCsv(recipesCsv).data.map((x) => (x.recipe ?? "").trim().toLowerCase())).size : 0,
-  }));
+  // Sets saved before recipe_count existed: count once and save it.
+  for (const r of rows) {
+    if (r.recipeCount !== null) continue;
+    const [t] = await db.select({ csv: franchiseTemplates.recipesCsv }).from(franchiseTemplates).where(eq(franchiseTemplates.id, r.id));
+    r.recipeCount = countRecipes(t?.csv ?? "");
+    await db.update(franchiseTemplates).set({ recipeCount: r.recipeCount }).where(eq(franchiseTemplates.id, r.id));
+  }
+  return rows.map((r) => ({ ...r, ingredientCount: Number(r.ingredientCount), recipeCount: r.recipeCount ?? 0 }));
+}
+
+/** "Schlotzsky's Q4 2026" for a set added on 2026-12-19. */
+export function franchiseBookName(setName: string, date: string) {
+  return `${setName} Q${Math.floor((Number(date.slice(5, 7)) - 1) / 3) + 1} ${date.slice(0, 4)}`;
 }
 
 export interface ApplyResult {
@@ -166,10 +176,12 @@ export interface ApplyResult {
   recipesSkipped: number;
   productsLinked: number;
   productsNotLinked: { description: string; reason: string }[];
+  /** The recipe book the new recipes went into, or null when every recipe was already saved. */
+  bookId: string | null;
 }
 
 /** Copy a set into the caller's organization and link purchased products by item number. */
-export async function applyTemplate(db: Db, ctx: LocationContext, key: string): Promise<ApplyResult> {
+export async function applyTemplate(db: Db, ctx: LocationContext, key: string, today = new Date().toISOString().slice(0, 10)): Promise<ApplyResult> {
   requirePermission(ctx, "inventory:manage");
   const [t] = await db.select().from(franchiseTemplates).where(eq(franchiseTemplates.key, key));
   if (!t || !t.active) throw new AppError("not_found", "Recipe set not found.");
@@ -201,7 +213,9 @@ export async function applyTemplate(db: Db, ctx: LocationContext, key: string): 
     }
   });
 
-  const recipes = t.recipesCsv ? await importRecipesCsv(db, ctx, t.recipesCsv) : { created: 0, skipped: 0 };
+  const recipes = t.recipesCsv
+    ? await importRecipesCsv(db, ctx, t.recipesCsv, { name: franchiseBookName(t.name, today), source: "franchise" })
+    : { created: 0, skipped: 0, bookId: null };
 
   // Link purchased products whose distributor item number is in the set.
   const byItem = new Map(t.ingredients.filter((i) => i.itemNumber).map((i) => [i.itemNumber!.trim().toLowerCase(), i]));
@@ -230,5 +244,5 @@ export async function applyTemplate(db: Db, ctx: LocationContext, key: string): 
     recipesCreated: recipes.created,
     productsLinked,
   });
-  return { ingredientsCreated, ingredientsExisting, recipesCreated: recipes.created, recipesSkipped: recipes.skipped, productsLinked, productsNotLinked };
+  return { ingredientsCreated, ingredientsExisting, recipesCreated: recipes.created, recipesSkipped: recipes.skipped, productsLinked, productsNotLinked, bookId: recipes.bookId };
 }

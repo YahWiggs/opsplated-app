@@ -7,7 +7,7 @@ import { shortDate, usd } from "@/lib/format";
 import { showQty, showUnitCost } from "@/lib/units";
 import { can } from "@/server/access";
 import { listIngredients, unitsOf } from "@/server/services/inventory";
-import { getRecipeDetail } from "@/server/services/recipes";
+import { bookChoices, getRecipeDetail } from "@/server/services/recipes";
 import { requireLocationCtx } from "@/server/session";
 import { recipeChoices } from "../choices";
 import { RecipeEditor } from "../RecipeEditor";
@@ -16,14 +16,15 @@ export const metadata: Metadata = { title: "Recipe" };
 
 export default async function RecipePage({ params }: PageProps<"/l/[locationId]/recipes/[recipeId]">) {
   const { locationId, recipeId } = await params;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["inventory:manage", "reports:read"]);
   const [loc] = await db.select().from(locations).where(eq(locations.id, ctx.locationId));
   const today = businessDate(new Date(), loc.timezone, loc.businessDayCutoff);
   const d = await getRecipeDetail(db, ctx, recipeId, today).catch(() => null);
   if (!d) return <div className="card">Recipe not found. <Link href={`/l/${locationId}/recipes`}>Back</Link></div>;
-  const ings = await listIngredients(db, ctx, { includeInactive: true });
+  const [ings, books] = await Promise.all([listIngredients(db, ctx, { includeInactive: true }), bookChoices(db, ctx)]);
+  const bookName = new Map(books.map((b) => [b.id, b.name]));
   const ingBy = new Map(ings.map((i) => [i.id, i]));
-  const manage = can(ctx.role, "inventory:manage");
+  const manage = can(ctx, "inventory:manage");
   const current = d.versions.find((v) => v.version === d.currentVersion) ?? d.versions[0];
   const yieldUnit = current?.yieldUnit ?? "portion";
   const names = new Map<string, string>([...ings.map((i) => [i.id, i.name] as [string, string])]);
@@ -68,7 +69,9 @@ export default async function RecipePage({ params }: PageProps<"/l/[locationId]/
       <h2>Versions</h2>
       {d.versions.map((v) => (
         <details key={v.id} className="card" open={v.version === d.currentVersion}>
-          <summary><b>v{v.version}</b> from {shortDate(v.effectiveFrom)} · makes {Number(v.yieldQuantity)} {v.yieldUnit}{v.version === d.currentVersion ? " · in use" : ""}</summary>
+          <summary><b>v{v.version}</b> from {shortDate(v.effectiveFrom)} · makes {Number(v.yieldQuantity)} {v.yieldUnit}{v.version === d.currentVersion ? " · in use" : ""}
+            {v.bookId && <> · <Link href={`/l/${locationId}/recipes/books/${v.bookId}`}>{bookName.get(v.bookId) ?? "recipe book"}</Link></>}
+          </summary>
           <ul>
             {v.lines.map((l) => (
               <li key={l.id}>
@@ -86,6 +89,7 @@ export default async function RecipePage({ params }: PageProps<"/l/[locationId]/
           <RecipeEditor
             locationId={locationId}
             choices={await recipeChoices(db, ctx)}
+            books={books}
             recipe={{ id: d.recipe.id, name: d.recipe.name, kind: d.recipe.kind }}
             today={today}
             initial={current ? { yieldQuantity: current.yieldQuantity, yieldUnit: current.yieldUnit, lines: current.lines.map((l) => ({ ref: l.ingredientId ? `ingredient:${l.ingredientId}` : `recipe:${l.subRecipeId}`, quantity: l.quantity, unit: l.unit, trimYield: l.trimYield })) } : undefined}

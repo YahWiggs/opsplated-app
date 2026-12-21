@@ -68,15 +68,57 @@
     {
       "idx": 9,
       "version": "7",
-      "when": 1797655800000,
-      "tag": "0011_staff_pay_rates",
+      "when": 1797655774017,
+      "tag": "0010_ops_kitchen_tabs",
       "breakpoints": true
     },
     {
       "idx": 10,
       "version": "7",
+      "when": 1797655800000,
+      "tag": "0011_staff_pay_rates",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
       "when": 1797724455417,
       "tag": "0012_delete_uploads",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797726212205,
+      "tag": "0013_temp_log_rounds",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797726971004,
+      "tag": "0014_kitchen_extras",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797728074568,
+      "tag": "0015_recipe_books",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797742643389,
+      "tag": "0016_checklist_shifts",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797798869597,
+      "tag": "0017_team_permissions",
       "breakpoints": true
     }
   ]

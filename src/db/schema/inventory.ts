@@ -199,6 +199,28 @@ export const recipes = pgTable(
   (t) => [uniqueIndex("recipes_org_name_uq").on(t.organizationId, sql`lower(${t.name})`)],
 );
 
+/**
+ * A recipe book is one batch of recipe updates, such as "Schlotzsky's Q4 2026": a franchise
+ * set, a CSV import or hand edits. Each version belongs to the book it was added in, so
+ * the recipes tab can list books (cheap) instead of every recipe, and past books stay as history.
+ */
+export const recipeBooks = pgTable(
+  "recipe_books",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    name: text("name").notNull(),
+    /** franchise | import | manual | existing (created when books were introduced). */
+    source: text("source").notNull(),
+    /** Earliest effective date of the versions in the book. */
+    effectiveFrom: date("effective_from").notNull(),
+    notes: text("notes"),
+    createdBy: text("created_by").references(() => user.id),
+    createdAt: created(),
+  },
+  (t) => [index("recipe_books_org_from_idx").on(t.organizationId, t.effectiveFrom)],
+);
+
 /** Versions are immutable. A change is a new version with a later effective date. */
 export const recipeVersions = pgTable(
   "recipe_versions",
@@ -213,10 +235,12 @@ export const recipeVersions = pgTable(
     yieldQuantity: qty("yield_quantity").notNull(),
     yieldUnit: text("yield_unit").notNull(),
     notes: text("notes"),
+    bookId: uuid("book_id").references(() => recipeBooks.id),
     createdBy: text("created_by").references(() => user.id),
     createdAt: created(),
   },
   (t) => [
+    index("recipe_versions_book_idx").on(t.bookId),
     uniqueIndex("recipe_versions_recipe_version_uq").on(t.recipeId, t.version),
     uniqueIndex("recipe_versions_recipe_from_uq").on(t.recipeId, t.effectiveFrom),
   ],
@@ -375,6 +399,8 @@ export const franchiseTemplates = pgTable("franchise_templates", {
   name: text("name").notNull(),
   ingredients: jsonb("ingredients").$type<FranchiseTemplateIngredient[]>().notNull().default([]),
   recipesCsv: text("recipes_csv").notNull().default(""),
+  /** Distinct recipes in recipes_csv, saved with it so listing sets never re-reads the CSV. Null on rows saved before this column. */
+  recipeCount: integer("recipe_count"),
   version: integer("version").notNull().default(1),
   active: boolean("active").notNull().default(true),
   updatedBy: text("updated_by").references(() => user.id),

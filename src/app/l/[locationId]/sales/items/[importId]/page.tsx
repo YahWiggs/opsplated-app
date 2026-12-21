@@ -13,7 +13,7 @@ export const metadata: Metadata = { title: "Item sales import" };
 
 export default async function ItemSalesImport({ params }: PageProps<"/l/[locationId]/sales/items/[importId]">) {
   const { locationId, importId } = await params;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["sales:import", "sales:approve", "reports:read"]);
   const view = await getItemSalesImport(db, ctx, importId).catch(() => null);
   if (!view) return <div className="card">Import not found. <Link href={`/l/${locationId}/sales/items`}>Back</Link></div>;
   const [items, mods] = await Promise.all([listMenuItems(db, ctx), listModifiers(db, ctx)]);
@@ -60,8 +60,8 @@ export default async function ItemSalesImport({ params }: PageProps<"/l/[locatio
         {foodSales > 0 && <> · <strong>{((100 * linkedSales) / foodSales).toFixed(1)}% of food sales linked</strong></>}
       </p>
       {unlinked > 0 && <p className="notice warn">Link each POS name to a menu item, a modifier, or mark it as not food. Unlinked items lower theoretical cost coverage. You can still approve now and link later.</p>}
-      <NameMapper locationId={locationId} rows={rows} options={options} canMap={can(ctx.role, "inventory:manage")} />
-      {imp.status === "needs_review" && can(ctx.role, "sales:approve") && (
+      <NameMapper locationId={locationId} rows={rows} options={options} canMap={can(ctx, "inventory:manage")} />
+      {imp.status === "needs_review" && can(ctx, "sales:approve") && (
         <ItemSalesActions locationId={locationId} id={imp.id} version={imp.version} overlaps={view.overlaps.map((o) => `${shortDate(o.startDate)} – ${shortDate(o.endDate)}`)} />
       )}
     </div>

@@ -20,7 +20,7 @@ export default async function LaborReport({ params }: PageProps<"/l/[locationId]
   const { report, entries, employees, conflicts, sales, laborPercent } = await getLaborReport(db, ctx, reportId);
   const warnings = report.warnings ?? [];
   const cost = Number(report.totalPay) + Number(report.employerTaxes);
-  const canManage = can(ctx.role, "labor:manage");
+  const canManage = can(ctx, "labor:manage");
   const editRates = canManage && (report.status === "needs_review" || report.status === "approved");
   const noRate = employees.filter((e) => e.missingPay > 0);
   return (
@@ -28,7 +28,7 @@ export default async function LaborReport({ params }: PageProps<"/l/[locationId]
       <div>
         <Link href={`/l/${locationId}/labor`} className="small">← Labor</Link>
         <h1>Labor {range(report.startDate, report.endDate)} <StatusPill status={report.status} /></h1>
-        {can(ctx.role, "labor:manage") && (
+        {can(ctx, "labor:manage") && (
           <DeleteRecordButton
             kind="labor"
             locationId={locationId}

@@ -2,29 +2,33 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth-client";
+import type { NavAccess } from "@/server/navAccess";
 import { Logo } from "./Logo";
 
 interface Props {
   locationId: string;
   locations: { id: string; name: string }[];
-  canManage: boolean;
-  canSeeLabor?: boolean;
+  access: NavAccess;
 }
 
-export function AppNav({ locationId, locations, canManage, canSeeLabor }: Props) {
+export function AppNav({ locationId, locations, access: a }: Props) {
   const path = usePathname();
   const router = useRouter();
   const base = `/l/${locationId}`;
+  const inventoryHref = a.inventoryManage ? `${base}/inventory` : `${base}/inventory/counts`;
   const items = [
-    { href: base, label: "Overview", exact: true },
-    { href: `${base}/invoices`, label: "Invoices" },
-    { href: `${base}/sales`, label: "Sales" },
-    { href: `${base}/inventory`, label: "Inventory" },
-    { href: `${base}/recipes`, label: "Recipes" },
-    ...(canSeeLabor ? [{ href: `${base}/labor`, label: "Labor" }, { href: `${base}/tips`, label: "Tips" }] : []),
-    { href: `${base}/reports`, label: "Reports" },
-    ...(canManage ? [{ href: `${base}/settings`, label: "Settings" }] : []),
-  ];
+    { href: base, label: a.overview ? "Overview" : "Home", exact: true, show: true },
+    { href: `${base}/invoices`, label: "Invoices", show: a.invoices },
+    { href: `${base}/sales`, label: "Sales", show: a.sales },
+    { href: inventoryHref, label: "Inventory", show: a.inventory },
+    { href: `${base}/recipes`, label: "Recipes", show: a.recipes },
+    { href: `${base}/kitchen`, label: "Kitchen", show: a.kitchen },
+    { href: `${base}/labor`, label: "Labor", show: a.labor },
+    { href: `${base}/tips`, label: "Tips", show: a.labor },
+    { href: `${base}/reports`, label: "Reports", show: a.reports },
+    { href: `${base}/team`, label: "Team", show: a.team },
+    { href: `${base}/settings`, label: "Settings", show: a.settings },
+  ].filter((i) => i.show);
   const current = (href: string, exact?: boolean) => (exact ? path === href : path.startsWith(href)) ? "page" : undefined;
   const switcher = (
     <select aria-label="Location" value={locationId} onChange={(e) => router.push(`/l/${e.target.value}`)}>
@@ -54,9 +58,10 @@ export function AppNav({ locationId, locations, canManage, canSeeLabor }: Props)
         {switcher}
       </header>
       <nav className="bottomnav" aria-label="Main">
-        <Link href={base} aria-current={current(base, true)}>Overview</Link>
-        <Link href={`${base}/invoices`} aria-current={current(`${base}/invoices`)}>Upload</Link>
-        <Link href={`${base}/inventory/counts`} aria-current={current(`${base}/inventory`)}>Count</Link>
+        <Link href={base} aria-current={current(base, true)}>{a.overview ? "Overview" : "Home"}</Link>
+        {a.temps && <Link href={`${base}/kitchen/temps`} aria-current={current(`${base}/kitchen/temps`)}>Temps</Link>}
+        {a.invoiceUpload && <Link href={`${base}/invoices`} aria-current={current(`${base}/invoices`)}>Upload</Link>}
+        {a.count && <Link href={`${base}/inventory/counts`} aria-current={current(`${base}/inventory`)}>Count</Link>}
         <Link href={`${base}/more`} aria-current={current(`${base}/more`)}>More</Link>
       </nav>
     </>

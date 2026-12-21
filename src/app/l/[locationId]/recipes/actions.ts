@@ -1,7 +1,7 @@
 "use server";
 import { refresh } from "next/cache";
 import { isAppError } from "@/server/errors";
-import { addRecipeVersion, createMenuItem, createModifier, createRecipe, RecipeVersionInput, setMenuItemRecipe } from "@/server/services/recipes";
+import { addRecipeVersion, createMenuItem, createModifier, createRecipe, RecipeVersionInput, setMenuItemRecipe, updateRecipeBook } from "@/server/services/recipes";
 import { applyTemplate } from "@/server/services/franchiseTemplates";
 import { requireLocationCtx } from "@/server/session";
 
@@ -77,8 +77,20 @@ export async function applyFranchiseTemplateAction(locationId: string, key: stri
       `${r.recipesCreated} recipes${r.recipesSkipped ? ` (${r.recipesSkipped} already saved)` : ""}`,
       `linked ${r.productsLinked} purchased products`,
     ];
+    const book = r.bookId ? " The new recipes are in a new recipe book at the top of this page." : "";
     const notLinked = r.productsNotLinked.length ? ` ${r.productsNotLinked.length} products need linking by hand: ${r.productsNotLinked.slice(0, 5).map((p) => `${p.description} (${p.reason})`).join("; ")}.` : "";
-    return { ok: true, message: parts.join(", ") + "." + notLinked };
+    return { ok: true, message: parts.join(", ") + "." + book + notLinked };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+export async function updateRecipeBookAction(locationId: string, bookId: string, input: { name: string; notes: string }): Promise<RecipeActionResult> {
+  const { ctx, db } = await requireLocationCtx(locationId, "inventory:manage");
+  try {
+    await updateRecipeBook(db, ctx, bookId, input);
+    refresh();
+    return { ok: true, message: "Saved." };
   } catch (e) {
     return fail(e);
   }

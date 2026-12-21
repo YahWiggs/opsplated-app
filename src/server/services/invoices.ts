@@ -21,7 +21,7 @@ import { TEMPLATES_UPDATED_AT } from "@/domain/invoices/tabularExtractor";
 import { assertTransition, ExtractedInvoice, InvoiceStatus } from "@/domain/invoices/types";
 import { D, parseAmount, ZERO } from "@/domain/money";
 import { matchStandardVendor, normalizeVendorName } from "@/domain/vendors";
-import { audit, can, LocationContext, requirePermission } from "../access";
+import { audit, can, LocationContext, requireAnyPermission, requirePermission } from "../access";
 import { AppError } from "../errors";
 import { postInvoiceReceipts, reverseMovements } from "./inventory";
 import { ensureStandardVendors } from "./vendors";
@@ -228,7 +228,7 @@ async function loadInvoice(db: DbOrTx, ctx: LocationContext, invoiceId: string) 
 }
 
 export async function listInvoices(db: DbOrTx, ctx: LocationContext, opts: { status?: InvoiceStatus[]; limit?: number; offset?: number } = {}) {
-  requirePermission(ctx, "location:read");
+  requireAnyPermission(ctx, "invoice:upload", "invoice:review", "invoice:approve");
   const where = [eq(invoices.organizationId, ctx.organizationId), eq(invoices.locationId, ctx.locationId), ne(invoices.status, "deleted")];
   if (opts.status?.length) where.push(inArray(invoices.status, opts.status));
   return db
@@ -256,7 +256,7 @@ export async function listInvoices(db: DbOrTx, ctx: LocationContext, opts: { sta
 }
 
 export async function getInvoiceForReview(db: DbOrTx, storage: Storage, ctx: LocationContext, invoiceId: string) {
-  requirePermission(ctx, "location:read");
+  requireAnyPermission(ctx, "invoice:upload", "invoice:review", "invoice:approve");
   const inv = await loadInvoice(db, ctx, invoiceId);
   const lines = await db
     .select()
@@ -734,8 +734,8 @@ const LOCKED_STATUSES: InvoiceStatus[] = ["approved", "posted"];
 export function canOfferUploadDelete(ctx: LocationContext, status: InvoiceStatus, uploadedBy: string) {
   if (status === "extracting" || status === "deleted") return false;
   // Approved invoices are on the books: deleting one posts reversals, so it takes an approver.
-  if (LOCKED_STATUSES.includes(status)) return can(ctx.role, "invoice:approve");
-  return can(ctx.role, "invoice:review") || (can(ctx.role, "invoice:upload") && uploadedBy === ctx.userId);
+  if (LOCKED_STATUSES.includes(status)) return can(ctx, "invoice:approve");
+  return can(ctx, "invoice:review") || (can(ctx, "invoice:upload") && uploadedBy === ctx.userId);
 }
 
 /**

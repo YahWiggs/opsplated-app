@@ -2,25 +2,66 @@
 import { useActionState, useEffect, useRef, useState, useTransition } from "react";
 import { createMenuItemAction, createModifierAction, setMenuItemRecipeAction } from "./actions";
 
-export function MenuItemRecipeSelect({ locationId, menuItemId, recipeId, recipes }: { locationId: string; menuItemId: string; recipeId: string | null; recipes: { id: string; name: string }[] }) {
+type RecipeName = { id: string; name: string };
+
+/**
+ * POS menu items and their recipes. The recipe list is passed once for the whole table and a
+ * picker is only drawn for the row being changed, so hundreds of items stay quick to load.
+ */
+export function MenuItemsTable({ locationId, items, recipes, manage, recipesHref }: {
+  locationId: string;
+  items: { id: string; name: string; recipeId: string | null }[];
+  recipes: RecipeName[];
+  manage: boolean;
+  recipesHref: string;
+}) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const [filter, setFilter] = useState("");
   const [pending, start] = useTransition();
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<{ id: string; text: string } | null>(null);
+  const nameOf = new Map(recipes.map((r) => [r.id, r.name]));
+  const shown = filter.trim() ? items.filter((i) => i.name.toLowerCase().includes(filter.trim().toLowerCase())) : items;
   return (
-    <>
-      <select
-        aria-label="Recipe"
-        defaultValue={recipeId ?? ""}
-        disabled={pending}
-        onChange={(e) => start(async () => {
-          const r = await setMenuItemRecipeAction(locationId, menuItemId, e.target.value || null);
-          setErr(r && !r.ok ? r.message : null);
-        })}
-      >
-        <option value="">No recipe</option>
-        {recipes.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-      </select>
-      {err && <span className="small" style={{ color: "var(--bad)" }}> {err}</span>}
-    </>
+    <div className="stack">
+      <label className="field" style={{ maxWidth: 320 }}>Filter<input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Menu item name" /></label>
+      <div className="tablewrap">
+        <table>
+          <thead><tr><th>Menu item</th><th>Recipe</th></tr></thead>
+          <tbody>
+            {shown.map((item) => (
+              <tr key={item.id}>
+                <td>{item.name}</td>
+                <td>
+                  {editing === item.id ? (
+                    <select
+                      aria-label="Recipe"
+                      autoFocus
+                      defaultValue={item.recipeId ?? ""}
+                      disabled={pending}
+                      onBlur={() => !pending && setEditing(null)}
+                      onChange={(e) => start(async () => {
+                        const r = await setMenuItemRecipeAction(locationId, item.id, e.target.value || null);
+                        setErr(r && !r.ok ? { id: item.id, text: r.message } : null);
+                        setEditing(null);
+                      })}
+                    >
+                      <option value="">No recipe</option>
+                      {recipes.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                    </select>
+                  ) : (
+                    <>
+                      {item.recipeId ? <a href={`${recipesHref}/${item.recipeId}`}>{nameOf.get(item.recipeId) ?? "Recipe"}</a> : <span className="muted">No recipe</span>}
+                      {manage && <button type="button" className="btn secondary small" style={{ marginLeft: 8 }} onClick={() => setEditing(item.id)}>Change</button>}
+                    </>
+                  )}
+                  {err?.id === item.id && <span className="small" style={{ color: "var(--bad)" }}> {err.text}</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }
 

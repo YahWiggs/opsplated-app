@@ -17,7 +17,7 @@ const SOURCE: Record<string, string> = { average: "Average cost", last_invoice: 
 
 export default async function CountPage({ params }: PageProps<"/l/[locationId]/inventory/counts/[sessionId]">) {
   const { locationId, sessionId } = await params;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["inventory:count", "inventory:approve", "inventory:manage"]);
   const sheet = await getCountSheet(db, ctx, sessionId).catch(() => null);
   if (!sheet) return <div className="card">Count not found. <Link href={`/l/${locationId}/inventory/counts`}>Back</Link></div>;
   const { session, lines, previous } = sheet;
@@ -31,7 +31,7 @@ export default async function CountPage({ params }: PageProps<"/l/[locationId]/i
   );
 
   if (session.status === "draft") {
-    if (!can(ctx.role, "inventory:count")) return <div className="stack">{back}{header}<p className="muted">This count is in progress.</p></div>;
+    if (!can(ctx, "inventory:count")) return <div className="stack">{back}{header}<p className="muted">This count is in progress.</p></div>;
     return (
       <div className="stack">
         {back}
@@ -41,7 +41,7 @@ export default async function CountPage({ params }: PageProps<"/l/[locationId]/i
           sessionId={session.id}
           version={session.version}
           type={session.type}
-          canApprove={can(ctx.role, "inventory:approve")}
+          canApprove={can(ctx, "inventory:approve")}
           lines={lines.map(({ line, ing }) => ({
             ingredientId: ing.id,
             name: ing.name,
@@ -94,7 +94,7 @@ export default async function CountPage({ params }: PageProps<"/l/[locationId]/i
           </tbody>
         </table>
       </div>
-      {session.status === "approved" && can(ctx.role, "inventory:approve") && <VoidCount locationId={locationId} sessionId={session.id} />}
+      {session.status === "approved" && can(ctx, "inventory:approve") && <VoidCount locationId={locationId} sessionId={session.id} />}
     </div>
   );
 }
