@@ -54,7 +54,7 @@ export default async function EndOfDay({ params, searchParams }: PageProps<"/l/[
         {can(ctx, "reports:read") && stat("Net sales", d.netSales ? usd(d.netSales, 0) : "—", d.netSales ? (vsForecast !== null ? `${vsForecast >= 0 ? "+" : "−"}${usd(Math.abs(vsForecast).toFixed(2), 0)} vs forecast` : undefined) : d.forecast ? `forecast ${usd(d.forecast, 0)} · import sales to fill in` : "import sales to fill in")}
         {stat("Scheduled hours", d.scheduledHours, `${d.shifts.length} shifts${splh ? ` · ${usd(splh.toFixed(2), 0)} sales per labor hour` : ""}`)}
         {stat("Temp checks", `${d.checksDone}/${d.checksTotal}`, `${d.readings} readings · ${d.outOfTemp.length} out of temp${d.signoff ? ` · signed ${d.signoff.initials}` : ""}`, d.outOfTemp.length ? "bad" : undefined)}
-        {stat("Prep", d.prepTotal ? `${d.prepDone}/${d.prepTotal}` : "—", "items done")}
+        {stat("Prep", d.prepTotal ? `${d.prepDone}/${d.prepTotal}` : "—", "items made")}
         {stat("Waste", usd(d.wasteCost, 0), `${d.wasteCount} entries`)}
         {d.report?.cashOverShort && stat("Cash over / short", usd(d.report.cashOverShort), d.report.deposit ? `deposit ${usd(d.report.deposit)}` : undefined, Number(d.report.cashOverShort) < 0 ? "bad" : undefined)}
       </div>

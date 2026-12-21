@@ -132,7 +132,7 @@ export function availabilityConflict(avail: Availability | undefined, start: str
 /** Kitchen sections a manager can hide from the Kitchen page. */
 export const KITCHEN_FEATURES = [
   { key: "temps", label: "Temp logs" },
-  { key: "prep", label: "Prep chart" },
+  { key: "prep", label: "Prep sheet" },
   { key: "checklists", label: "Checklists" },
   { key: "schedule", label: "Schedule and availability" },
   { key: "requests", label: "Employee requests" },

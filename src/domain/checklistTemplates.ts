@@ -55,7 +55,7 @@ export const STARTER_CHECKLISTS: ChecklistTemplate[] = [
       "Bake: Pull dough and proof per the bake chart",
       "Bake: Bake the day's bread and buns; let cool on racks",
       "Bake: Bake cookies and desserts for the case",
-      "Prep: Slice tomatoes, onions, lettuce and other veggies per the prep chart",
+      "Prep: Slice tomatoes, onions, lettuce and other veggies per the prep sheet",
       "Prep: Slice meats and cheeses to par; label and date everything",
       "Prep: Heat soups to 165°F before moving to the soup well",
       "Cleaning: Clean and sanitize the slicer after each product",
@@ -125,7 +125,7 @@ export const STARTER_CHECKLISTS: ChecklistTemplate[] = [
     position: "prep",
     dueTime: "16:00",
     tasks: [
-      "Prep: Prep for the dinner rush per the prep chart",
+      "Prep: Prep for the dinner rush per the prep sheet",
       "Bake: Bake a second round of bread if needed",
       "Cleaning: Clean the slicer and prep tables",
       "Stocking: Restock the line from the walk-in",

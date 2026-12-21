@@ -1,9 +1,10 @@
-import { and, asc, count, countDistinct, desc, eq, ilike, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, count, countDistinct, desc, eq, gte, ilike, inArray, isNull, lte, sql } from "drizzle-orm";
 import Papa from "papaparse";
 import type { Db, DbOrTx } from "@/db/client";
-import { ingredients, menuItems, modifierLines, modifiers, posAliases, recipeBooks, recipeLines, recipes, recipeVersions } from "@/db/schema";
+import { ingredients, itemSalesImports, itemSalesLines, menuItems, modifierLines, modifiers, posAliases, recipeBooks, recipeLines, recipes, recipeVersions } from "@/db/schema";
+import { nodeUsageByDate } from "@/domain/inventory/prepEstimate";
 import { normalizeDate } from "@/domain/invoices/tabularExtractor";
-import { costUsage, explodeRecipe, findCycle, RecipeBook, RecipeLineDef, RecipeVersionDef, versionOn } from "@/domain/inventory/recipes";
+import { costUsage, explodeRecipe, findCycle, ItemSaleRow, RecipeBook, RecipeLineDef, RecipeVersionDef, versionOn } from "@/domain/inventory/recipes";
 import { dimensionOf, normalizeUnit, toBase } from "@/domain/inventory/units";
 import { D, parseAmount } from "@/domain/money";
 import { audit, LocationContext, requirePermission } from "../access";
@@ -657,4 +658,34 @@ export async function ignorePosNames(db: Db, ctx: LocationContext, rawNames: str
     await audit(tx, ctx, "pos_name.bulk_ignored", "organization", ctx.organizationId, { names: names.size });
     return { ignored: names.size };
   });
+}
+
+/**
+ * Usage of every ingredient, recipe and menu item per business date, from the per-day item
+ * sales (product mix) of approved imports between two dates. Period totals without a date are skipped.
+ */
+export async function salesNodeUsage(db: DbOrTx, ctx: LocationContext, from: string, to: string) {
+  const lines = await db
+    .select({ businessDate: itemSalesLines.businessDate, alias: itemSalesLines.alias, rawName: itemSalesLines.rawName, quantity: itemSalesLines.quantity, preparedVoids: itemSalesLines.preparedVoids })
+    .from(itemSalesLines)
+    .innerJoin(itemSalesImports, eq(itemSalesImports.id, itemSalesLines.importId))
+    .where(and(eq(itemSalesLines.locationId, ctx.locationId), eq(itemSalesImports.active, true), gte(itemSalesLines.businessDate, from), lte(itemSalesLines.businessDate, to)));
+  const names = await resolvePosNames(db, ctx);
+  const rows: ItemSaleRow[] = [];
+  for (const l of lines) {
+    const t = names.get(l.alias);
+    if (!l.businessDate || t?.ignored) continue;
+    rows.push({ businessDate: l.businessDate, menuItemId: t?.menuItemId ?? null, modifierId: t?.modifierId ?? null, rawName: l.rawName, quantity: l.quantity, preparedVoids: l.preparedVoids });
+  }
+  const book = await loadRecipeBook(db, ctx);
+  const items = await db.select({ id: menuItems.id, recipeId: menuItems.recipeId }).from(menuItems).where(eq(menuItems.organizationId, ctx.organizationId));
+  const mods = await db.select().from(modifiers).where(eq(modifiers.organizationId, ctx.organizationId));
+  const mlines = mods.length ? await db.select().from(modifierLines).where(inArray(modifierLines.modifierId, mods.map((m) => m.id))) : [];
+  const usage = nodeUsageByDate(
+    rows,
+    book,
+    new Map(items.map((i) => [i.id, i])),
+    new Map(mods.map((m) => [m.id, { id: m.id, lines: mlines.filter((l) => l.modifierId === m.id) }])),
+  );
+  return { usage, book };
 }

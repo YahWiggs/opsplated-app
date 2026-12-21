@@ -5,11 +5,7 @@ import type { DbOrTx } from "@/db/client";
 import {
   budgetItems,
   ingredients,
-  itemSalesImports,
-  itemSalesLines,
   menuItems,
-  modifierLines,
-  modifiers,
   recipes,
   employeeRequests,
   kitchenSettings,
@@ -28,9 +24,8 @@ import { businessDate, dayOfWeek, startOfWeek } from "@/domain/calendar";
 import { parseAmount } from "@/domain/money";
 import { DEFAULT_TEMP_CHECKS, MAX_TEMP_CHECKS, parseCheckpointLine, TEMP_DEFAULTS, TempCheck, tempInRange } from "@/domain/ops";
 import { addDays } from "@/domain/sales/sales";
-import { CountAt, CoverSettings, estimatePrep, HISTORY_WEEKS, nodeUsageByDate, PrepEstimate, sourceConversion } from "@/domain/inventory/prepEstimate";
-import type { ItemSaleRow } from "@/domain/inventory/recipes";
-import { loadRecipeBook, resolvePosNames } from "./recipes";
+import { CountAt, CoverSettings, estimatePrep, HISTORY_WEEKS, PrepEstimate, sourceConversion } from "@/domain/inventory/prepEstimate";
+import { loadRecipeBook, salesNodeUsage } from "./recipes";
 import { audit, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
 
@@ -603,37 +598,7 @@ export async function prepEstimates(db: DbOrTx, ctx: LocationContext, date: stri
   const out = new Map<string, PrepEstimate>();
   const linked = items.filter((i) => i.ingredientId || i.recipeId || i.menuItemId);
   if (!linked.length) return out;
-  const from = addDays(date, -7 * HISTORY_WEEKS);
-  const to = addDays(date, -1);
-  const lines = await db
-    .select({ businessDate: itemSalesLines.businessDate, alias: itemSalesLines.alias, rawName: itemSalesLines.rawName, quantity: itemSalesLines.quantity, preparedVoids: itemSalesLines.preparedVoids })
-    .from(itemSalesLines)
-    .innerJoin(itemSalesImports, eq(itemSalesImports.id, itemSalesLines.importId))
-    .where(
-      and(
-        eq(itemSalesLines.locationId, ctx.locationId),
-        eq(itemSalesImports.active, true),
-        gte(itemSalesLines.businessDate, from),
-        lte(itemSalesLines.businessDate, to),
-      ),
-    );
-  const names = await resolvePosNames(db, ctx);
-  const rows: ItemSaleRow[] = [];
-  for (const l of lines) {
-    const t = names.get(l.alias);
-    if (!l.businessDate || t?.ignored) continue;
-    rows.push({ businessDate: l.businessDate, menuItemId: t?.menuItemId ?? null, modifierId: t?.modifierId ?? null, rawName: l.rawName, quantity: l.quantity, preparedVoids: l.preparedVoids });
-  }
-  const book = await loadRecipeBook(db, ctx);
-  const items_ = await db.select({ id: menuItems.id, recipeId: menuItems.recipeId }).from(menuItems).where(eq(menuItems.organizationId, ctx.organizationId));
-  const mods = await db.select().from(modifiers).where(eq(modifiers.organizationId, ctx.organizationId));
-  const mlines = mods.length ? await db.select().from(modifierLines).where(inArray(modifierLines.modifierId, mods.map((m) => m.id))) : [];
-  const usage = nodeUsageByDate(
-    rows,
-    book,
-    new Map(items_.map((i) => [i.id, i])),
-    new Map(mods.map((m) => [m.id, { id: m.id, lines: mlines.filter((l) => l.modifierId === m.id) }])),
-  );
+  const { usage, book } = await salesNodeUsage(db, ctx, addDays(date, -7 * HISTORY_WEEKS), addDays(date, -1));
   for (const item of linked) out.set(item.id, estimatePrep(sourceConversion(item, book, date), date, usage, settings));
   return out;
 }

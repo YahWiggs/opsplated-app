@@ -6,7 +6,7 @@ import { requireLocationCtx } from "@/server/session";
 
 const KITCHEN_LINKS: Record<(typeof KITCHEN_TABS)[number], string> = {
   temps: "Temp logs",
-  prep: "Prep chart",
+  prep: "Prep sheet",
   waste: "Waste",
   schedule: "Schedule",
   requests: "Employee requests",
