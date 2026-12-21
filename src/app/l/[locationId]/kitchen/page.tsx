@@ -3,7 +3,8 @@ import Link from "next/link";
 import { can } from "@/server/access";
 import { KITCHEN_TABS, KitchenTab, kitchenPermission } from "@/domain/permissions";
 import { checklistDay, kitchenAlerts, orderSheet, salesForecast } from "@/server/services/kitchen";
-import { getKitchenSettings, listBudgetItems, listCheckpoints, listRequests, locationToday, prepChart, readingsForDate, shiftsForWeek, wasteBetween } from "@/server/services/ops";
+import { prepSheetProgress } from "@/server/services/prepSheets";
+import { getKitchenSettings, listBudgetItems, listCheckpoints, listRequests, locationToday, readingsForDate, shiftsForWeek, wasteBetween } from "@/server/services/ops";
 import { requireLocationCtx } from "@/server/session";
 import { usd } from "@/lib/format";
 import { budgetSummary } from "@/domain/ops";
@@ -23,7 +24,7 @@ export default async function Kitchen({ params }: PageProps<"/l/[locationId]/kit
   const [checkpoints, readings, prep, shifts, waste, requests, budget, settings, alerts, lists, order, [forecast]] = await Promise.all([
     listCheckpoints(db, ctx),
     readingsForDate(db, ctx, today),
-    prepChart(db, ctx, today),
+    prepSheetProgress(db, ctx, today),
     shiftsForWeek(db, ctx, weekStart),
     wasteBetween(db, ctx, weekStart, today),
     listRequests(db, ctx),
@@ -82,7 +83,7 @@ export default async function Kitchen({ params }: PageProps<"/l/[locationId]/kit
           checkpoints.length ? (outToday ? `${outToday} out of range today` : "items checked today") : "add the items you temp",
           outToday ? "bad" : checkpoints.length && checkedToday.size < checkpoints.length ? "warn" : undefined,
         )}
-        {show("prep") && tile("prep", "Prep chart", prep.length ? `${prep.filter((p) => p.done).length}/${prep.length}` : "Set up", prep.length ? "items done today" : "add prep items and pars")}
+        {show("prep") && tile("prep", "Prep sheet", !prep.created ? "Create" : !prep.counted ? "Count" : `${prep.made}/${prep.toMake}`, !prep.created ? "today's prep sheet" : !prep.counted ? "enter what's on hand" : "items made today")}
         {show("checklists") && tile("checklists", "Checklists", tasksTotal ? `${tasksDone}/${tasksTotal}` : "Set up", tasksTotal ? "tasks done today" : "opening, closing, cleaning")}
         {show("schedule") && tile("schedule", "Schedule", String(todayShifts.length), `on today · ${shifts.length} shifts this week`)}
         {show("requests") && tile("requests", "Employee requests", String(pending), manage ? "waiting for your answer" : "of yours pending", pending && manage ? "warn" : undefined)}

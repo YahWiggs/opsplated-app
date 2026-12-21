@@ -204,3 +204,60 @@ export function estimatePrep(conv: SourceConversion, prepDate: string, usage: Ma
 function add(m: NodeUsage, k: string, q: Decimal) {
   m.set(k, (m.get(k) ?? ZERO).plus(q));
 }
+
+// ---------------------------------------------------------------------------
+// Prep sheet: every item in the restaurant at once
+// ---------------------------------------------------------------------------
+
+export interface SheetNode {
+  /** "i:<id>", "r:<id>" or "m:<id>". */
+  key: string;
+  name: string;
+  /** Section on the sheet, e.g. a storage area, "Prep recipes" or "Sold as is". */
+  group: string;
+  /** Unit the count is entered in. */
+  unit: string;
+  /** How much of the node's usage unit one count unit is (e.g. grams per lb). */
+  perUnit: Decimal;
+  /** Counted in whole pieces, so the need rounds up to a whole number. */
+  whole: boolean;
+}
+
+export interface SheetLine {
+  key: string;
+  name: string;
+  group: string;
+  unit: string;
+  need: Decimal;
+  todayAvg: Decimal | null;
+  tomorrowAvg: Decimal | null;
+}
+
+/**
+ * The need for every node on a prep day, in its count unit: enough to last until the
+ * cover time the next day, from the last six of the same weekdays, plus the cushion.
+ * Nodes with no history get a need of zero (they stay on the sheet; a blank count skips them).
+ */
+export function buildPrepSheet(nodes: SheetNode[], prepDate: string, usage: Map<string, NodeUsage>, settings: CoverSettings): { lines: SheetLine[]; todayDays: number; tomorrowDays: number } {
+  const shares = coverShares(settings);
+  const todayDates = sameWeekdays(prepDate, prepDate).filter((d) => usage.has(d));
+  const tomorrowDates = sameWeekdays(addDays(prepDate, 1), prepDate).filter((d) => usage.has(d));
+  const avg = (key: string, dates: string[], perUnit: Decimal) =>
+    dates.length ? dates.reduce((s, d) => s.plus(usage.get(d)!.get(key) ?? ZERO), ZERO).div(dates.length).div(perUnit) : null;
+  const cushion = D(100).plus(settings.cushionPct).div(100);
+  const lines = nodes.map((n) => {
+    const t = avg(n.key, todayDates, n.perUnit);
+    const m = avg(n.key, tomorrowDates, n.perUnit);
+    const raw = (shares.today.gt(0) ? (t ?? ZERO).times(shares.today) : ZERO).plus((m ?? ZERO).times(shares.tomorrow)).times(cushion);
+    const need = n.whole ? raw.ceil() : raw.times(10).ceil().div(10);
+    return { key: n.key, name: n.name, group: n.group, unit: n.unit, need, todayAvg: t, tomorrowAvg: m };
+  });
+  return { lines, todayDays: todayDates.length, tomorrowDays: tomorrowDates.length };
+}
+
+/** What to make: need minus the count, never below zero. A blank count means the item is skipped. */
+export function toMake(need: DecimalInput, onHand: DecimalInput | null, whole: boolean): Decimal | null {
+  if (onHand === null) return null;
+  const diff = Decimal.max(D(need).minus(onHand), ZERO);
+  return whole ? diff.ceil() : diff.times(10).ceil().div(10);
+}

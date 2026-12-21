@@ -11,14 +11,13 @@ import {
   moveCheckpoint,
   saveBudgetItem,
   saveCheckpoint,
-  savePrepChart,
-  savePrepItem,
   savePrepSettings,
   saveShift,
   submitRequest,
   getKitchenSettings,
   withdrawRequest,
 } from "@/server/services/ops";
+import { createPrepSheet, savePrepCounts, setPrepMade } from "@/server/services/prepSheets";
 import { run, str } from "./run";
 
 export type { KitchenResult } from "./run";
@@ -149,24 +148,7 @@ export async function withdrawRequestAction(locationId: string, id: string) {
   });
 }
 
-// Prep chart -----------------------------------------------------------------
-
-export async function savePrepItemAction(locationId: string, id: string | null, _p: unknown, f: FormData) {
-  return run(locationId, async ({ db, ctx }) => {
-    await savePrepItem(db, ctx, id, {
-      name: str(f, "name"),
-      unit: str(f, "unit"),
-      station: str(f, "station"),
-      shelfLifeDays: str(f, "shelfLifeDays"),
-      active: id ? f.get("active") === "on" : true,
-      pars: f.getAll("par").map(String),
-      source: str(f, "source"),
-      perUnitQuantity: str(f, "perUnitQuantity"),
-      perUnitUnit: str(f, "perUnitUnit"),
-    });
-    return id ? "Saved." : `Added ${str(f, "name").trim()}.`;
-  });
-}
+// Prep sheet -----------------------------------------------------------------
 
 export async function savePrepSettingsAction(locationId: string, _p: unknown, f: FormData) {
   return run(locationId, async ({ db, ctx }) => {
@@ -175,20 +157,26 @@ export async function savePrepSettingsAction(locationId: string, _p: unknown, f:
   });
 }
 
-export async function savePrepChartAction(locationId: string, date: string, _p: unknown, f: FormData) {
+export async function createPrepSheetAction(locationId: string, date: string) {
   return run(locationId, async ({ db, ctx }) => {
-    const ids = f.getAll("prepItemId").map(String);
+    await createPrepSheet(db, ctx, date);
+    return "Prep sheet ready. Enter what you have on hand.";
+  });
+}
+
+export async function savePrepCountsAction(locationId: string, date: string, _p: unknown, f: FormData) {
+  return run(locationId, async ({ db, ctx }) => {
+    const ids = f.getAll("lineId").map(String);
     const onHand = f.getAll("onHand").map(String);
-    const prepped = f.getAll("prepped").map(String);
-    const done = new Set(f.getAll("done").map(String));
-    await savePrepChart(
-      db,
-      ctx,
-      date,
-      ids.map((prepItemId, i) => ({ prepItemId, onHand: onHand[i] ?? "", prepped: prepped[i] ?? "", done: done.has(prepItemId) })),
-      str(f, "initials"),
-    );
-    return "Prep chart saved.";
+    await savePrepCounts(db, ctx, date, ids.map((lineId, i) => ({ lineId, onHand: onHand[i] ?? "" })), str(f, "initials"));
+    return "Counts saved.";
+  });
+}
+
+export async function savePrepMadeAction(locationId: string, date: string, _p: unknown, f: FormData) {
+  return run(locationId, async ({ db, ctx }) => {
+    await setPrepMade(db, ctx, date, f.getAll("made").map(String));
+    return "Saved.";
   });
 }
 

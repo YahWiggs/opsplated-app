@@ -38,11 +38,11 @@ import {
   optText,
   owned,
   parse,
-  prepChart,
   readingsForDate,
   rosterId,
   upsertKitchenSettings,
 } from "./ops";
+import { prepSheetProgress } from "./prepSheets";
 
 /**
  * The optional kitchen extras: temp log sign-off and thermometer calibration, employee
@@ -460,7 +460,7 @@ export async function endOfDay(db: DbOrTx, ctx: LocationContext, date: string) {
     listCheckpoints(db, ctx),
     readingsForDate(db, ctx, date),
     tempSignoff(db, ctx, date),
-    prepChart(db, ctx, date),
+    prepSheetProgress(db, ctx, date),
     checklistDay(db, ctx, date),
     logEntries(db, ctx, date, date),
     db.select().from(endOfDayReports).where(and(eq(endOfDayReports.locationId, ctx.locationId), eq(endOfDayReports.businessDate, date))),
@@ -482,8 +482,8 @@ export async function endOfDay(db: DbOrTx, ctx: LocationContext, date: string) {
     readings: readings.length,
     outOfTemp: readings.filter(({ r }) => !r.inRange).map(({ r, name }) => ({ name, tempF: r.tempF, action: r.correctiveAction })),
     signoff,
-    prepDone: prep.filter((p) => p.done).length,
-    prepTotal: prep.length,
+    prepDone: prep.made,
+    prepTotal: prep.toMake,
     checklists: lists.map((l) => ({ name: l.list.name, done: l.doneCount, total: l.tasks.length })),
     log,
     report: report ?? null,
@@ -567,9 +567,10 @@ export async function kitchenAlerts(db: DbOrTx, ctx: LocationContext, now = new 
   }
 
   if (on("prep", "prep")) {
-    const prep = await prepChart(db, ctx, today);
-    const left = prep.filter((p) => !p.done).length;
-    if (prep.length && left && nowMin >= 14 * 60) alerts.push({ kind: "prep", tone: "warn", text: `${left} prep item${left === 1 ? "" : "s"} not marked done today.`, href: "prep" });
+    const prep = await prepSheetProgress(db, ctx, today);
+    const left = prep.toMake - prep.made;
+    if (prep.created && !prep.counted && nowMin >= 11 * 60) alerts.push({ kind: "prep", tone: "warn", text: "Today's prep sheet hasn't been counted yet.", href: "prep" });
+    else if (left > 0 && nowMin >= 14 * 60) alerts.push({ kind: "prep", tone: "warn", text: `${left} prep item${left === 1 ? "" : "s"} not marked made today.`, href: "prep" });
   }
 
   if (manage && on("requests", "requests")) {

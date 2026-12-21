@@ -228,6 +228,58 @@ export const prepEntries = pgTable(
   (t) => [uniqueIndex("prep_entries_item_date_uq").on(t.prepItemId, t.businessDate)],
 );
 
+/**
+ * A day's prep sheet: created for a date, it lists every ingredient, prep recipe and
+ * sold-as-is item with the amount needed to last until the cover time the next day.
+ * Staff enter what's on hand and the sheet works out what to make.
+ */
+export const prepSheets = pgTable(
+  "prep_sheets",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    businessDate: date("business_date").notNull(),
+    /** counting until counts are saved, then counted. */
+    status: text("status").notNull().default("counting"),
+    /** Settings the estimate was made with: countAt, coverUntil, coverShare, cushionPct. */
+    settings: jsonb("settings").$type<{ countAt: string; coverUntil: string; coverShare: number; cushionPct: number }>().notNull(),
+    /** How many same-weekday days of item sales the estimate used, for the day and the next day. */
+    todayDays: smallint("today_days").notNull().default(0),
+    tomorrowDays: smallint("tomorrow_days").notNull().default(0),
+    createdBy: text("created_by").references(() => user.id),
+    createdAt: created(),
+    countedBy: text("counted_by").references(() => user.id),
+    countedAt: ts("counted_at"),
+    initials: text("initials"),
+  },
+  (t) => [uniqueIndex("prep_sheets_loc_date_uq").on(t.locationId, t.businessDate)],
+);
+
+export const prepSheetLines = pgTable(
+  "prep_sheet_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    sheetId: uuid("sheet_id").notNull().references(() => prepSheets.id, { onDelete: "cascade" }),
+    /** "i:<ingredientId>", "r:<recipeId>" or "m:<menuItemId>". */
+    nodeKey: text("node_key").notNull(),
+    name: text("name").notNull(),
+    groupName: text("group_name").notNull(),
+    unit: text("unit").notNull(),
+    whole: boolean("whole").notNull().default(false),
+    need: qty("need").notNull(),
+    todayAvg: qty("today_avg"),
+    tomorrowAvg: qty("tomorrow_avg"),
+    onHand: qty("on_hand"),
+    toMake: qty("to_make"),
+    made: boolean("made").notNull().default(false),
+    sortOrder: integer("sort_order").notNull().default(0),
+  },
+  (t) => [uniqueIndex("prep_sheet_lines_sheet_node_uq").on(t.sheetId, t.nodeKey)],
+);
+
 // ---------------------------------------------------------------------------
 // Budget: upcoming repairs, replacements, upgrades and remodels
 // ---------------------------------------------------------------------------
