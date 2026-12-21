@@ -26,7 +26,7 @@ import { calibrationPassed, clockLabel, forecastSales, KITCHEN_FEATURES, minutes
 const SHIFT_KEYS = SHIFTS.map((s) => s.key) as [string, ...string[]];
 const POSITION_KEYS = POSITIONS.map((p) => p.key) as [string, ...string[]];
 import { addDays } from "@/domain/sales/sales";
-import { LocationContext, can, requirePermission } from "../access";
+import { LocationContext, Permission, can, requirePermission } from "../access";
 import { AppError } from "../errors";
 import {
   DATE,
@@ -94,7 +94,7 @@ export async function signTempLog(db: DbOrTx, ctx: LocationContext, date: string
 }
 
 export async function logCalibration(db: DbOrTx, ctx: LocationContext, input: Record<string, unknown>) {
-  requirePermission(ctx, "ops:log");
+  requirePermission(ctx, "kitchen:temps");
   const v = parse(z.object({ thermometer: z.string().trim().min(1, "Name the thermometer").max(60), method: z.enum(["ice", "boiling"]), correctiveAction: optText(300) }), input);
   const reading = amount(input.readingF, "the reading", { required: true })!;
   const passed = calibrationPassed(v.method, reading);
@@ -145,7 +145,7 @@ export async function listAvailability(db: DbOrTx, ctx: LocationContext) {
 
 /** Replace one person's weekly availability. Anyone who logs can enter it, like a request. */
 export async function saveAvailability(db: DbOrTx, ctx: LocationContext, employeeName: string, days: AvailabilityDayInput[]) {
-  requirePermission(ctx, "ops:log");
+  requirePermission(ctx, "kitchen:schedule");
   const name = parse(z.string().trim().min(1, "Enter a name").max(80), employeeName);
   if (days.length !== 7) throw new AppError("bad_request", "Fill in all seven days.");
   const staffMemberId = await rosterId(db, ctx, name);
@@ -241,7 +241,7 @@ export interface OrderLineInput {
 }
 
 export async function saveOrderSheet(db: DbOrTx, ctx: LocationContext, date: string, lines: OrderLineInput[]) {
-  requirePermission(ctx, "ops:log");
+  requirePermission(ctx, "kitchen:orders");
   parse(DATE, date);
   const sheet = await orderSheet(db, ctx, date);
   let saved = 0;
@@ -397,7 +397,7 @@ export async function checklistDay(db: DbOrTx, ctx: LocationContext, date: strin
 
 /** Tick or untick a task for today. */
 export async function setTaskDone(db: DbOrTx, ctx: LocationContext, taskId: string, done: boolean, initials: string | null) {
-  requirePermission(ctx, "ops:log");
+  requirePermission(ctx, "kitchen:checklists");
   await owned(db, checklistTasks, taskId, ctx, "Task");
   const { today } = await locationToday(db, ctx);
   if (!done) {
@@ -417,7 +417,7 @@ export async function setTaskDone(db: DbOrTx, ctx: LocationContext, taskId: stri
 export const LOG_CATEGORIES = ["general", "food_safety", "maintenance", "staff", "guest", "delivery", "cash"] as const;
 
 export async function addLogEntry(db: DbOrTx, ctx: LocationContext, input: Record<string, unknown>) {
-  requirePermission(ctx, "ops:log");
+  requirePermission(ctx, "kitchen:log");
   const v = parse(z.object({ category: z.enum(LOG_CATEGORIES), body: z.string().trim().min(1, "Write the note").max(2000) }), input);
   const { today } = await locationToday(db, ctx);
   await db.insert(managerLogEntries).values({
@@ -524,11 +524,13 @@ export interface KitchenAlert {
 export async function kitchenAlerts(db: DbOrTx, ctx: LocationContext, now = new Date()): Promise<KitchenAlert[]> {
   const { loc, today } = await locationToday(db, ctx);
   const settings = await getKitchenSettings(db, ctx);
-  const on = (kind: string, feature: string) => !settings.muted.has(kind) && !settings.hidden.has(feature);
+  const onForStore = (kind: string, feature: string) => !settings.muted.has(kind) && !settings.hidden.has(feature);
   const yesterday = addDays(today, -1);
   const local = localDateTime(now, loc.timezone);
   const nowMin = minutes(local.time) + (local.date === today ? 0 : 24 * 60);
-  const manage = can(ctx.role, "ops:manage");
+  const manage = can(ctx, "ops:manage");
+  const tab = (feature: string) => manage || can(ctx, `kitchen:${feature}` as Permission);
+  const on = (kind: string, feature: string) => onForStore(kind, feature) && tab(feature);
   const alerts: KitchenAlert[] = [];
 
   if (on("temp_missed", "temps") || on("temp_out", "temps") || on("temp_signoff", "temps")) {
@@ -589,7 +591,7 @@ export async function kitchenAlerts(db: DbOrTx, ctx: LocationContext, now = new 
     if (!report?.signedAt) alerts.push({ kind: "eod", tone: "warn", text: "Yesterday's end-of-day report isn't signed.", href: `eod?date=${yesterday}` });
   }
 
-  if (manage && can(ctx.role, "reports:read") && on("budget", "budget")) {
+  if (manage && can(ctx, "reports:read") && on("budget", "budget")) {
     const [{ n }] = await db
       .select({ n: sql<number>`count(*)::int` })
       .from(budgetItems)

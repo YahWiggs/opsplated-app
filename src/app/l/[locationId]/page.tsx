@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { can } from "@/server/access";
+import { navAccess } from "@/server/navAccess";
 import { purchasingDashboard } from "@/server/services/reports";
 import { requireLocationCtx } from "@/server/session";
 import { pct, usd, weekLabel } from "@/lib/format";
@@ -59,14 +60,32 @@ export default async function Overview({ params }: PageProps<"/l/[locationId]">)
   const { ctx, db } = await requireLocationCtx(locationId);
   const base = `/l/${locationId}`;
 
-  if (!can(ctx.role, "reports:read")) {
+  if (!can(ctx, "reports:read")) {
+    const a = navAccess(ctx);
+    const links = [
+      a.temps && { href: `${base}/kitchen/temps`, title: "Take temps", note: "Log today's temp checks." },
+      a.kitchen && { href: `${base}/kitchen`, title: "Kitchen", note: "Prep, checklists, schedule and more." },
+      a.count && { href: `${base}/inventory/counts`, title: "Count inventory", note: "Start or continue a count." },
+      a.invoiceUpload && { href: `${base}/invoices`, title: "Upload an invoice", note: "Snap it when the delivery arrives." },
+      a.sales && { href: `${base}/sales`, title: "Sales", note: "Import or enter sales." },
+      a.labor && { href: `${base}/labor`, title: "Labor and tips", note: "Labor files and tip splits." },
+      a.team && { href: `${base}/team`, title: "Team", note: "Logins and what each role can see." },
+    ].filter((l): l is { href: string; title: string; note: string } => Boolean(l));
     return (
       <div className="stack">
-        <h1>Overview</h1>
-        <div className="card stack">
-          <p>Upload invoices as they arrive. A manager reviews and approves them.</p>
-          <Link className="btn" href={`${base}/invoices`}>Upload an invoice</Link>
-        </div>
+        <h1>Home</h1>
+        {links.length ? (
+          <div className="cards">
+            {links.map((l) => (
+              <Link key={l.href} href={l.href} className="card stat" style={{ textDecoration: "none" }}>
+                <div className="value" style={{ fontSize: 24 }}>{l.title}</div>
+                <div className="note">{l.note}</div>
+              </Link>
+            ))}
+          </div>
+        ) : (
+          <div className="card">Your login doesn&apos;t have any sections turned on yet. Ask an owner or manager to set it up.</div>
+        )}
       </div>
     );
   }

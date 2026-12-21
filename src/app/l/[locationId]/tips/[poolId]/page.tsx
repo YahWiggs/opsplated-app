@@ -42,7 +42,7 @@ export default async function TipPool({ params }: PageProps<"/l/[locationId]/tip
       </div>
       {pool.notes && <div className="card"><b>Notes</b><p style={{ whiteSpace: "pre-wrap", margin: "6px 0 0" }}>{pool.notes}</p></div>}
       {pool.paidAt && <p className="small muted">Marked paid {pool.paidAt.toLocaleDateString("en-US")}.</p>}
-      {can(ctx.role, "labor:manage") && <PoolActions locationId={locationId} poolId={pool.id} paid={pool.status === "paid"} />}
+      {can(ctx, "labor:manage") && <PoolActions locationId={locationId} poolId={pool.id} paid={pool.status === "paid"} />}
     </div>
   );
 }

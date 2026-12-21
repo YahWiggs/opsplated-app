@@ -14,10 +14,10 @@ export const metadata: Metadata = { title: "Inventory" };
 
 export default async function Inventory({ params }: PageProps<"/l/[locationId]/inventory">) {
   const { locationId } = await params;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["inventory:count", "inventory:approve", "inventory:manage"]);
   const base = `/l/${locationId}/inventory`;
   const [ings, state, unmapped] = await Promise.all([listIngredients(db, ctx), stockState(db, ctx), listVendorProducts(db, ctx, { unmappedOnly: true })]);
-  const manage = can(ctx.role, "inventory:manage");
+  const manage = can(ctx, "inventory:manage");
   const [loc] = await db.select().from(locations).where(eq(locations.id, ctx.locationId));
   const countedOn = (iso: string) => shortDate(businessDate(new Date(iso), loc.timezone, loc.businessDayCutoff));
   const areas = new Map<string, typeof ings>();

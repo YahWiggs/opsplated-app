@@ -14,7 +14,7 @@ const money = (v: string | null | undefined) => (v ? usd(v, 0) : "—");
 
 export default async function Forecast({ params }: PageProps<"/l/[locationId]/kitchen/forecast">) {
   const { locationId } = await params;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, "reports:read");
   const { today } = await locationToday(db, ctx);
   const [ahead, past] = await Promise.all([salesForecast(db, ctx, today, 14), salesForecast(db, ctx, addDays(today, -14), 14)]);
   const base = `/l/${locationId}/kitchen`;

@@ -11,9 +11,9 @@ export const metadata: Metadata = { title: "Kitchen settings" };
 
 export default async function KitchenSettings({ params }: PageProps<"/l/[locationId]/kitchen/settings">) {
   const { locationId } = await params;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, "ops:manage");
   const base = `/l/${locationId}/kitchen`;
-  if (!can(ctx.role, "ops:manage")) {
+  if (!can(ctx, "ops:manage")) {
     return <div className="stack"><p className="small"><Link href={base}>← Kitchen</Link></p><div className="notice info">Only owners and managers can change kitchen settings.</div></div>;
   }
   const s = await getKitchenSettings(db, ctx);

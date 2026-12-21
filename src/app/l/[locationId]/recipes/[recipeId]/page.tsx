@@ -16,7 +16,7 @@ export const metadata: Metadata = { title: "Recipe" };
 
 export default async function RecipePage({ params }: PageProps<"/l/[locationId]/recipes/[recipeId]">) {
   const { locationId, recipeId } = await params;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["inventory:manage", "reports:read"]);
   const [loc] = await db.select().from(locations).where(eq(locations.id, ctx.locationId));
   const today = businessDate(new Date(), loc.timezone, loc.businessDayCutoff);
   const d = await getRecipeDetail(db, ctx, recipeId, today).catch(() => null);
@@ -24,7 +24,7 @@ export default async function RecipePage({ params }: PageProps<"/l/[locationId]/
   const [ings, books] = await Promise.all([listIngredients(db, ctx, { includeInactive: true }), bookChoices(db, ctx)]);
   const bookName = new Map(books.map((b) => [b.id, b.name]));
   const ingBy = new Map(ings.map((i) => [i.id, i]));
-  const manage = can(ctx.role, "inventory:manage");
+  const manage = can(ctx, "inventory:manage");
   const current = d.versions.find((v) => v.version === d.currentVersion) ?? d.versions[0];
   const yieldUnit = current?.yieldUnit ?? "portion";
   const names = new Map<string, string>([...ings.map((i) => [i.id, i.name] as [string, string])]);

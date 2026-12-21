@@ -18,7 +18,7 @@ const KIND: Record<string, string> = {
 
 export default async function SalesReport({ params }: PageProps<"/l/[locationId]/sales/[reportId]">) {
   const { locationId, reportId } = await params;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["sales:import", "sales:approve", "reports:read"]);
   const { report, periods, conflicts, comparisons, uncoveredAfterReplace } = await getSalesReport(db, ctx, reportId);
   const warnings = (report.warnings as string[] | null) ?? [];
   return (
@@ -76,7 +76,7 @@ export default async function SalesReport({ params }: PageProps<"/l/[locationId]
           </tbody>
         </table>
       </div>
-      {report.status === "needs_review" && can(ctx.role, "sales:approve") && (
+      {report.status === "needs_review" && can(ctx, "sales:approve") && (
         <SalesReportActions locationId={locationId} reportId={report.id} version={report.version} hasConflicts={conflicts.length > 0} />
       )}
     </div>

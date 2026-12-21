@@ -137,7 +137,7 @@ function checkpointRounds(raw: unknown): number[] | null {
 
 /** Staff set up the items they temp, so any role that logs temps can add or edit them. */
 export async function saveCheckpoint(db: DbOrTx, ctx: LocationContext, id: string | null, input: Record<string, unknown>) {
-  requirePermission(ctx, "ops:log");
+  requirePermission(ctx, "kitchen:temps");
   const v = parse(
     z.object({ name: z.string().trim().min(1).max(80), kind: z.enum(KINDS), active: z.boolean(), station: optText(40), instructions: optText(200) }),
     input,
@@ -174,7 +174,7 @@ export async function saveCheckpoint(db: DbOrTx, ctx: LocationContext, id: strin
  * with the type's default safe range. Names already on the list are skipped.
  */
 export async function addCheckpoints(db: DbOrTx, ctx: LocationContext, text: string, kind: string) {
-  requirePermission(ctx, "ops:log");
+  requirePermission(ctx, "kitchen:temps");
   const k = parse(z.enum(KINDS), kind);
   const existing = await listCheckpoints(db, ctx, true);
   const seen = new Set(existing.map((c) => `${(c.station ?? "").toLowerCase()}|${c.name.toLowerCase()}`));
@@ -204,7 +204,7 @@ export async function addCheckpoints(db: DbOrTx, ctx: LocationContext, text: str
 
 /** Move a checkpoint one place up or down the walk-through order. */
 export async function moveCheckpoint(db: DbOrTx, ctx: LocationContext, id: string, direction: "up" | "down") {
-  requirePermission(ctx, "ops:log");
+  requirePermission(ctx, "kitchen:temps");
   await owned(db, tempCheckpoints, id, ctx, "Checkpoint");
   const list = await listCheckpoints(db, ctx, true);
   const i = list.findIndex((c) => c.id === id);
@@ -224,7 +224,7 @@ export interface ReadingInput {
 
 /** Log several readings at once (one round of checks). Out-of-range readings need a corrective action. */
 export async function logReadings(db: DbOrTx, ctx: LocationContext, round: number, readings: ReadingInput[], initials: string | null) {
-  requirePermission(ctx, "ops:log");
+  requirePermission(ctx, "kitchen:temps");
   const { checks } = await getKitchenSettings(db, ctx);
   if (!checks.some((c) => c.round === round)) throw new AppError("bad_request", "Pick which check this is.");
   if (!initials?.trim()) throw new AppError("bad_request", "Enter your initials.");
@@ -386,7 +386,7 @@ export async function knownStaffNames(db: DbOrTx, ctx: LocationContext) {
 const REASONS = ["expired", "spoiled", "dropped", "overcooked", "prep_error", "customer_return", "other"] as const;
 
 export async function logWaste(db: DbOrTx, ctx: LocationContext, input: Record<string, unknown>) {
-  requirePermission(ctx, "ops:log");
+  requirePermission(ctx, "kitchen:waste");
   const v = parse(
     z.object({
       businessDate: DATE,
@@ -433,7 +433,7 @@ export async function wasteItemSuggestions(db: DbOrTx, ctx: LocationContext) {
 const REQUEST_KINDS = ["time_off", "shift_swap", "availability", "other"] as const;
 
 export async function submitRequest(db: DbOrTx, ctx: LocationContext, input: Record<string, unknown>) {
-  requirePermission(ctx, "ops:log");
+  requirePermission(ctx, "kitchen:requests");
   const v = parse(
     z.object({
       employeeName: z.string().trim().min(1, "Enter a name").max(80),
@@ -465,7 +465,7 @@ export async function decideRequest(db: DbOrTx, ctx: LocationContext, id: string
 
 /** The person who submitted a pending request can take it back. */
 export async function withdrawRequest(db: DbOrTx, ctx: LocationContext, id: string) {
-  requirePermission(ctx, "ops:log");
+  requirePermission(ctx, "kitchen:requests");
   const row = await owned(db, employeeRequests, id, ctx, "Request");
   if (row.status !== "pending") throw new AppError("invalid_state", "Only pending requests can be withdrawn.");
   if (row.submittedBy !== ctx.userId) requirePermission(ctx, "ops:manage");
@@ -563,7 +563,7 @@ export interface PrepLineInput {
 }
 
 export async function savePrepChart(db: DbOrTx, ctx: LocationContext, date: string, lines: PrepLineInput[], initials: string | null) {
-  requirePermission(ctx, "ops:log");
+  requirePermission(ctx, "kitchen:prep");
   parse(DATE, date);
   const chart = await prepChart(db, ctx, date);
   for (const l of lines) {

@@ -212,8 +212,10 @@ describe("starter checklists", () => {
 
 describe("manager log and end of day", () => {
   it("keeps shift notes and a signed close-out", async () => {
-    await addLogEntry(db, cook, { category: "maintenance", body: "Walk-in gasket torn", initials: "CK" });
-    await expectAppError(addLogEntry(db, cook, { category: "nope", body: "x" }), "bad_request");
+    // Team members don't get the manager log book unless an owner turns it on.
+    await expectAppError(addLogEntry(db, cook, { category: "maintenance", body: "x" }), "forbidden");
+    await addLogEntry(db, owner, { category: "maintenance", body: "Walk-in gasket torn", initials: "CK" });
+    await expectAppError(addLogEntry(db, owner, { category: "nope", body: "x" }), "bad_request");
     const [entry] = await logEntries(db, owner, today, today);
     expect(entry.body).toBe("Walk-in gasket torn");
     expect(await logEntries(db, other, today, today)).toHaveLength(0);
@@ -230,7 +232,8 @@ describe("manager log and end of day", () => {
     expect(d.checklists[0]).toEqual({ name: "Opening", done: 1, total: 3 });
     expect((await endOfDay(db, other, today)).report).toBeNull();
 
-    await deleteLogEntry(db, cook, entry.id);
+    await expectAppError(deleteLogEntry(db, cook, entry.id), "forbidden");
+    await deleteLogEntry(db, owner, entry.id);
     expect(await logEntries(db, owner, today, today)).toHaveLength(0);
   });
 });

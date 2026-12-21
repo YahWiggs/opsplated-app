@@ -18,13 +18,13 @@ const OPEN: InvoiceStatus[] = ["uploaded", "extracting", "needs_review", "duplic
 export default async function Invoices({ params, searchParams }: PageProps<"/l/[locationId]/invoices">) {
   const { locationId } = await params;
   const sp = await searchParams;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["invoice:upload", "invoice:review", "invoice:approve"]);
   const filter = sp.status === "open" ? OPEN : sp.status === "posted" ? (["posted"] as InvoiceStatus[]) : undefined;
   const rows = await listInvoices(db, ctx, { status: filter, limit: 200 });
   const base = `/l/${locationId}/invoices`;
   const ai = isAiExtractionEnabled();
   const deletable = new Set(rows.filter((r) => canOfferUploadDelete(ctx, r.status, r.uploadedBy)).map((r) => r.id));
-  const rereadable = can(ctx.role, "invoice:review") ? (await findRereadableDocuments(db, ctx)).length : 0;
+  const rereadable = can(ctx, "invoice:review") ? (await findRereadableDocuments(db, ctx)).length : 0;
 
   return (
     <div className="stack">

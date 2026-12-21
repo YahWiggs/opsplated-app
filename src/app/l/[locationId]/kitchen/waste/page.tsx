@@ -16,13 +16,13 @@ export const metadata: Metadata = { title: "Waste" };
 export default async function Waste({ params, searchParams }: PageProps<"/l/[locationId]/kitchen/waste">) {
   const { locationId } = await params;
   const sp = await searchParams;
-  const { ctx, db } = await requireLocationCtx(locationId);
+  const { ctx, db } = await requireLocationCtx(locationId, ["kitchen:waste", "ops:manage"]);
   const { today, weekStart } = await locationToday(db, ctx);
   const range = sp.range === "30" ? "30" : sp.range === "ytd" ? "ytd" : "week";
   const from = range === "week" ? weekStart : range === "30" ? addDays(today, -29) : `${today.slice(0, 4)}-01-01`;
   const [entries, suggestions] = await Promise.all([wasteBetween(db, ctx, from, today), wasteItemSuggestions(db, ctx)]);
-  const manage = can(ctx.role, "ops:manage");
-  const logger = can(ctx.role, "ops:log");
+  const manage = can(ctx, "ops:manage");
+  const logger = can(ctx, "kitchen:waste");
   const costed = entries.filter((e) => e.estimatedCost !== null);
   const total = sum(costed.map((e) => D(e.estimatedCost!)));
 
