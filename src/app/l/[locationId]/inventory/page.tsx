@@ -7,6 +7,8 @@ import { D } from "@/domain/money";
 import { shortDate, usd } from "@/lib/format";
 import { showQty, showUnitCost } from "@/lib/units";
 import { can } from "@/server/access";
+import { caseLabel, packWords } from "@/domain/inventory/casePack";
+import { casePacks } from "@/server/services/counts";
 import { listIngredients, listVendorProducts, stockState, unitsOf } from "@/server/services/inventory";
 import { requireLocationCtx } from "@/server/session";
 
@@ -16,7 +18,7 @@ export default async function Inventory({ params }: PageProps<"/l/[locationId]/i
   const { locationId } = await params;
   const { ctx, db } = await requireLocationCtx(locationId, ["inventory:count", "inventory:approve", "inventory:manage"]);
   const base = `/l/${locationId}/inventory`;
-  const [ings, state, unmapped] = await Promise.all([listIngredients(db, ctx), stockState(db, ctx), listVendorProducts(db, ctx, { unmappedOnly: true })]);
+  const [ings, state, unmapped, packs] = await Promise.all([listIngredients(db, ctx), stockState(db, ctx), listVendorProducts(db, ctx, { unmappedOnly: true }), casePacks(db, ctx)]);
   const manage = can(ctx, "inventory:manage");
   const [loc] = await db.select().from(locations).where(eq(locations.id, ctx.locationId));
   const countedOn = (iso: string) => shortDate(businessDate(new Date(iso), loc.timezone, loc.businessDayCutoff));
@@ -60,10 +62,19 @@ export default async function Inventory({ params }: PageProps<"/l/[locationId]/i
                     const s = state.get(i.id);
                     const units = { ...unitsOf(i), displayUnit: i.displayUnit };
                     const value = s?.unitCost ? s.quantity.times(s.unitCost).toFixed(2) : null;
+                    const pack = packs.get(i.id) ?? null;
+                    const caseText = pack ? `${caseLabel(pack) ?? "1 case"} = ${showQty(pack.caseBase, units, 1)}` : null;
+                    const onShelf = s && pack ? packWords(s.quantity.toString(), pack) : null;
                     return (
                       <tr key={i.id}>
-                        <td>{manage ? <Link href={`${base}/ingredients/${i.id}`}>{i.name}</Link> : i.name}</td>
-                        <td className="num">{s ? showQty(s.quantity.toString(), units) : "—"}{s && s.quantity.isNeg() && <span className="pill bad" style={{ marginLeft: 6 }}>Negative</span>}</td>
+                        <td>
+                          {manage ? <Link href={`${base}/ingredients/${i.id}`}>{i.name}</Link> : i.name}
+                          {caseText && <div className="small muted" style={{ opacity: 0.75 }}>{caseText}</div>}
+                        </td>
+                        <td className="num">
+                          {s ? showQty(s.quantity.toString(), units) : "—"}
+                          {onShelf && <div className="small muted" style={{ opacity: 0.75 }}>≈ {onShelf}</div>}{s && s.quantity.isNeg() && <span className="pill bad" style={{ marginLeft: 6 }}>Negative</span>}
+                        </td>
                         <td className="num">{showUnitCost(s?.unitCost?.toString(), units)}</td>
                         <td className="num">{usd(value)}</td>
                         <td>{s?.lastCountAt ? countedOn(s.lastCountAt) : <span className="pill warn">Never</span>}</td>

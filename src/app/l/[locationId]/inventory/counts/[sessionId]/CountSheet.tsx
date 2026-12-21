@@ -2,6 +2,8 @@
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { showQty } from "@/lib/units";
 import type { IngredientUnits } from "@/domain/inventory/units";
+import { caseLabel, packWords, withCaseUnits, type CasePack } from "@/domain/inventory/casePack";
+import { totalCount } from "@/domain/inventory/ledger";
 import { approveCountAction, saveCountAction, voidCountAction } from "../../actions";
 
 export interface SheetLine {
@@ -11,6 +13,8 @@ export interface SheetLine {
   units: IngredientUnits & { displayUnit: string | null };
   unitChoices: string[];
   caseSizeBase: string | null;
+  /** What is in one case (inner bags, cans...), from the supplier's invoices. */
+  pack: CasePack | null;
   cases: string | null;
   partialQuantity: string | null;
   partialUnit: string | null;
@@ -24,6 +28,14 @@ export interface SheetLine {
 type Entry = { cases: string; partialQuantity: string; partialUnit: string; tare: string; manualUnitCost: string };
 type Summary = { complete: boolean; totalValue: string; missingCount: { id: string; name: string }[]; missingCost: { id: string; name: string }[] };
 
+function safeTotal(...args: Parameters<typeof totalCount>) {
+  try {
+    return totalCount(...args);
+  } catch {
+    return null; // half-typed number
+  }
+}
+
 const n = (v: string | null) => (v === null ? "" : String(Number(v)));
 
 export function CountSheet({ locationId, sessionId, version, type, lines, canApprove }: {
@@ -36,7 +48,7 @@ export function CountSheet({ locationId, sessionId, version, type, lines, canApp
 }) {
   const storageKey = `opsplated:count:${sessionId}`;
   const initial = useMemo(
-    () => Object.fromEntries(lines.map((l) => [l.ingredientId, { cases: n(l.cases), partialQuantity: n(l.partialQuantity), partialUnit: l.partialUnit ?? l.units.displayUnit ?? l.units.baseUnit, tare: n(l.tare), manualUnitCost: n(l.manualUnitCost) }])) as Record<string, Entry>,
+    () => Object.fromEntries(lines.map((l) => [l.ingredientId, { cases: n(l.cases), partialQuantity: n(l.partialQuantity), partialUnit: l.partialUnit ?? l.pack?.innerName ?? l.units.displayUnit ?? l.units.baseUnit, tare: n(l.tare), manualUnitCost: n(l.manualUnitCost) }])) as Record<string, Entry>,
     [lines],
   );
   const [entries, setEntries] = useState<Record<string, Entry>>(initial);
@@ -130,25 +142,34 @@ export function CountSheet({ locationId, sessionId, version, type, lines, canApp
         {shown.map((l) => {
           const e = entries[l.ingredientId];
           const err = lineErrors[l.ingredientId];
+          const inner = l.pack?.innerName ?? null;
+          const hint = l.caseSizeBase
+            ? `${caseLabel(l.pack) ?? "1 case"} = ${showQty(l.caseSizeBase, l.units, 1)}${inner ? ` · count unopened ${inner}s instead of weighing` : ""}`
+            : null;
+          const live = isCounted(l)
+            ? safeTotal({ cases: e.cases.trim() || null, caseSizeBase: l.caseSizeBase, partialQuantity: e.partialQuantity.trim() || null, partialUnit: e.partialUnit, tare: e.tare.trim() || null }, withCaseUnits(l.units, l.pack))
+            : null;
+          const prevPacks = l.previous ? packWords(l.previous, l.pack) : null;
           return (
             <div key={l.ingredientId} className="card" style={{ padding: 12, borderColor: err ? "var(--bad)" : undefined }}>
               <div className="spread" style={{ alignItems: "baseline" }}>
                 <b>{l.name}</b>
                 <span className="small muted">
                   {isCounted(l) ? "" : "Not counted · "}
-                  {l.previous ? `Last count ${showQty(l.previous, l.units)}` : "First count"}
+                  {l.previous ? `Last count ${showQty(l.previous, l.units)}${prevPacks ? ` (${prevPacks})` : ""}` : "First count"}
                 </span>
               </div>
+              {hint && <p className="small muted" style={{ margin: "2px 0 0", opacity: 0.75 }}>{hint}</p>}
               <div className="row" style={{ alignItems: "end", marginTop: 6 }}>
                 {l.caseSizeBase && (
                   <label className="field" style={{ width: 140 }}>
-                    Full cases <span className="small muted">({showQty(l.caseSizeBase, l.units, 1)})</span>
-                    <input inputMode="decimal" value={e.cases} onChange={(ev) => update(l.ingredientId, { cases: ev.target.value })} aria-label={`${l.name} full cases`} />
+                    Full cases
+                    <input inputMode="decimal" value={e.cases} placeholder="unopened" onChange={(ev) => update(l.ingredientId, { cases: ev.target.value })} aria-label={`${l.name} full cases`} />
                   </label>
                 )}
                 <label className="field" style={{ width: 120 }}>
-                  {l.caseSizeBase ? "Plus loose" : "Amount"}
-                  <input inputMode="decimal" value={e.partialQuantity} onChange={(ev) => update(l.ingredientId, { partialQuantity: ev.target.value })} aria-label={`${l.name} amount`} />
+                  {l.caseSizeBase ? (inner ? "Plus open case" : "Plus loose") : "Amount"}
+                  <input inputMode="decimal" value={e.partialQuantity} placeholder={inner ? `${inner}s` : undefined} onChange={(ev) => update(l.ingredientId, { partialQuantity: ev.target.value })} aria-label={`${l.name} amount`} />
                 </label>
                 <label className="field" style={{ width: 100 }}>
                   Unit
@@ -170,6 +191,9 @@ export function CountSheet({ locationId, sessionId, version, type, lines, canApp
                 )}
                 <button type="button" className="btn secondary small" onClick={() => update(l.ingredientId, { cases: "", partialQuantity: "0" })}>None on hand</button>
               </div>
+              {live?.status === "counted" && (l.caseSizeBase || e.partialUnit !== (l.units.displayUnit ?? l.units.baseUnit)) && (
+                <p className="small muted" style={{ margin: "6px 0 0", opacity: 0.75 }}>= {showQty(live.quantity.toString(), l.units)}</p>
+              )}
               {err && <p className="small" style={{ color: "var(--bad)", margin: "6px 0 0" }}>{err}</p>}
             </div>
           );
