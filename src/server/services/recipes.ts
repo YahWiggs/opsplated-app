@@ -1,8 +1,9 @@
 import { and, asc, count, countDistinct, desc, eq, gte, ilike, inArray, isNull, lte, sql } from "drizzle-orm";
 import Papa from "papaparse";
 import type { Db, DbOrTx } from "@/db/client";
-import { ingredients, itemSalesImports, itemSalesLines, menuItems, modifierLines, modifiers, posAliases, recipeBooks, recipeLines, recipes, recipeVersions } from "@/db/schema";
-import { nodeUsageByDate } from "@/domain/inventory/prepEstimate";
+import { ingredients, itemSalesImports, salesPeriods, itemSalesLines, menuItems, modifierLines, modifiers, posAliases, recipeBooks, recipeLines, recipes, recipeVersions } from "@/db/schema";
+import { NodeUsage, nodeUsageByDate } from "@/domain/inventory/prepEstimate";
+import { addDays } from "@/domain/sales/sales";
 import { normalizeDate } from "@/domain/invoices/tabularExtractor";
 import { costUsage, explodeRecipe, findCycle, ItemSaleRow, RecipeBook, RecipeLineDef, RecipeVersionDef, versionOn } from "@/domain/inventory/recipes";
 import { dimensionOf, normalizeUnit, toBase } from "@/domain/inventory/units";
@@ -661,31 +662,67 @@ export async function ignorePosNames(db: Db, ctx: LocationContext, rawNames: str
 }
 
 /**
- * Usage of every ingredient, recipe and menu item per business date, from the per-day item
- * sales (product mix) of approved imports between two dates. Period totals without a date are skipped.
+ * Usage of every ingredient, recipe and menu item per business date, from the item sales
+ * (product mix) of approved imports between two dates.
+ *
+ * Per-day lines are used as is. Period totals (a 15-day product mix with no dates) are spread
+ * over the period's days in proportion to each day's net sales, or evenly when daily sales
+ * are missing, so weekday patterns still come through.
  */
 export async function salesNodeUsage(db: DbOrTx, ctx: LocationContext, from: string, to: string) {
+  const imports = await db
+    .select({ id: itemSalesImports.id, startDate: itemSalesImports.startDate, endDate: itemSalesImports.endDate })
+    .from(itemSalesImports)
+    .where(and(eq(itemSalesImports.locationId, ctx.locationId), eq(itemSalesImports.active, true), lte(itemSalesImports.startDate, to), gte(itemSalesImports.endDate, from)));
+  const empty = { usage: new Map<string, NodeUsage>(), book: await loadRecipeBook(db, ctx) };
+  if (!imports.length) return empty;
   const lines = await db
-    .select({ businessDate: itemSalesLines.businessDate, alias: itemSalesLines.alias, rawName: itemSalesLines.rawName, quantity: itemSalesLines.quantity, preparedVoids: itemSalesLines.preparedVoids })
+    .select({ importId: itemSalesLines.importId, businessDate: itemSalesLines.businessDate, alias: itemSalesLines.alias, rawName: itemSalesLines.rawName, quantity: itemSalesLines.quantity, preparedVoids: itemSalesLines.preparedVoids })
     .from(itemSalesLines)
-    .innerJoin(itemSalesImports, eq(itemSalesImports.id, itemSalesLines.importId))
-    .where(and(eq(itemSalesLines.locationId, ctx.locationId), eq(itemSalesImports.active, true), gte(itemSalesLines.businessDate, from), lte(itemSalesLines.businessDate, to)));
+    .where(inArray(itemSalesLines.importId, imports.map((i) => i.id)));
   const names = await resolvePosNames(db, ctx);
-  const rows: ItemSaleRow[] = [];
-  for (const l of lines) {
-    const t = names.get(l.alias);
-    if (!l.businessDate || t?.ignored) continue;
-    rows.push({ businessDate: l.businessDate, menuItemId: t?.menuItemId ?? null, modifierId: t?.modifierId ?? null, rawName: l.rawName, quantity: l.quantity, preparedVoids: l.preparedVoids });
-  }
-  const book = await loadRecipeBook(db, ctx);
+  const book = empty.book;
   const items = await db.select({ id: menuItems.id, recipeId: menuItems.recipeId }).from(menuItems).where(eq(menuItems.organizationId, ctx.organizationId));
   const mods = await db.select().from(modifiers).where(eq(modifiers.organizationId, ctx.organizationId));
   const mlines = mods.length ? await db.select().from(modifierLines).where(inArray(modifierLines.modifierId, mods.map((m) => m.id))) : [];
-  const usage = nodeUsageByDate(
-    rows,
-    book,
-    new Map(items.map((i) => [i.id, i])),
-    new Map(mods.map((m) => [m.id, { id: m.id, lines: mlines.filter((l) => l.modifierId === m.id) }])),
-  );
+  const itemMap = new Map(items.map((i) => [i.id, i]));
+  const modMap = new Map(mods.map((m) => [m.id, { id: m.id, lines: mlines.filter((l) => l.modifierId === m.id) }]));
+  const toRow = (l: (typeof lines)[number], date: string): ItemSaleRow | null => {
+    const t = names.get(l.alias);
+    if (t?.ignored) return null;
+    return { businessDate: date, menuItemId: t?.menuItemId ?? null, modifierId: t?.modifierId ?? null, rawName: l.rawName, quantity: l.quantity, preparedVoids: l.preparedVoids };
+  };
+
+  // Per-day lines.
+  const dated = lines.flatMap((l) => (l.businessDate && l.businessDate >= from && l.businessDate <= to ? [toRow(l, l.businessDate)].filter((r): r is ItemSaleRow => !!r) : []));
+  const usage = nodeUsageByDate(dated, book, itemMap, modMap);
+
+  // Period totals, spread over their days by daily net sales.
+  const periodImports = imports.filter((i) => lines.some((l) => l.importId === i.id && !l.businessDate));
+  if (periodImports.length) {
+    const first = periodImports.reduce((m, i) => (i.startDate < m ? i.startDate : m), from);
+    const last = periodImports.reduce((m, i) => (i.endDate > m ? i.endDate : m), to);
+    const daily = await db
+      .select({ date: salesPeriods.startDate, netSales: salesPeriods.netSales })
+      .from(salesPeriods)
+      .where(and(eq(salesPeriods.locationId, ctx.locationId), eq(salesPeriods.active, true), eq(salesPeriods.granularity, "daily"), sql`${salesPeriods.startDate} = ${salesPeriods.endDate}`, gte(salesPeriods.startDate, first), lte(salesPeriods.startDate, last)));
+    const salesOn = new Map(daily.flatMap((d) => (d.netSales !== null ? [[d.date, D(d.netSales)] as const] : [])));
+    for (const imp of periodImports) {
+      const rows = lines.flatMap((l) => (l.importId === imp.id && !l.businessDate ? [toRow(l, imp.endDate)].filter((r): r is ItemSaleRow => !!r) : []));
+      const total = nodeUsageByDate(rows, book, itemMap, modMap).get(imp.endDate);
+      if (!total) continue;
+      const days: string[] = [];
+      for (let d = imp.startDate; d <= imp.endDate; d = addDays(d, 1)) days.push(d);
+      const allSales = days.every((d) => salesOn.has(d));
+      const sum = allSales ? days.reduce((acc, d) => acc.plus(salesOn.get(d)!), D(0)) : D(0);
+      for (const d of days) {
+        if (d < from || d > to) continue;
+        const share = allSales && sum.gt(0) ? salesOn.get(d)!.div(sum) : D(1).div(days.length);
+        let day = usage.get(d);
+        if (!day) usage.set(d, (day = new Map()));
+        for (const [k, q] of total) day.set(k, (day.get(k) ?? D(0)).plus(q.times(share)));
+      }
+    }
+  }
   return { usage, book };
 }
