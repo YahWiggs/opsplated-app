@@ -261,3 +261,19 @@ export function toMake(need: DecimalInput, onHand: DecimalInput | null, whole: b
   const diff = Decimal.max(D(need).minus(onHand), ZERO);
   return whole ? diff.ceil() : diff.times(10).ceil().div(10);
 }
+
+/** Prep sheet sections in order: the morning prep focus first, everything else after. */
+export const PREP_GROUPS = ["Bread", "Desserts", "Meat", "Other items"] as const;
+
+const DESSERT = /\b(cookies?|brownies?|cinnabons?|minibons?|frosting|icing|cakes?|desserts?|pies?|muffins?|cinnamon|cheesecake)\b/i;
+const BREAD = /\b(buns?|breads?|breadsticks?|dough|loaf|loaves|crusts?|flatbreads?|rolls?|tortillas?|hoagies?|bagels?|croissants?|sourdough|rye|yeast)\b/i;
+const MEAT = /\b(turkey|ham|beef|pastrami|corned|chicken|bacon|salami|pepperoni|sausages?|pre-?stack|brisket|pork|tuna|meats?|steak|philly|capicola|prosciutto)\b/i;
+
+/** Which prep sheet section an item belongs in, from its name. Soups stay with other items. */
+export function prepGroup(name: string): (typeof PREP_GROUPS)[number] {
+  if (/\bsoups?\b/i.test(name)) return "Other items";
+  if (DESSERT.test(name)) return "Desserts";
+  if (BREAD.test(name)) return "Bread";
+  if (MEAT.test(name)) return "Meat";
+  return "Other items";
+}

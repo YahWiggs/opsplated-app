@@ -99,7 +99,13 @@ describe("prep sheet", () => {
     expect(line("Sandwich bun").whole).toBe(true);
     // Prep recipe in its yield unit: (4 + 2 × 0.6) × 1.1 = 5.72 → 5.8 lb.
     expect(Number(line("Turkey salad").need)).toBe(5.8);
-    expect(line("Turkey salad").groupName).toBe("Prep recipes");
+    expect(line("Turkey salad").groupName).toBe("Meat");
+    expect(line("Sandwich bun").groupName).toBe("Bread");
+    expect(line("Cookie").groupName).toBe("Desserts");
+    expect(line("Mayo").groupName).toBe("Other items");
+    // Sections run bread, desserts, meat, then other items.
+    const order = [...new Set(sheet.lines.map((l) => l.groupName))];
+    expect(order).toEqual(["Bread", "Desserts", "Meat", "Other items"]);
     // Sold as is: (12 + 12 × 0.6) × 1.1 = 21.12 → 22.
     expect(Number(line("Cookie").need)).toBe(22);
     // Menu items with recipes and unsold items are not on the sheet.
