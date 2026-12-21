@@ -17,7 +17,7 @@ import {
   getKitchenSettings,
   withdrawRequest,
 } from "@/server/services/ops";
-import { createPrepSheet, savePrepCounts, setPrepMade } from "@/server/services/prepSheets";
+import { createPrepSheet, savePrepCounts, savePrepSheetItems, setPrepMade } from "@/server/services/prepSheets";
 import { run, str } from "./run";
 
 export type { KitchenResult } from "./run";
@@ -170,6 +170,13 @@ export async function savePrepCountsAction(locationId: string, date: string, _p:
     const onHand = f.getAll("onHand").map(String);
     await savePrepCounts(db, ctx, date, ids.map((lineId, i) => ({ lineId, onHand: onHand[i] ?? "" })), str(f, "initials"));
     return "Counts saved.";
+  });
+}
+
+export async function savePrepSheetItemsAction(locationId: string, _p: unknown, f: FormData) {
+  return run(locationId, async ({ db, ctx }) => {
+    const n = await savePrepSheetItems(db, ctx, f.getAll("listed").map(String), f.getAll("shown").map(String));
+    return `Saved. ${n} item${n === 1 ? "" : "s"} on the prep sheet. Refresh today's sheet to apply.`;
   });
 }
 

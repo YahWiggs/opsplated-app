@@ -7,7 +7,7 @@ import { createIngredient } from "@/server/services/inventory";
 import { approveItemSales, importItemSalesFile } from "@/server/services/itemSales";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
 import { locationToday, savePrepSettings } from "@/server/services/ops";
-import { createPrepSheet, getPrepSheet, prepSheetProgress, savePrepCounts, setPrepMade } from "@/server/services/prepSheets";
+import { createPrepSheet, getPrepSheet, prepSheetItems, prepSheetProgress, savePrepCounts, savePrepSheetItems, setPrepMade } from "@/server/services/prepSheets";
 import { createMenuItem, createRecipe } from "@/server/services/recipes";
 import { dayOfWeek } from "@/domain/calendar";
 import { addDays } from "@/domain/sales/sales";
@@ -142,5 +142,22 @@ describe("prep sheet", () => {
     expect(await getPrepSheet(db, other, today)).toBeNull();
     await expectAppError(savePrepCounts(db, other, today, [{ lineId: r.id, onHand: "1" }], null), "not_found");
     await expectAppError(savePrepCounts(db, cook, today, [{ lineId: r.id, onHand: "-1" }], null), "bad_request");
+
+    // Managers choose what is on the sheet: take Mayo off, the rest stay.
+    const items = await prepSheetItems(db, owner);
+    expect(items.every((i) => i.shown)).toBe(true);
+    const mayo = items.find((i) => i.name === "Mayo")!;
+    const all = items.map((i) => i.key);
+    expect(await savePrepSheetItems(db, owner, all, all.filter((k) => k !== mayo.key))).toBe(all.length - 1);
+    await createPrepSheet(db, cook, today);
+    const trimmed = (await getPrepSheet(db, owner, today))!;
+    expect(trimmed.lines.find((l) => l.name === "Mayo")).toBeUndefined();
+    expect(trimmed.lines).toHaveLength(all.length - 1);
+    expect((await prepSheetItems(db, owner)).find((i) => i.key === mayo.key)!.shown).toBe(false);
+    // Add it back.
+    await savePrepSheetItems(db, owner, [mayo.key], [mayo.key]);
+    expect((await prepSheetItems(db, owner)).every((i) => i.shown)).toBe(true);
+    await expectAppError(savePrepSheetItems(db, cook, [mayo.key], []), "forbidden");
+    await expectAppError(savePrepSheetItems(db, owner, ["nope"], []), "bad_request");
   });
 });
