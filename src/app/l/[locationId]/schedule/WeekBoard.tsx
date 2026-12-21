@@ -102,11 +102,11 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
             draggable={d.manage}
             onDragStart={(e) => { e.dataTransfer.setData("text/shift", s.id); e.dataTransfer.effectAllowed = "copyMove"; }}
             onClick={() => (d.manage ? editShift(s) : setShift(null))}
-            title={[`${shortRange(s.startTime, s.endTime)} · ${hrs(s.hours)} h`, s.position, s.notes, ...s.warnings.map((w) => `⚠ ${w.text}`)].filter(Boolean).join("\n")}
+            title={[`${shortRange(s.startTime, s.endTime)} · ${hrs(s.hours)} h${s.breakMinutes > 0 ? ` (after ${s.breakMinutes} min break)` : ""}`, s.position, s.notes, ...s.warnings.map((w) => `⚠ ${w.text}`)].filter(Boolean).join("\n")}
             aria-label={`${s.employeeName ?? "Open shift"} ${shortRange(s.startTime, s.endTime)}${s.position ? `, ${s.position}` : ""}`}
           >
             <span className="chip-time">{shortRange(s.startTime, s.endTime)}</span>
-            {s.position && <span className="chip-pos">{s.position}</span>}
+            {(s.position || s.breakMinutes > 0) && <span className="chip-pos">{[s.position, s.breakMinutes > 0 ? `${s.breakMinutes}m break` : null].filter(Boolean).join(" · ")}</span>}
             {s.notes && <span className="chip-note">💬 {s.notes}</span>}
             {s.warnings.map((w, i) => <span key={i} className={`chip-flag ${w.tone}`}>⚠ {w.text}</span>)}
             {s.swapPending && <span className="chip-flag warn">⇄ {s.swapPending}</span>}
