@@ -13,6 +13,7 @@ export interface NavAccess {
   recipes: boolean;
   kitchen: boolean;
   temps: boolean;
+  schedule: boolean;
   labor: boolean;
   reports: boolean;
   team: boolean;
@@ -32,6 +33,7 @@ export function navAccess(ctx: LocationContext): NavAccess {
     recipes: canAny(ctx, "inventory:manage", "reports:read"),
     kitchen: kitchenTabs || can(ctx, "ops:manage"),
     temps: can(ctx, "kitchen:temps") || can(ctx, "ops:manage"),
+    schedule: canAny(ctx, "kitchen:schedule", "kitchen:requests", "ops:manage"),
     labor: can(ctx, "labor:read"),
     reports: can(ctx, "reports:read"),
     team: can(ctx, "members:manage"),

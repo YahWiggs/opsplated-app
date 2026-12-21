@@ -103,8 +103,8 @@ export const scheduleShifts = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: org(),
     locationId: loc(),
-    /** Staff are named here so people without an OpsPlated login can be scheduled. */
-    employeeName: text("employee_name").notNull(),
+    /** Staff are named here so people without an OpsPlated login can be scheduled. Null is an open shift anyone can pick up. */
+    employeeName: text("employee_name"),
     /** Matching staff_members roster entry, filled when the name matches the roster. */
     staffMemberId: uuid("staff_member_id"),
     position: text("position"),
@@ -119,6 +119,85 @@ export const scheduleShifts = pgTable(
     updatedAt: updated(),
   },
   (t) => [index("schedule_shifts_loc_date_idx").on(t.locationId, t.shiftDate)],
+);
+
+/** A schedule week's state: when it was posted for the team, and when it last changed. */
+export const scheduleWeeks = pgTable(
+  "schedule_weeks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    weekStart: date("week_start").notNull(),
+    publishedAt: ts("published_at"),
+    publishedBy: text("published_by").references(() => user.id),
+    /** Last time a shift in the week was added, changed or removed. */
+    changedAt: ts("changed_at"),
+    /** A note shown at the top of the week for everyone ("Inventory Sunday night, all hands"). */
+    note: text("note"),
+    updatedAt: updated(),
+  },
+  (t) => [uniqueIndex("schedule_weeks_loc_week_uq").on(t.locationId, t.weekStart)],
+);
+
+export const DAY_NOTE_KINDS = ["note", "alert", "catering", "event", "delivery", "holiday", "blackout"] as const;
+export type DayNoteKind = (typeof DAY_NOTE_KINDS)[number];
+
+/** Notes pinned to a day on the schedule: alerts, caterings, events, trucks, holidays and time-off blackouts. */
+export const scheduleDayNotes = pgTable(
+  "schedule_day_notes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    noteDate: date("note_date").notNull(),
+    kind: text("kind").$type<DayNoteKind>().notNull().default("note"),
+    title: text("title").notNull(),
+    details: text("details"),
+    /** Optional HH:MM, e.g. when a catering is due out. */
+    atTime: text("at_time"),
+    /** Catering head count or order size, when it matters for staffing. */
+    headcount: integer("headcount"),
+    createdBy: text("created_by").references(() => user.id),
+    createdAt: created(),
+    updatedAt: updated(),
+  },
+  (t) => [index("schedule_day_notes_loc_date_idx").on(t.locationId, t.noteDate)],
+);
+
+export interface SchedulePosition {
+  name: string;
+  /** Hex color for the shift chips. */
+  color: string;
+}
+
+export interface ShiftPreset {
+  label: string;
+  start: string;
+  end: string;
+  breakMinutes: number;
+  position: string | null;
+}
+
+/** Per-location schedule setup: positions and their colors, one-click shift times, labor target. */
+export const scheduleSettings = pgTable(
+  "schedule_settings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    positions: jsonb("positions").$type<SchedulePosition[]>(),
+    presets: jsonb("presets").$type<ShiftPreset[]>(),
+    /** Target labor cost as a percent of sales. */
+    laborTargetPct: numeric("labor_target_pct", { precision: 5, scale: 2 }),
+    /** Weekly hours after which overtime (1.5x) starts. */
+    overtimeAfter: numeric("overtime_after", { precision: 5, scale: 2 }).notNull().default("40"),
+    /** Hours shown on the day view's coverage chart. */
+    dayStart: text("day_start").notNull().default("06:00"),
+    dayEnd: text("day_end").notNull().default("23:00"),
+    updatedAt: updated(),
+  },
+  (t) => [uniqueIndex("schedule_settings_loc_uq").on(t.locationId)],
 );
 
 // ---------------------------------------------------------------------------
@@ -161,6 +240,12 @@ export const employeeRequests = pgTable(
     startDate: date("start_date"),
     endDate: date("end_date"),
     details: text("details"),
+    /** Time off for part of a day: both set. Null means the whole day. */
+    fromTime: text("from_time"),
+    toTime: text("to_time"),
+    /** Shift swap / give-away: the shift, and who takes it (null = post it as an open shift). */
+    shiftId: uuid("shift_id"),
+    coverName: text("cover_name"),
     status: employeeRequestStatusEnum("status").notNull().default("pending"),
     response: text("response"),
     submittedBy: text("submitted_by").references(() => user.id),

@@ -3,12 +3,10 @@ import { ALERT_KINDS } from "@/domain/ops";
 import {
   addChecklistTasks,
   addLogEntry,
-  deleteAvailability,
   deleteLogEntry,
   loadStarterChecklists,
   logCalibration,
   removeChecklistTask,
-  saveAvailability,
   saveChecklist,
   saveEndOfDay,
   saveHiddenFeatures,
@@ -17,7 +15,6 @@ import {
   saveOrderSheet,
   setTaskDone,
   signTempLog,
-  type AvailabilityDayInput,
 } from "@/server/services/kitchen";
 import { saveTempChecks } from "@/server/services/ops";
 import { run, str } from "./run";
@@ -66,28 +63,6 @@ export async function logCalibrationAction(locationId: string, _p: unknown, f: F
       initials: str(f, "initials"),
     });
     return passed ? "Calibration logged: thermometer is accurate." : "Calibration logged as failed, with your corrective action.";
-  });
-}
-
-// Availability ---------------------------------------------------------------
-
-export async function saveAvailabilityAction(locationId: string, _p: unknown, f: FormData) {
-  return run(locationId, async ({ db, ctx }) => {
-    const days: AvailabilityDayInput[] = Array.from({ length: 7 }, (_, d) => ({
-      weekday: d,
-      mode: (str(f, `mode${d}`) || "any") as AvailabilityDayInput["mode"],
-      fromTime: str(f, `from${d}`),
-      toTime: str(f, `to${d}`),
-    }));
-    await saveAvailability(db, ctx, str(f, "employeeName"), days);
-    return `Saved availability for ${str(f, "employeeName").trim()}.`;
-  });
-}
-
-export async function deleteAvailabilityAction(locationId: string, name: string) {
-  return run(locationId, async ({ db, ctx }) => {
-    await deleteAvailability(db, ctx, name);
-    return "Removed.";
   });
 }
 
