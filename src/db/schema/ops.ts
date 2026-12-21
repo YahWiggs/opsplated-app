@@ -122,6 +122,21 @@ export const scheduleShifts = pgTable(
 );
 
 /** A schedule week's state: when it was posted for the team, and when it last changed. */
+/** A manager's own sales estimate for a day, used instead of the forecast (closed for a holiday, a big catering, a local event). */
+export const salesEstimates = pgTable(
+  "sales_estimates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    estimateDate: date("estimate_date").notNull(),
+    amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+    updatedBy: text("updated_by").references(() => user.id),
+    updatedAt: updated(),
+  },
+  (t) => [uniqueIndex("sales_estimates_loc_date_uq").on(t.locationId, t.estimateDate)],
+);
+
 export const scheduleWeeks = pgTable(
   "schedule_weeks",
   {

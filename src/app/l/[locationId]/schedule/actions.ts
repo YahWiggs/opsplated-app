@@ -1,6 +1,6 @@
 "use server";
 import { decideRequest, submitRequest, withdrawRequest } from "@/server/services/ops";
-import { deleteAvailability, saveAvailability, type AvailabilityDayInput } from "@/server/services/kitchen";
+import { deleteAvailability, saveAvailability, setSalesEstimate, type AvailabilityDayInput } from "@/server/services/kitchen";
 import {
   clearWeek,
   copyWeek,
@@ -218,5 +218,12 @@ export async function saveScheduleSettingsAction(locationId: string, _p: unknown
       dayEnd: str(f, "dayEnd"),
     });
     return "Schedule settings saved.";
+  });
+}
+
+export async function setSalesEstimateAction(locationId: string, date: string, amount: string | null) {
+  return run(locationId, async ({ db, ctx }) => {
+    await setSalesEstimate(db, ctx, date, amount);
+    return amount === null || amount.trim() === "" ? "Back to the forecast for that day." : "Sales estimate saved.";
   });
 }

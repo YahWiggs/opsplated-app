@@ -11,6 +11,7 @@ import {
   managerLogEntries,
   orderGuideEntries,
   orderGuideItems,
+  salesEstimates,
   salesPeriods,
   scheduleShifts,
   staffAvailability,
@@ -286,13 +287,51 @@ export async function dailySales(db: DbOrTx, ctx: LocationContext, from: string,
 
 /** Forecast for `days` days from `start`, from the last eight weeks of daily sales. */
 export async function salesForecast(db: DbOrTx, ctx: LocationContext, start: string, days = 7) {
-  const history = await dailySales(db, ctx, addDays(start, -56), addDays(start, days - 1));
+  const end = addDays(start, days - 1);
+  const [history, estimates] = await Promise.all([
+    dailySales(db, ctx, addDays(start, -56), end),
+    db
+      .select({ date: salesEstimates.estimateDate, amount: salesEstimates.amount })
+      .from(salesEstimates)
+      .where(and(eq(salesEstimates.locationId, ctx.locationId), gte(salesEstimates.estimateDate, start), lte(salesEstimates.estimateDate, end))),
+  ]);
   const dates = Array.from({ length: days }, (_, i) => addDays(start, i));
-  return forecastSales(history.filter((h) => h.date < start), dates).map((f) => ({
-    ...f,
-    actual: history.find((h) => h.date === f.date)?.netSales ?? null,
-    lastWeek: history.find((h) => h.date === addDays(f.date, -7))?.netSales ?? null,
-  }));
+  return forecastSales(history.filter((h) => h.date < start), dates).map((f) => {
+    const set = estimates.find((e) => e.date === f.date);
+    return {
+      ...f,
+      /** The manager's own estimate when they set one, otherwise the average of past weeks. */
+      forecast: set ? D(set.amount) : f.forecast,
+      /** The average of past weeks, before any manager estimate. */
+      computed: f.forecast,
+      managerSet: !!set,
+      actual: history.find((h) => h.date === f.date)?.netSales ?? null,
+      lastWeek: history.find((h) => h.date === addDays(f.date, -7))?.netSales ?? null,
+    };
+  });
+}
+
+/** Set a manager's own sales estimate for a day, or clear it with null to go back to the forecast. */
+export async function setSalesEstimate(db: DbOrTx, ctx: LocationContext, date: string, amount: string | null) {
+  requirePermission(ctx, "ops:manage");
+  const v = parse(
+    z.object({
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date"),
+      amount: z.preprocess(
+        (x) => (typeof x === "string" ? x.replace(/[$,\s]/g, "") : x),
+        z.union([z.literal("").transform(() => null), z.null(), z.string().regex(/^\d{1,9}(\.\d{1,2})?$/, "Enter a dollar amount like 3900 or 0")]),
+      ),
+    }),
+    { date, amount },
+  );
+  if (v.amount === null) {
+    await db.delete(salesEstimates).where(and(eq(salesEstimates.locationId, ctx.locationId), eq(salesEstimates.estimateDate, v.date)));
+    return;
+  }
+  await db
+    .insert(salesEstimates)
+    .values({ organizationId: ctx.organizationId, locationId: ctx.locationId, estimateDate: v.date, amount: v.amount, updatedBy: ctx.userId })
+    .onConflictDoUpdate({ target: [salesEstimates.locationId, salesEstimates.estimateDate], set: { amount: v.amount, updatedBy: ctx.userId, updatedAt: new Date() } });
 }
 
 // ---------------------------------------------------------------------------

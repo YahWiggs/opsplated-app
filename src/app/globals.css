@@ -271,11 +271,43 @@ details summary { cursor: pointer; color: var(--bad); }
 .req-card { display: grid; gap: 8px; border-left: 4px solid var(--warn); }
 .req-card.kind-shift_swap { border-left-color: #2f6fd6; }
 .jobs-row { display: grid; grid-template-columns: 1fr 140px auto; gap: 8px; align-items: end; }
+.sales-btn { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; padding: 2px 4px; border-radius: 4px; border-bottom: 1px dashed #b8c1d6; }
+.sales-btn:hover { background: #eef2fb; }
+.sales-btn.set { font-weight: 700; color: var(--teal); }
+.sales-edit input { width: 100%; min-height: 30px; text-align: right; font: 600 13px var(--mono); padding: 4px 6px; margin-bottom: 4px; }
+.sales-edit .btn { padding: 3px 7px; font-size: 11.5px; }
+.dnote-details { display: none; }
 @media print {
-  .board-wrap { max-height: none; overflow: visible; border: 0; }
-  .board { min-width: 0; font-size: 11px; }
-  .badd, .dnote-add, .sched-tabs, .fchip, .sched-stats { display: none !important; }
-  .bcell { height: auto; }
+  @page { size: landscape; margin: 8mm; }
+  html, body { background: #fff !important; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .badd, .dnote-add, .sched-tabs, .fchip, .sched-stats, .chip-flag, .chip-pick, .modal-back { display: none !important; }
+  .week-board { gap: 4px !important; zoom: var(--print-zoom, 1); }
+  .week-board h1 { font-size: 16px; margin: 0; }
+  .week-board h1 + p { font-size: 11px; margin: 0; }
+  .week-board h1 + p .pill { display: none; }
+  .week-board .notice { padding: 4px 8px; font-size: 11px; margin: 0; }
+  .board-wrap { max-height: none; overflow: visible; border: 0; box-shadow: none; }
+  .board { min-width: 0 !important; width: 100%; font-size: 9px; line-height: 1.2; }
+  .board th, .board td { padding: 2px 3px; border: 1px solid #ccc; vertical-align: top; }
+  .board th.bname, .board td.bname { width: 86px; position: static; }
+  .board th.bweek, .board td.bweek, .board tfoot td.num:last-child, .board tr.open-row td.num:last-child { width: 48px; }
+  .board td.bweek b { font-size: 10px; }
+  .board .bday { font-size: 10px; }
+  .board .small { font-size: 8px; }
+  .board .pdot { width: 6px; height: 6px; margin-right: 3px; }
+  .board tr { break-inside: avoid; }
+  .board th.today, .board td.today, .board tr.me td { background: #fff; }
+  .board tr.open-row td { background: #fff; }
+  .board tfoot th, .board tfoot td { font-size: 9px; }
+  .bcell, .bcell.st-off, .bcell.st-unavailable { height: auto; min-height: 0; background: #fff !important; }
+  .bstatus { font-size: 8px; margin: 0; }
+  .chip { display: block; padding: 1px 3px; margin-bottom: 2px; border-left-width: 3px; font-size: 9px; line-height: 1.2; box-shadow: none !important; outline: 0 !important; }
+  .chip-time { font-size: 9.5px; }
+  .chip-pos { font-size: 8px; margin-left: 3px; }
+  .chip-note { display: block; font-size: 8.5px; white-space: normal; overflow: visible; }
+  .dnote { padding: 1px 3px; margin-bottom: 2px; font-size: 8.5px; }
+  .dnote-details { display: block; font-weight: 400; white-space: pre-wrap; }
 }
 @media (max-width: 860px) {
   .board th.bname, .board td.bname { width: 118px; }
