@@ -406,6 +406,9 @@ export const prepItemRules = pgTable(
     packLabel: text("pack_label"),
     /** Never need more than this many (packs when a pack is set, else the item's unit). */
     maxNeed: qty("max_need"),
+    /** Never need less than this on Monday to Friday prep days, or on Saturday and Sunday. */
+    minNeed: qty("min_need"),
+    minNeedWeekend: qty("min_need_weekend"),
     /** Always need exactly this many, whatever sales say (au jus: 1 bag a day). */
     fixedNeed: qty("fixed_need"),
     shelfLifeHours: smallint("shelf_life_hours"),

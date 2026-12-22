@@ -5,7 +5,7 @@ import type { PrepRuleView } from "@/server/services/prepSheets";
 import type { KitchenResult } from "../../actions";
 import { ActionForm } from "../../ui";
 
-const hasRule = (r: PrepRuleView) => !!(r.coverUntil || r.packQuantity || r.maxNeed || r.fixedNeed || r.shelfLifeHours);
+const hasRule = (r: PrepRuleView) => !!(r.coverUntil || r.packQuantity || r.maxNeed || r.minNeed || r.minNeedWeekend || r.fixedNeed || r.shelfLifeHours);
 
 export function ruleSummary(r: PrepRuleView): string {
   const parts: string[] = [];
@@ -14,6 +14,8 @@ export function ruleSummary(r: PrepRuleView): string {
   else if (r.coverUntil === "day") parts.push("enough for the day");
   else if (r.coverUntil) parts.push(`enough until ${clock(r.coverUntil)} (${r.coverShare}% of the day)`);
   if (r.packQuantity) parts.push(`in ${r.packQuantity} ${r.packUnit} ${r.packLabel || "packs"}`);
+  if (r.minNeed) parts.push(`at least ${r.minNeed} on weekdays`);
+  if (r.minNeedWeekend) parts.push(`at least ${r.minNeedWeekend} on weekends`);
   if (r.maxNeed) parts.push(`at most ${r.maxNeed} ${unit}`);
   if (r.shelfLifeHours) parts.push(`${r.shelfLifeHours} hr shelf life`);
   return parts.join(", ");
@@ -105,6 +107,11 @@ function RuleForm({ action, item }: { action: (p: KitchenResult, f: FormData) =>
             <label className="field">Pack unit<input name="packUnit" defaultValue={item.packUnit ?? ""} placeholder="gal" /></label>
             <label className="field">Pack is called<input name="packLabel" defaultValue={item.packLabel ?? ""} placeholder="bag" /></label>
             <label className="field">Most to have (optional)<input className="num" name="maxNeed" inputMode="decimal" defaultValue={item.maxNeed ?? ""} placeholder="2" /></label>
+          </div>
+          <p className="small muted" style={{ margin: 0 }}>Never call for less than (optional). The sheet uses the sales estimate when it&apos;s higher.</p>
+          <div className="grid2">
+            <label className="field">Minimum Mon to Fri<input className="num" name="minNeed" inputMode="decimal" defaultValue={item.minNeed ?? ""} /></label>
+            <label className="field">Minimum Sat and Sun<input className="num" name="minNeedWeekend" inputMode="decimal" defaultValue={item.minNeedWeekend ?? ""} placeholder="Same as weekdays" /></label>
           </div>
         </>
       )}

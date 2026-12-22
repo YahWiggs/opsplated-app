@@ -159,6 +159,8 @@ export async function savePrepItemRuleAction(locationId: string, _p: unknown, f:
       packUnit: str(f, "packUnit"),
       packLabel: str(f, "packLabel"),
       maxNeed: str(f, "maxNeed"),
+      minNeed: str(f, "minNeed"),
+      minNeedWeekend: str(f, "minNeedWeekend"),
       fixedNeed: str(f, "fixedNeed"),
       shelfLifeHours: str(f, "shelfLifeHours"),
     });

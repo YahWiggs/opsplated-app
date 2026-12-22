@@ -236,6 +236,9 @@ export interface SheetRule {
   max: Decimal | null;
   /** Always need exactly this, whatever sales say (e.g. 1 bag of au jus a day). */
   fixed?: Decimal | null;
+  /** Never need less than this on a weekday (Mon to Fri) or weekend (Sat, Sun) prep day. */
+  min?: Decimal | null;
+  minWeekend?: Decimal | null;
 }
 
 /**
@@ -273,13 +276,17 @@ export function buildPrepSheet(nodes: SheetNode[], prepDate: string, usage: Map<
   const avg = (key: string, dates: string[], perUnit: Decimal) =>
     dates.length ? dates.reduce((s, d) => s.plus(usage.get(d)!.get(key) ?? ZERO), ZERO).div(dates.length).div(perUnit) : null;
   const cushion = D(100).plus(settings.cushionPct).div(100);
+  const dow = dayOfWeek(prepDate);
+  const weekend = dow === 0 || dow === 6;
   const lines = nodes.map((n) => {
     const t = avg(n.key, todayDates, n.perUnit);
     const m = avg(n.key, tomorrowDates, n.perUnit);
     const sh = n.rule?.dayShare ? dayOnlyShares(settings, n.rule.dayShare) : shares;
     const raw = (sh.today.gt(0) ? (t ?? ZERO).times(sh.today) : ZERO).plus((m ?? ZERO).times(sh.tomorrow)).times(cushion);
     const rounded = n.whole ? raw.ceil() : raw.times(10).ceil().div(10);
-    const capped = n.rule?.max ? Decimal.min(rounded, n.rule.max) : rounded;
+    const min = weekend ? (n.rule?.minWeekend ?? n.rule?.min) : n.rule?.min;
+    const floored = min ? Decimal.max(rounded, min) : rounded;
+    const capped = n.rule?.max ? Decimal.min(floored, n.rule.max) : floored;
     const need = n.rule?.fixed ?? capped;
     return { key: n.key, name: n.name, group: n.group, unit: n.unit, need, todayAvg: t, tomorrowAvg: m };
   });

@@ -183,6 +183,13 @@
       "when": 1797920677774,
       "tag": "0026_prep_item_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797921611658,
+      "tag": "0027_prep_rule_minimums",
+      "breakpoints": true
     }
   ]
 }
