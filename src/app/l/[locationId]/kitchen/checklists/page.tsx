@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { can } from "@/server/access";
+import { assignedChecklistIds, assigneesByChecklist } from "@/server/services/checklistAssignments";
 import { checklistDay } from "@/server/services/kitchen";
 import { locationToday } from "@/server/services/ops";
 import { requireLocationCtx } from "@/server/session";
@@ -30,17 +31,27 @@ export default async function Checklists({ params, searchParams }: PageProps<"/l
   const view = sp.view === "manager" && manage ? "manager" : sp.view === "setup" && manage ? "setup" : "do";
   const shift = typeof sp.shift === "string" && (sp.shift === "all" || SHIFTS.some((s) => s.key === sp.shift)) ? sp.shift : currentShift(localDateTime(new Date(), loc.timezone).time);
   const pos = typeof sp.pos === "string" && POSITIONS.some((p) => p.key === sp.pos) ? sp.pos : "all";
-  const [lists, allLists] = await Promise.all([checklistDay(db, ctx, date), view === "setup" ? checklistDay(db, ctx, date, true) : Promise.resolve([])]);
+  const [everyList, allLists, assigned, assignees] = await Promise.all([
+    checklistDay(db, ctx, date),
+    view === "setup" ? checklistDay(db, ctx, date, true) : Promise.resolve([]),
+    assignedChecklistIds(db, ctx),
+    manage ? assigneesByChecklist(db, ctx) : Promise.resolve(new Map<string, string[]>()),
+  ]);
+  // Someone with assigned checklists sees just those. A manager can switch to all of them.
+  const showAll = manage && sp.who === "all";
+  const mineOnly = view === "do" && assigned !== null && !showAll;
+  const lists = mineOnly ? everyList.filter((l) => assigned.has(l.list.id)) : everyList;
   const time = (d: Date) => d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: loc.timezone });
   const base = `/l/${locationId}/kitchen`;
   const editable = logger && date === today;
   const href = (o: Record<string, string>) => {
-    const q = new URLSearchParams({ ...(date !== today ? { date } : {}), view, shift, pos, ...o });
+    const q = new URLSearchParams({ ...(date !== today ? { date } : {}), view, shift, pos, ...(showAll ? { who: "all" } : {}), ...o });
     if (q.get("view") === "do") q.delete("view");
     if (q.get("pos") === "all") q.delete("pos");
+    if (q.get("who") === "mine") q.delete("who");
     return `?${q.toString()}`;
   };
-  const shown = lists.filter((l) => (shift === "all" || l.list.shift === shift || (!l.list.shift && shift !== "weekly")) && (pos === "all" || !l.list.position || l.list.position === pos));
+  const shown = mineOnly ? lists : lists.filter((l) => (shift === "all" || l.list.shift === shift || (!l.list.shift && shift !== "weekly")) && (pos === "all" || !l.list.position || l.list.position === pos));
   const meta = (l: (typeof lists)[number]["list"]) => [shiftLabel(l.shift), positionLabel(l.position), l.dueTime ? `due ${clockLabel(l.dueTime)}` : ""].filter(Boolean).join(" · ");
   const totalTasks = lists.reduce((t, l) => t + l.tasks.length, 0);
   const totalDone = lists.reduce((t, l) => t + l.doneCount, 0);
@@ -57,6 +68,7 @@ export default async function Checklists({ params, searchParams }: PageProps<"/l
         </div>
         <form className="row no-print" method="get">
           {view !== "do" && <input type="hidden" name="view" value={view} />}
+          {showAll && <input type="hidden" name="who" value="all" />}
           <input type="date" name="date" defaultValue={date} max={today} aria-label="Date" style={{ width: "auto" }} />
           <button className="btn small secondary">Show day</button>
         </form>
@@ -70,7 +82,18 @@ export default async function Checklists({ params, searchParams }: PageProps<"/l
         </div>
       )}
 
-      {lists.length === 0 && view !== "setup" && (
+      {view === "do" && manage && assigned && (
+        <div className="row no-print" style={{ gap: 6 }}>
+          <Link className={`btn small ${showAll ? "secondary" : ""}`} href={href({ who: "mine" })}>My checklists</Link>
+          <Link className={`btn small ${showAll ? "" : "secondary"}`} href={href({ who: "all" })}>All checklists</Link>
+        </div>
+      )}
+
+      {mineOnly && everyList.length > 0 && lists.length === 0 && (
+        <div className="notice info">The checklists assigned to you are turned off right now. Ask a manager which one to use.</div>
+      )}
+
+      {everyList.length === 0 && view !== "setup" && (
         <div className="notice info">
           {manage ? (
             <span className="row">
@@ -83,7 +106,7 @@ export default async function Checklists({ params, searchParams }: PageProps<"/l
 
       {view === "do" && lists.length > 0 && (
         <>
-          <div className="stack no-print" style={{ gap: 8 }}>
+          {!mineOnly && <div className="stack no-print" style={{ gap: 8 }}>
             <div className="row" style={{ gap: 6 }}>
               <span className="small" style={{ fontWeight: 700, minWidth: 64 }}>Shift</span>
               {[{ key: "all", label: "All" }, ...SHIFTS].map((s) => (
@@ -96,7 +119,7 @@ export default async function Checklists({ params, searchParams }: PageProps<"/l
                 <Link key={p.key} className={`btn small ${pos === p.key ? "" : "secondary"}`} href={href({ pos: p.key })}>{p.label}</Link>
               ))}
             </div>
-          </div>
+          </div>}
           {editable && <WhoAmI />}
           {shown.length === 0 && <div className="card muted">No checklists for this shift and position.</div>}
           <div className="cards" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", alignItems: "start" }}>
@@ -132,6 +155,7 @@ export default async function Checklists({ params, searchParams }: PageProps<"/l
                     <tr key={l.list.id} className={late ? "flag-error" : left.length && l.doneCount ? "flag-warn" : undefined}>
                       <td>
                         <strong>{l.list.name}</strong>
+                        {assignees.has(l.list.id) && <div className="small muted">Assigned to {assignees.get(l.list.id)!.join(", ")}</div>}
                         {left.length > 0 && (
                           <details>
                             <summary className="small">{left.length} not done</summary>
@@ -163,7 +187,7 @@ export default async function Checklists({ params, searchParams }: PageProps<"/l
       {view === "setup" && (
         <>
           <div className="notice info row">
-            Starter lists cover open, mid and close for line, prep, front, dish and manager, plus a weekly deep clean. Loading again only adds lists you don&apos;t have.
+            Starter lists cover open, mid and close for line, prep, front, dish and manager, plus a weekly deep clean. Loading again only adds lists you don&apos;t have. To give someone their own lists, open them under Schedule, Employees or on the Team page.
             <ActionButton run={loadStarterChecklistsAction.bind(null, locationId)} label="Load starter checklists" />
           </div>
           <h2>Add a checklist</h2>

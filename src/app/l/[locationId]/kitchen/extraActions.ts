@@ -16,7 +16,9 @@ import {
   setTaskDone,
   signTempLog,
 } from "@/server/services/kitchen";
+import { assignChecklists, assignEmployeeChecklists } from "@/server/services/checklistAssignments";
 import { saveTempChecks } from "@/server/services/ops";
+import { AppError } from "@/server/errors";
 import { run, str } from "./run";
 
 // Settings -------------------------------------------------------------------
@@ -133,6 +135,35 @@ export async function setTaskDoneAction(locationId: string, taskId: string, done
   return run(locationId, async ({ db, ctx }) => {
     await setTaskDone(db, ctx, taskId, done, initials);
     return done ? "Done." : "Unchecked.";
+  });
+}
+
+/** The checklists ticked on an assign form. Empty when the person should see every checklist. */
+function pickedChecklists(f: FormData) {
+  if (str(f, "mode") !== "only") return [];
+  const ids = f.getAll("checklistId").map(String);
+  if (ids.length === 0) throw new AppError("bad_request", "Tick at least one checklist, or choose every checklist.");
+  return ids;
+}
+
+const assignedMessage = (name: string, n: number) =>
+  n ? `Saved. ${name} is assigned ${n} checklist${n === 1 ? "" : "s"}.` : `Saved. ${name} sees every checklist and picks by shift and position.`;
+
+/** From a person's Team page. */
+export async function assignChecklistsAction(locationId: string, userId: string, _p: unknown, f: FormData) {
+  return run(locationId, async ({ db, ctx }) => {
+    const ids = pickedChecklists(f);
+    return assignedMessage((await assignChecklists(db, ctx, userId, ids)).name, ids.length);
+  });
+}
+
+/** From an employee's page in the schedule, which also matches them to their login. */
+export async function assignEmployeeChecklistsAction(locationId: string, staffId: string, _p: unknown, f: FormData) {
+  return run(locationId, async ({ db, ctx }) => {
+    const userId = str(f, "userId") || null;
+    const ids = userId ? pickedChecklists(f) : [];
+    const login = await assignEmployeeChecklists(db, ctx, staffId, userId, ids);
+    return login ? assignedMessage(login.name, ids.length) : "Saved. This employee isn't matched to a login.";
   });
 }
 
