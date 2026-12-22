@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { can } from "@/server/access";
+import { assignableChecklists, employeeLogins } from "@/server/services/checklistAssignments";
 import { listAvailability } from "@/server/services/kitchen";
 import { listRequests, locationToday } from "@/server/services/ops";
 import { getScheduleSettings, listRoster, shiftsBetween } from "@/server/services/schedule";
@@ -10,6 +11,8 @@ import { shortDate } from "@/lib/format";
 import { dayOfWeek } from "@/domain/calendar";
 import { sameName, shortRange, totalHours } from "@/domain/schedule";
 import { addDays } from "@/domain/sales/sales";
+import { AssignChecklists } from "../../../kitchen/checklists/AssignChecklists";
+import { assignEmployeeChecklistsAction } from "../../../kitchen/extraActions";
 import { ActionButton } from "../../../kitchen/ui";
 import { saveAvailabilityAction, saveStaffAction, setStaffActiveAction } from "../../actions";
 import { REQUEST_KIND_LABEL } from "../../labels";
@@ -35,6 +38,7 @@ export default async function Employee({ params }: PageProps<"/l/[locationId]/sc
     listRequests(db, ctx),
     getScheduleSettings(db, ctx),
   ]);
+  const [match, lists] = manage ? await Promise.all([employeeLogins(db, ctx, r), assignableChecklists(db, ctx)]) : [null, []];
   const mine = shifts.filter((s) => sameName(s.employeeName, r.name));
   const upcoming = mine.filter((s) => s.shiftDate >= today);
   const recentWeeks = [0, 1, 2, 3].map((i) => {
@@ -76,6 +80,18 @@ export default async function Employee({ params }: PageProps<"/l/[locationId]/sc
             payEditable={can(ctx, "labor:manage")}
             submitLabel="Save"
           />
+          {match && (
+            <AssignChecklists
+              action={assignEmployeeChecklistsAction.bind(null, locationId, r.id)}
+              checklists={lists}
+              logins={match.logins}
+              selected={match.selected}
+              suggested={match.suggested}
+              pickLogin
+              setupHref={`/l/${locationId}/kitchen/checklists?view=setup`}
+              teamHref={can(ctx, "members:manage") ? `/l/${locationId}/team` : undefined}
+            />
+          )}
           <h2>When they can work</h2>
           <p className="small muted">Shifts outside this get a warning on the schedule.</p>
           <AvailabilityForm

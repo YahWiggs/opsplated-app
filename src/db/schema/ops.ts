@@ -646,6 +646,23 @@ export const checklistCompletions = pgTable(
   (t) => [uniqueIndex("checklist_completions_task_date_uq").on(t.taskId, t.businessDate)],
 );
 
+/**
+ * Checklists a manager assigned to one person's login. Someone with rows here sees only those
+ * lists; someone with none sees every list and picks by shift and position.
+ */
+export const checklistAssignments = pgTable(
+  "checklist_assignments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    checklistId: uuid("checklist_id").notNull().references(() => checklists.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+    createdAt: created(),
+  },
+  (t) => [uniqueIndex("checklist_assignments_list_user_uq").on(t.checklistId, t.userId), index("checklist_assignments_loc_user_idx").on(t.locationId, t.userId)],
+);
+
 // ---------------------------------------------------------------------------
 // Manager log book and end-of-day report
 // ---------------------------------------------------------------------------

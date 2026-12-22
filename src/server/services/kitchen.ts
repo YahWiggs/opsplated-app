@@ -29,6 +29,7 @@ const POSITION_KEYS = POSITIONS.map((p) => p.key) as [string, ...string[]];
 import { addDays } from "@/domain/sales/sales";
 import { LocationContext, Permission, can, requirePermission } from "../access";
 import { AppError } from "../errors";
+import { onlyAssigned } from "./checklistAssignments";
 import {
   DATE,
   TIME,
@@ -437,7 +438,10 @@ export async function checklistDay(db: DbOrTx, ctx: LocationContext, date: strin
 /** Tick or untick a task for today. */
 export async function setTaskDone(db: DbOrTx, ctx: LocationContext, taskId: string, done: boolean, initials: string | null) {
   requirePermission(ctx, "kitchen:checklists");
-  await owned(db, checklistTasks, taskId, ctx, "Task");
+  const task = await owned(db, checklistTasks, taskId, ctx, "Task");
+  if ((await onlyAssigned(db, ctx, [{ list: { id: task.checklistId } }])).length === 0) {
+    throw new AppError("forbidden", "This checklist isn't assigned to you.");
+  }
   const { today } = await locationToday(db, ctx);
   if (!done) {
     await db.delete(checklistCompletions).where(and(eq(checklistCompletions.taskId, taskId), eq(checklistCompletions.businessDate, today)));
@@ -598,7 +602,7 @@ export async function kitchenAlerts(db: DbOrTx, ctx: LocationContext, now = new 
   }
 
   if (on("checklist", "checklists")) {
-    for (const l of await checklistDay(db, ctx, today)) {
+    for (const l of await onlyAssigned(db, ctx, await checklistDay(db, ctx, today))) {
       if (l.list.dueTime && l.tasks.length && l.doneCount < l.tasks.length && minutes(l.list.dueTime) <= nowMin) {
         alerts.push({ kind: "checklist", tone: "warn", text: `${l.list.name} checklist: ${l.tasks.length - l.doneCount} task${l.tasks.length - l.doneCount === 1 ? "" : "s"} left (due ${clockLabel(l.list.dueTime)}).`, href: "checklists" });
       }

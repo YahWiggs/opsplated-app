@@ -3,6 +3,7 @@ import Link from "next/link";
 import { can } from "@/server/access";
 import { KITCHEN_TABS, KitchenTab, kitchenPermission } from "@/domain/permissions";
 import { checklistDay, kitchenAlerts, orderSheet, salesForecast } from "@/server/services/kitchen";
+import { onlyAssigned } from "@/server/services/checklistAssignments";
 import { prepSheetProgress } from "@/server/services/prepSheets";
 import { getKitchenSettings, listBudgetItems, listCheckpoints, listRequests, locationToday, readingsForDate, shiftsForWeek, wasteBetween } from "@/server/services/ops";
 import { requireLocationCtx } from "@/server/session";
@@ -31,7 +32,7 @@ export default async function Kitchen({ params }: PageProps<"/l/[locationId]/kit
     seeBudget ? listBudgetItems(db, ctx) : Promise.resolve([]),
     getKitchenSettings(db, ctx),
     kitchenAlerts(db, ctx),
-    checklistDay(db, ctx, today),
+    checklistDay(db, ctx, today).then((all) => onlyAssigned(db, ctx, all)),
     orderSheet(db, ctx, today),
     seeNumbers ? salesForecast(db, ctx, today, 1) : Promise.resolve([]),
   ]);
