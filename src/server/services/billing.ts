@@ -83,7 +83,8 @@ export async function ensurePrice(stripe: Stripe, plan: PlanKey): Promise<string
 
 async function ensurePortalConfiguration(stripe: Stripe): Promise<string> {
   const prices = [await ensurePrice(stripe, "monthly"), await ensurePrice(stripe, "annual")];
-  const version = prices.join(",");
+  // Bump the prefix when the settings below change, so Stripe gets a new configuration.
+  const version = `v2:${prices.join(",")}`;
   const { data } = await stripe.billingPortal.configurations.list({ active: true, limit: 100 });
   const found = data.find((c) => c.metadata?.opsplated_prices === version);
   if (found) return found.id;
@@ -98,6 +99,8 @@ async function ensurePortalConfiguration(stripe: Stripe): Promise<string> {
         enabled: true,
         default_allowed_updates: ["price"],
         proration_behavior: "create_prorations",
+        // Stripe's default ends the trial and charges the card as soon as someone picks another plan.
+        trial_update_behavior: "continue_trial",
         products: [{ product: PRODUCT_ID, prices }],
       },
     },

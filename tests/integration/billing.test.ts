@@ -170,6 +170,8 @@ describe("checkout", () => {
     expect(await openPortal(db, getStripe(), c, "https://app.test")).toBe(`https://app.test/billing/${c.locationId}/done`);
     await openPortal(db, getStripe(), c, "https://app.test");
     expect(fake.portals).toHaveLength(1);
+    // Switching plans during the trial must not charge the card early.
+    expect(fake.portals[0].features).toMatchObject({ subscription_update: { trial_update_behavior: "continue_trial" } });
   });
 });
 
