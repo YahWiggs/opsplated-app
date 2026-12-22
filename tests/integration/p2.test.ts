@@ -393,7 +393,7 @@ describe("recipes, item sales and food cost", () => {
     const r = await importRecipesCsv(db, ownerB, text);
     expect(r.created).toBe(4);
     const again = await importRecipesCsv(db, ownerB, text);
-    expect(again).toEqual({ created: 0, skipped: 4, bookId: null });
+    expect(again).toEqual({ created: 0, skipped: 4, kept: 0, problems: [], bookId: null });
     expect((await listMenuItems(db, ownerB)).length).toBe(2);
   });
 

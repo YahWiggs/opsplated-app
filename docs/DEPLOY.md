@@ -54,6 +54,19 @@ Each store picks its alerts and who gets them in Settings. Nothing is sent until
 
 Each store sends at most 4 alert emails a day to each of up to 3 people. All stores together stop at 50 in 24 hours, so password resets still go out on Resend's free plan (100 a day). Raise that with `EMAIL_ALERTS_DAILY_MAX` on a bigger plan.
 
+## Weekly franchise set updates
+
+A franchise recipe set can have a source store. Once a week, ingredients and recipes added in that store are added to the set, so new signups get them and stores already using the set see "New items available" on their Recipes page. Set the source once, in the database:
+
+```sql
+update franchise_templates set source_organization_id = '<organization id>' where key = '<set key>';
+```
+
+- The same timer as email alerts runs it: `GET /api/jobs/run` checks whether a week has passed, so any interval works.
+- Only additions are shared. Changes to an item already in the set, and deletions, are not; upload the set files on the Recipes page for those. An item removed from the set but still active in the source store is added back at the next check.
+- What is shared: names, categories, units and weights, recipe lines, and the distributor item number and pack size. Prices, vendor names, storage areas, counts and notes are not.
+- A platform admin signed in to the source store can run it right away with "Share my new items now".
+
 ## Backups
 
 - Enable the provider's point-in-time recovery (Neon and Supabase both offer it) with at least 7 days of history.
