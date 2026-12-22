@@ -6,7 +6,9 @@ import { afterSwap, swapProblems, type SwapStaff } from "../shiftSwap";
 // SYNTHETIC data. 2026-06-01 is a Monday.
 
 const shift = (id: string, employeeName: string | null, shiftDate: string, startTime = "09:00", endTime = "17:00", position: string | null = "Cashier"): ShiftLike => ({ id, employeeName, shiftDate, startTime, endTime, position, breakMinutes: 0 });
-const person = (name: string, extra: Partial<SwapStaff> = {}): SwapStaff => ({ name, jobTitle: "Cashier", hourlyRate: null, jobs: [], minHoursWeek: null, maxHoursWeek: null, maxDaysWeek: null, ...extra });
+// Salary fields are unused by swaps; spread in so this builds with or without them on the staff type.
+const unpaid = { hourlyRate: null, weeklySalary: null, hireDate: null };
+const person = (name: string, extra: Partial<SwapStaff> = {}): SwapStaff => ({ name, jobTitle: "Cashier", ...unpaid, jobs: [], minHoursWeek: null, maxHoursWeek: null, maxDaysWeek: null, ...extra });
 const ctx = (week: ShiftLike[], staff: SwapStaff[], extra = {}) => ({ weeks: [week], staff, availability: [], timeOff: [], weekdayOf: dayOfWeek, overtimeAfter: 40, ...extra });
 
 describe("swapProblems", () => {
