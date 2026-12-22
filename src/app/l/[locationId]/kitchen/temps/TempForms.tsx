@@ -122,7 +122,7 @@ export function CheckpointForm({ action, initial, checks }: { action: Action; in
   return (
     <ActionForm action={action} submitLabel={initial ? "Save" : "Add item"} resetOnSuccess={!initial} className={initial ? "stack" : "card stack"}>
       <div className="grid2">
-        <label className="field">Item to temp<input name="name" defaultValue={initial?.name} placeholder="Sliced tomatoes" required /></label>
+        <label className="field">Item to temp<input name="name" defaultValue={initial?.name} placeholder={initial ? undefined : "Sliced tomatoes, avocado, pickles"} required />{!initial && <span className="small muted">Put commas between items to add several. Each gets its own line on the log.</span>}</label>
         <label className="field">Station<input name="station" list="temp-stations" defaultValue={initial?.station ?? ""} placeholder="Finish table, walk-in…" /></label>
         <label className="field">Type
           <select
@@ -169,8 +169,8 @@ export function BulkAddForm({ action }: { action: Action }) {
   return (
     <ActionForm action={action} submitLabel="Add all" resetOnSuccess>
       <label className="field">
-        Add several items at once, one per line, in line order
-        <textarea name="lines" rows={6} required placeholder={"Walk-in cooler\nFinish table: Sliced tomatoes\nFinish table: Avocado\nSoup well: Tomato basil"} />
+        Add several items at once, with commas or new lines between them, in line order
+        <textarea name="lines" rows={6} required placeholder={"Walk-in cooler\nFinish table: Sliced tomatoes, Avocado, Pickles\nSoup well: Tomato basil, Chili"} />
         <span className="small muted">Put the station before a colon to group items. Each one gets the type&apos;s default safe range, which you can change after.</span>
       </label>
       <label className="field" style={{ maxWidth: 320 }}>Type

@@ -217,3 +217,21 @@ export function parseCheckpointLine(line: string): { station: string | null; nam
   if (i <= 0 || i === t.length - 1) return { station: null, name: t };
   return { station: t.slice(0, i).trim(), name: t.slice(i + 1).trim() };
 }
+
+/** "Chili, chicken noodle, Aujus" → one name per item. Commas inside parentheses stay: "Ranch (cups, bottles)" is one item. */
+export function splitItemNames(text: string): string[] {
+  const names: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i <= text.length; i++) {
+    const ch = text[i];
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    if (i === text.length || (ch === "," && (depth === 0 || !text.includes(")", i)))) {
+      const name = text.slice(start, i).trim();
+      if (name) names.push(name);
+      start = i + 1;
+    }
+  }
+  return names;
+}

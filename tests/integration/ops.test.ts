@@ -10,6 +10,7 @@ import {
   listCheckpoints,
   listRequests,
   locationToday,
+  addCheckpointItems,
   addCheckpoints,
   logReadings,
   moveCheckpoint,
@@ -93,6 +94,26 @@ describe("temp logs", () => {
     expect(rows.find((x) => x.name === "Hot well")!.r.correctiveAction).toBe("Reheated to 165");
     expect(await listCheckpoints(db, other)).toHaveLength(0);
     await expectAppError(logReadings(db, other, 1, [{ checkpointId: cooler, tempF: "38" }], "ZZ"), "not_found");
+  });
+
+  it("adds one item per comma-separated name", async () => {
+    const before = (await listCheckpoints(db, owner, true)).length;
+    const added = async () => (await listCheckpoints(db, owner, true)).slice(before).map((c) => [c.station, c.name, c.minF, c.maxF]);
+    const long = "Bacon, chicken, ham, pastrami, roast beef, sliced steak, turkey, banana peppers, olives, red peppers, cheddar cheese, swiss cheese, sausage";
+    expect(await addCheckpoints(db, cook, `Prep Line: ${long}\nSoup Wells: Chili, Aujus,`, "cold_hold")).toBe(15);
+    expect(await added()).toEqual([
+      ...long.split(", ").map((n) => ["Prep Line", n, "34.0", "40.0"]),
+      ["Soup Wells", "Chili", "34.0", "40.0"],
+      ["Soup Wells", "Aujus", "34.0", "40.0"],
+    ]);
+    const form = { station: "Soup Wells", kind: "hot_hold", minF: "140", maxF: "", active: true };
+    expect(await addCheckpointItems(db, cook, { ...form, name: "chili, Potato, Tomato basil" })).toBe(2);
+    expect((await added()).slice(15)).toEqual([["Soup Wells", "Potato", "140.0", null], ["Soup Wells", "Tomato basil", "140.0", null]]);
+    expect(await addCheckpointItems(db, cook, { ...form, name: "Broccoli cheese" })).toBe(1);
+    await expectAppError(addCheckpointItems(db, cook, { ...form, name: " , " }), "bad_request");
+    await expectAppError(addCheckpoints(db, cook, "x".repeat(81), "cold_hold"), "bad_request");
+    expect((await added()).length).toBe(18);
+    for (const c of (await listCheckpoints(db, owner, true)).slice(before)) await saveCheckpoint(db, owner, c.id, { name: c.name, kind: c.kind, active: false });
   });
 });
 
