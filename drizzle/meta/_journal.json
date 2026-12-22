@@ -225,6 +225,13 @@
       "when": 1797955445714,
       "tag": "0032_shift_swaps",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797959073627,
+      "tag": "0034_schedule_autofill",
+      "breakpoints": true
     }
   ]
 }

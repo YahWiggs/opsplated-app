@@ -115,6 +115,8 @@ export const scheduleShifts = pgTable(
     endTime: text("end_time").notNull(),
     breakMinutes: smallint("break_minutes").notNull().default(0),
     notes: text("notes"),
+    /** Placed by auto-fill and not touched since. Cleared by an edit or by posting the week. */
+    autoFilled: boolean("auto_filled").notNull().default(false),
     createdBy: text("created_by").references(() => user.id),
     createdAt: created(),
     updatedAt: updated(),
@@ -195,6 +197,16 @@ export interface ShiftPreset {
   position: string | null;
 }
 
+/** How many people a position needs for one shift time, by weekday. Auto-fill drafts from these. */
+export interface StaffingNeed {
+  position: string;
+  start: string;
+  end: string;
+  breakMinutes: number;
+  /** Sunday to Saturday. */
+  counts: number[];
+}
+
 /** Per-location schedule setup: positions and their colors, one-click shift times, labor target. */
 export const scheduleSettings = pgTable(
   "schedule_settings",
@@ -204,6 +216,7 @@ export const scheduleSettings = pgTable(
     locationId: loc(),
     positions: jsonb("positions").$type<SchedulePosition[]>(),
     presets: jsonb("presets").$type<ShiftPreset[]>(),
+    staffingNeeds: jsonb("staffing_needs").$type<StaffingNeed[]>(),
     /** Target labor cost as a percent of sales. */
     laborTargetPct: numeric("labor_target_pct", { precision: 5, scale: 2 }),
     /** Weekly hours after which overtime (1.5x) starts. */

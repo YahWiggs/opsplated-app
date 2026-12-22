@@ -16,6 +16,8 @@ import {
   saveWeekNote,
   setRosterActive,
 } from "@/server/services/schedule";
+import { autoFillWeek, saveStaffingNeeds, staffingNeedsFromWeek, undoAutoFill, type AutoFillReport, type AutoFillSource, type StaffingNeedInput } from "@/server/services/autofill";
+import type { StaffingNeed } from "@/db/schema";
 import { AppError } from "@/server/errors";
 import { run, str } from "../kitchen/run";
 
@@ -66,6 +68,23 @@ export async function clearWeekAction(locationId: string, weekStart: string) {
   return run(locationId, async ({ db, ctx }) => {
     const n = await clearWeek(db, ctx, weekStart);
     return `Removed ${n} shift${n === 1 ? "" : "s"}.`;
+  });
+}
+
+/** Draft the week. The report says what was filled, what was left open and why. */
+export async function autoFillWeekAction(locationId: string, weekStart: string, source: AutoFillSource) {
+  let report: AutoFillReport | undefined;
+  const r = await run(locationId, async ({ db, ctx }) => {
+    report = await autoFillWeek(db, ctx, weekStart, source);
+    return "Draft ready.";
+  });
+  return r?.ok ? { ...r, report } : r;
+}
+
+export async function undoAutoFillAction(locationId: string, weekStart: string) {
+  return run(locationId, async ({ db, ctx }) => {
+    const n = await undoAutoFill(db, ctx, weekStart);
+    return `Removed ${n} auto-filled shift${n === 1 ? "" : "s"}.`;
   });
 }
 
@@ -228,6 +247,24 @@ export async function withdrawRequestAction(locationId: string, id: string) {
     await withdrawRequest(db, ctx, id);
     return "Withdrawn.";
   });
+}
+
+// Staffing needs --------------------------------------------------------------
+
+export async function saveStaffingNeedsAction(locationId: string, needs: StaffingNeedInput[]) {
+  return run(locationId, async ({ db, ctx }) => {
+    await saveStaffingNeeds(db, ctx, needs);
+    return "Staffing needs saved.";
+  });
+}
+
+export async function readStaffingFromWeekAction(locationId: string, week: string) {
+  let needs: StaffingNeed[] | undefined;
+  const r = await run(locationId, async ({ db, ctx }) => {
+    needs = await staffingNeedsFromWeek(db, ctx, week);
+    return "Filled in from that week. Check the numbers, then save.";
+  });
+  return r?.ok ? { ...r, needs } : r;
 }
 
 // Settings --------------------------------------------------------------------

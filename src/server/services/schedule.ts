@@ -296,6 +296,8 @@ export async function publishWeek(db: DbOrTx, ctx: LocationContext, weekStart: s
       target: [scheduleWeeks.locationId, scheduleWeeks.weekStart],
       set: { publishedAt: publish ? now : null, publishedBy: publish ? ctx.userId : null, updatedAt: now },
     });
+  // Posting accepts the draft, so "Undo auto-fill" no longer applies to these shifts.
+  if (publish) await db.update(scheduleShifts).set({ autoFilled: false }).where(and(eq(scheduleShifts.locationId, ctx.locationId), eq(scheduleShifts.autoFilled, true), gte(scheduleShifts.shiftDate, weekStart), lte(scheduleShifts.shiftDate, addDays(weekStart, 6))));
   await audit(db, ctx, publish ? "schedule.published" : "schedule.unpublished", "schedule_week", weekStart);
 }
 
@@ -336,7 +338,7 @@ export async function saveScheduleShift(db: DbOrTx, ctx: LocationContext, id: st
   let shiftId = id;
   if (id) {
     const prev = await owned(db, scheduleShifts, id, ctx, "Shift");
-    await db.update(scheduleShifts).set({ ...v, staffMemberId, updatedAt: new Date() }).where(eq(scheduleShifts.id, id));
+    await db.update(scheduleShifts).set({ ...v, staffMemberId, autoFilled: false, updatedAt: new Date() }).where(eq(scheduleShifts.id, id));
     if (prev.shiftDate !== v.shiftDate) await touchWeek(db, ctx, prev.shiftDate);
   } else {
     const [row] = await db
@@ -371,7 +373,7 @@ export async function moveScheduleShift(db: DbOrTx, ctx: LocationContext, id: st
       createdBy: ctx.userId,
     });
   } else {
-    await db.update(scheduleShifts).set({ employeeName, staffMemberId, shiftDate, updatedAt: new Date() }).where(eq(scheduleShifts.id, id));
+    await db.update(scheduleShifts).set({ employeeName, staffMemberId, shiftDate, autoFilled: false, updatedAt: new Date() }).where(eq(scheduleShifts.id, id));
     await touchWeek(db, ctx, s.shiftDate);
   }
   await touchWeek(db, ctx, shiftDate);
