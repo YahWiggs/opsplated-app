@@ -7,7 +7,7 @@ import { documentHash } from "@/domain/invoices/duplicates";
 import { normalizeDate } from "@/domain/invoices/tabularExtractor";
 import { employerTaxes, KNOWN_LABOR_HEADERS, LaborEntryDraft, laborTotals, mapLaborHeaders, overtimePremium, parseLaborRows } from "@/domain/labor/laborImport";
 import { D, parseAmount, percentOf, ZERO } from "@/domain/money";
-import { overtimeRateFor } from "@/domain/schedule";
+import { overtimeRateFor, weeklySalary } from "@/domain/schedule";
 import { daysBetweenInclusive, missingDates } from "@/domain/sales/sales";
 import { parseCsvTable, parseXlsxTable } from "@/domain/spreadsheets";
 import { audit, LocationContext, requirePermission } from "../access";
@@ -157,7 +157,8 @@ async function insertEntries(tx: DbOrTx, ctx: LocationContext, reportId: string,
  * pay rate on the staff list (overtime at 1.5×, or the regular rate when the location has "No
  * overtime rate" on). Rows whose pay came from the file keep it, except that the same setting
  * takes their extra overtime pay out, and puts it back when it is turned off. Runs for the whole location, so a changed rate updates every report that uses it,
- * then refreshes the totals of reports still in use.
+ * then refreshes the totals of reports still in use. Salaried staff cost their salary for the
+ * report's dates instead, whatever their hours or the file say.
  */
 export async function recalcPayFromRates(tx: DbOrTx, ctx: LocationContext) {
   // The lock keeps a labor file from being priced on the old setting while the setting changes.
@@ -165,10 +166,15 @@ export async function recalcPayFromRates(tx: DbOrTx, ctx: LocationContext) {
   const noOvertimeRate = loc?.noOvertimeRate ?? false;
   const overtimeRate = overtimeRateFor(noOvertimeRate);
   const staff = await tx
-    .select({ id: staffMembers.id, name: staffMembers.name, rate: staffMembers.hourlyRate })
+    .select({ id: staffMembers.id, name: staffMembers.name, rate: staffMembers.hourlyRate, salaryAmount: staffMembers.salaryAmount, salaryPeriod: staffMembers.salaryPeriod })
     .from(staffMembers)
     .where(and(eq(staffMembers.organizationId, ctx.organizationId), eq(staffMembers.locationId, ctx.locationId)));
   const inUse = sql`${laborEntries.reportId} in (select ${laborReports.id} from ${laborReports} where ${laborReports.locationId} = ${ctx.locationId} and ${laborReports.status} in ('needs_review', 'approved'))`;
+  // Put back what salaries replaced, so everything below starts from the file's own pay.
+  await tx
+    .update(laborEntries)
+    .set({ totalPay: sql`${laborEntries.filePay}`, filePay: null, payFromSalary: false })
+    .where(and(eq(laborEntries.organizationId, ctx.organizationId), eq(laborEntries.locationId, ctx.locationId), inUse, eq(laborEntries.payFromSalary, true)));
   const base = and(eq(laborEntries.organizationId, ctx.organizationId), eq(laborEntries.locationId, ctx.locationId), inUse, or(isNull(laborEntries.totalPay), eq(laborEntries.payFromRate, true)));
   for (const s of staff) {
     const who = or(eq(laborEntries.staffId, s.id), and(isNull(laborEntries.staffId), sql`lower(${laborEntries.employeeName}) = lower(${s.name})`));
@@ -186,10 +192,46 @@ export async function recalcPayFromRates(tx: DbOrTx, ctx: LocationContext) {
     }
   }
   await applyOvertimePremium(tx, and(eq(laborEntries.organizationId, ctx.organizationId), eq(laborEntries.locationId, ctx.locationId), inUse, eq(laborEntries.payFromRate, false))!, noOvertimeRate);
+  for (const s of staff) {
+    const weekly = weeklySalary(s.salaryAmount, s.salaryPeriod);
+    if (weekly) await applySalary(tx, ctx, s, weekly.toString());
+  }
   await tx
     .update(laborReports)
     .set({ totalPay: sql`(select coalesce(sum(${laborEntries.totalPay}), 0) from ${laborEntries} where ${laborEntries.reportId} = ${laborReports.id})` })
     .where(and(eq(laborReports.organizationId, ctx.organizationId), eq(laborReports.locationId, ctx.locationId), inArray(laborReports.status, ["needs_review", "approved"])));
+}
+
+/**
+ * Replace one person's pay in every report still in use with their salary for the report's dates,
+ * shared across their rows by hours (evenly when they have none). Rounding a running total keeps
+ * the rows adding up to the salary exactly.
+ */
+async function applySalary(tx: DbOrTx, ctx: LocationContext, s: { id: string; name: string }, weekly: string) {
+  await tx.execute(sql`
+    with mine as (
+      select e.id, e.report_id, e.source_row,
+        ${weekly}::numeric / 7 * (r.end_date - r.start_date + 1) as salary,
+        case when sum(e.regular_hours + e.overtime_hours) over (partition by e.report_id) > 0 then e.regular_hours + e.overtime_hours else 1 end as weight
+      from labor_entries e
+      join labor_reports r on r.id = e.report_id
+      where e.organization_id = ${ctx.organizationId} and e.location_id = ${ctx.locationId}
+        and r.location_id = ${ctx.locationId} and r.status in ('needs_review', 'approved')
+        and (e.staff_id = ${s.id} or (e.staff_id is null and lower(e.employee_name) = lower(${s.name})))
+    ), running as (
+      select id, salary, weight,
+        sum(weight) over (partition by report_id) as total,
+        sum(weight) over (partition by report_id order by source_row, id rows unbounded preceding) as upto
+      from mine
+    )
+    update labor_entries e
+    set total_pay = round(salary * upto / total, 2) - round(salary * (upto - weight) / total, 2),
+      file_pay = case when e.pay_from_rate then null else e.total_pay end,
+      hourly_rate = case when e.pay_from_rate then null else e.hourly_rate end,
+      pay_from_rate = false,
+      pay_from_salary = true
+    from running
+    where running.id = e.id`);
 }
 
 /** Take extra overtime pay out of pay that came from a file, or put it back. Safe to run again. */
@@ -293,21 +335,22 @@ export async function getLaborReport(db: DbOrTx, ctx: LocationContext, reportId:
   const conflicts = report.status === "needs_review" ? await overlappingApproved(db, ctx, report.startDate, report.endDate, report.id) : [];
   // Per-employee totals for the review screen.
   const staff = await db
-    .select({ name: staffMembers.name, rate: staffMembers.hourlyRate })
+    .select({ id: staffMembers.id, name: staffMembers.name, rate: staffMembers.hourlyRate, salaryAmount: staffMembers.salaryAmount, salaryPeriod: staffMembers.salaryPeriod, hireDate: staffMembers.hireDate, active: staffMembers.active })
     .from(staffMembers)
     .where(and(eq(staffMembers.organizationId, ctx.organizationId), eq(staffMembers.locationId, ctx.locationId)));
   const staffRate = new Map(staff.map((s) => [s.name.toLowerCase(), s.rate]));
-  type Person = { name: string; jobTitle: string | null; hours: ReturnType<typeof D>; overtime: ReturnType<typeof D>; pay: ReturnType<typeof D>; rows: number; missingPay: number; fileRate: string | null };
+  type Person = { name: string; jobTitle: string | null; hours: ReturnType<typeof D>; overtime: ReturnType<typeof D>; pay: ReturnType<typeof D>; rows: number; missingPay: number; fileRate: string | null; salaried: boolean };
   const byEmployee = new Map<string, Person>();
   for (const e of entries) {
     const key = e.employeeName.toLowerCase();
-    const cur = byEmployee.get(key) ?? { name: e.employeeName, jobTitle: e.jobTitle, hours: ZERO, overtime: ZERO, pay: ZERO, rows: 0, missingPay: 0, fileRate: null };
+    const cur = byEmployee.get(key) ?? { name: e.employeeName, jobTitle: e.jobTitle, hours: ZERO, overtime: ZERO, pay: ZERO, rows: 0, missingPay: 0, fileRate: null, salaried: false };
     cur.hours = cur.hours.plus(e.regularHours).plus(e.overtimeHours);
     cur.overtime = cur.overtime.plus(e.overtimeHours);
     cur.pay = cur.pay.plus(e.totalPay ?? 0);
     cur.rows++;
     if (e.totalPay === null) cur.missingPay++;
     if (!e.payFromRate && e.hourlyRate !== null) cur.fileRate = e.hourlyRate;
+    if (e.payFromSalary) cur.salaried = true;
     byEmployee.set(key, cur);
   }
   const employees = [...byEmployee.entries()]
@@ -320,6 +363,12 @@ export async function getLaborReport(db: DbOrTx, ctx: LocationContext, reportId:
       rate: e.fileRate ?? staffRate.get(key) ?? null,
       rateSource: e.fileRate ? ("file" as const) : staffRate.get(key) ? ("staff" as const) : null,
     }));
+  const inFile = new Set(entries.flatMap((e) => (e.staffId ? [e.staffId, e.employeeName.toLowerCase()] : [e.employeeName.toLowerCase()])));
+  /** Salaried staff the file leaves out. Their salary isn't in its labor cost. */
+  const salariedNotInFile = staff
+    .filter((s) => s.active && s.salaryAmount !== null && (!s.hireDate || s.hireDate <= report.endDate) && !inFile.has(s.id) && !inFile.has(s.name.toLowerCase()))
+    .map((s) => s.name)
+    .sort();
   const sales = await salesForRange(db, ctx, report.startDate, report.endDate);
   const [loc] = await db.select({ noOvertimeRate: locations.noOvertimeRate, payrollTaxPercent: locations.payrollTaxPercent }).from(locations).where(eq(locations.id, ctx.locationId));
   const taxes = employerTaxes(report.totalPay, report.employerTaxes, loc?.payrollTaxPercent ?? 0);
@@ -332,6 +381,7 @@ export async function getLaborReport(db: DbOrTx, ctx: LocationContext, reportId:
     report,
     entries,
     employees,
+    salariedNotInFile,
     conflicts,
     sales,
     laborPercent: sales.netSales && sales.complete ? percentOf(laborCost, sales.netSales)?.toFixed(1) ?? null : null,

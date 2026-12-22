@@ -12,16 +12,18 @@ import {
   staffAvailability,
   staffMembers,
   type SchedulePosition,
+  type SalaryPeriod,
   type ShiftPreset,
   type StaffJob,
 } from "@/db/schema";
 import { startOfWeek } from "@/domain/calendar";
 import { parseAmount } from "@/domain/money";
-import { DEFAULT_POSITIONS, DEFAULT_PRESETS, overtimeRateFor } from "@/domain/schedule";
+import { DEFAULT_POSITIONS, DEFAULT_PRESETS, overtimeRateFor, weeklySalary } from "@/domain/schedule";
 import { addDays } from "@/domain/sales/sales";
 import { audit, can, canAny, LocationContext, requireAnyPermission, requirePermission } from "../access";
 import { AppError } from "../errors";
 import { salesForecast } from "./kitchen";
+import { recalcPayFromRates } from "./labor";
 import { DATE, locationToday, optText, owned, parse, rosterId, TIME } from "./ops";
 
 /**
@@ -99,7 +101,10 @@ export async function saveScheduleSettings(
 // Roster
 // ---------------------------------------------------------------------------
 
-export type RosterEntry = Omit<typeof staffMembers.$inferSelect, "hourlyRate" | "jobs"> & { hourlyRate: string | null; jobs: StaffJob[] };
+export type RosterEntry = typeof staffMembers.$inferSelect & {
+  /** Their salary as a weekly amount. Null for hourly staff, and for logins that can't see pay. */
+  weeklySalary: string | null;
+};
 
 /** Staff for scheduling. Pay is blanked unless the login can see labor cost. */
 export async function listRoster(db: DbOrTx, ctx: LocationContext, opts: { includeInactive?: boolean } = {}): Promise<RosterEntry[]> {
@@ -112,6 +117,8 @@ export async function listRoster(db: DbOrTx, ctx: LocationContext, opts: { inclu
   return rows.map((r) => ({
     ...r,
     hourlyRate: pay ? r.hourlyRate : null,
+    salaryAmount: pay ? r.salaryAmount : null,
+    weeklySalary: pay ? weeklySalary(r.salaryAmount, r.salaryPeriod)?.toString() ?? null : null,
     jobs: (r.jobs ?? []).map((j) => ({ position: j.position, rate: pay ? j.rate : null })),
     phone: manage ? r.phone : null,
     email: manage ? r.email : null,
@@ -133,6 +140,12 @@ const rateField = (v: unknown, label: string) => {
   return d.toString();
 };
 
+const salaryField = (v: unknown) => {
+  const d = parseAmount(v);
+  if (!d || d.lte(0) || d.gt(1_000_000)) throw new AppError("bad_request", "Enter their salary as a dollar amount.");
+  return d.toString();
+};
+
 export interface StaffProfileInput {
   name: string;
   jobTitle: string;
@@ -143,16 +156,24 @@ export interface StaffProfileInput {
   maxHoursWeek: string;
   maxDaysWeek: string;
   notes: string;
+  /** Left out: pay type stays as it is. */
+  payType?: string;
+  salaryAmount?: string;
+  salaryPeriod?: string;
   hourlyRate?: string;
   jobs?: { position: string; rate: string }[];
 }
 
 /**
  * Add or edit someone on the roster. Contact, limits and positions need ops:manage; pay rates
- * need labor:manage and are left alone otherwise. A rename carries over to their shifts,
- * availability and requests.
+ * need labor:manage and are left alone otherwise. Changed pay reworks the labor files that use
+ * it. A rename carries over to their shifts, availability and requests.
  */
 export async function saveStaffProfile(db: DbOrTx, ctx: LocationContext, id: string | null, input: StaffProfileInput) {
+  return db.transaction((tx) => saveProfile(tx, ctx, id, input));
+}
+
+async function saveProfile(db: DbOrTx, ctx: LocationContext, id: string | null, input: StaffProfileInput) {
   requirePermission(ctx, "ops:manage");
   const name = input.name.replace(/\s+/g, " ").trim();
   if (name.length < 2 || name.length > 80) throw new AppError("bad_request", "Enter a name between 2 and 80 characters.");
@@ -168,6 +189,11 @@ export async function saveStaffProfile(db: DbOrTx, ctx: LocationContext, id: str
   if (minH && maxH && Number(minH) > Number(maxH)) throw new AppError("bad_request", "Min hours is more than max hours.");
   const values: Partial<typeof staffMembers.$inferInsert> = { name, ...v, minHoursWeek: minH, maxHoursWeek: maxH, maxDaysWeek: maxDays, updatedAt: new Date() };
   const payAllowed = can(ctx, "labor:manage");
+  const salaried = input.payType === "salary";
+  if (payAllowed && input.payType !== undefined) {
+    const period: SalaryPeriod = input.salaryPeriod === "week" ? "week" : "year";
+    Object.assign(values, salaried ? { salaryAmount: salaryField(input.salaryAmount), salaryPeriod: period } : { salaryAmount: null });
+  }
   const seen = new Set<string>();
   const jobs: StaffJob[] = (input.jobs ?? [])
     .map((j) => ({ position: j.position.replace(/\s+/g, " ").trim().slice(0, 40), rate: payAllowed ? rateField(j.rate, `Rate for ${j.position}`) : null }))
@@ -195,25 +221,28 @@ export async function saveStaffProfile(db: DbOrTx, ctx: LocationContext, id: str
     // Link shifts and availability already entered under this name.
     await db.update(scheduleShifts).set({ staffMemberId: row.id }).where(and(eq(scheduleShifts.locationId, ctx.locationId), sql`lower(${scheduleShifts.employeeName}) = lower(${name})`));
     await db.update(staffAvailability).set({ staffMemberId: row.id }).where(and(eq(staffAvailability.locationId, ctx.locationId), sql`lower(${staffAvailability.employeeName}) = lower(${name})`));
+    if (payAllowed) await recalcPayFromRates(db, ctx);
     return row.id;
   }
 
   const prev = await owned(db, staffMembers, id, ctx, "Staff member");
   if (payAllowed) {
-    values.hourlyRate = rateField(input.hourlyRate, "Pay rate");
+    // The form hides the hourly rate for salaried staff, so keep it for if they go back to hourly.
+    if (!salaried) values.hourlyRate = rateField(input.hourlyRate, "Pay rate");
     values.jobs = jobs;
   } else {
     // Keep rates they can't see; only the list of positions changes.
     const old = new Map((prev.jobs ?? []).map((j) => [j.position.toLowerCase(), j.rate]));
     values.jobs = jobs.map((j) => ({ position: j.position, rate: old.get(j.position.toLowerCase()) ?? null }));
   }
-  await db.update(staffMembers).set(values).where(eq(staffMembers.id, id));
+  const [saved] = await db.update(staffMembers).set(values).where(eq(staffMembers.id, id)).returning();
   if (prev.name !== name) {
     const was = prev.name;
     await db.update(scheduleShifts).set({ employeeName: name, staffMemberId: id }).where(and(eq(scheduleShifts.locationId, ctx.locationId), sql`lower(${scheduleShifts.employeeName}) = lower(${was})`));
     await db.update(staffAvailability).set({ employeeName: name, staffMemberId: id }).where(and(eq(staffAvailability.locationId, ctx.locationId), sql`lower(${staffAvailability.employeeName}) = lower(${was})`));
     await db.update(employeeRequests).set({ employeeName: name }).where(and(eq(employeeRequests.locationId, ctx.locationId), sql`lower(${employeeRequests.employeeName}) = lower(${was})`));
   }
+  if (saved.hourlyRate !== prev.hourlyRate || saved.salaryAmount !== prev.salaryAmount || saved.salaryPeriod !== prev.salaryPeriod) await recalcPayFromRates(db, ctx);
   await audit(db, ctx, "staff.updated", "staff_member", id, { name });
   return id;
 }

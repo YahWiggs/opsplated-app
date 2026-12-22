@@ -27,6 +27,8 @@ export const tipPoolKindEnum = pgEnum("tip_pool_kind", ["in_store", "catering"])
 export const tipSplitMethodEnum = pgEnum("tip_split_method", ["hours", "even", "custom"]);
 export const tipPoolStatusEnum = pgEnum("tip_pool_status", ["open", "paid"]);
 
+export type SalaryPeriod = "year" | "week";
+
 export interface StaffJob {
   position: string;
   /** Hourly rate for this position. Null means their base rate. */
@@ -46,6 +48,9 @@ export const staffMembers = pgTable(
     jobTitle: text("job_title"),
     /** Base hourly pay. Used to work out labor cost when a labor file has hours but no pay. */
     hourlyRate: money("hourly_rate"),
+    /** Set when they are on salary: their pay each `salaryPeriod`, whatever hours they work. Null means hourly. */
+    salaryAmount: money("salary_amount"),
+    salaryPeriod: text("salary_period").$type<SalaryPeriod>().notNull().default("year"),
     /** Other positions this person can work, each with its own rate when it pays differently. */
     jobs: jsonb("jobs").$type<StaffJob[]>().notNull().default([]),
     phone: text("phone"),
@@ -116,6 +121,10 @@ export const laborEntries = pgTable(
     totalPay: money("total_pay"),
     /** True when total_pay was worked out from the staff member's pay rate rather than read from the file. */
     payFromRate: boolean("pay_from_rate").notNull().default(false),
+    /** True when total_pay is this row's share of the person's salary. */
+    payFromSalary: boolean("pay_from_salary").notNull().default(false),
+    /** While pay_from_salary is true: the pay the file itself gave, to go back to if they become hourly. */
+    filePay: money("file_pay"),
     /** For pay read from a file: the part of it that is extra pay for overtime. Null until worked out. */
     overtimePremium: money("overtime_premium"),
     /** True while overtime_premium is taken out of total_pay (the location's "No overtime rate" setting). */
