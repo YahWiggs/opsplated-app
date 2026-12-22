@@ -48,7 +48,7 @@ export function Landing({ signedIn, showPricing }: { signedIn: boolean; showPric
                 <Link className={s.btn} href={cta.href}>{cta.label}</Link>
                 <a className={`${s.btn} ${s.ghost}`} href="#features">See how it works</a>
               </div>
-              {showPricing && !signedIn && <p>Then {planPrice(PLANS.monthly)} a month per location. Cancel any time.</p>}
+              {showPricing && !signedIn && <p>Then {planPrice(PLANS.monthly)} a month per location, plus tax where it applies. Cancel any time.</p>}
             </div>
           </div>
           <div className={s.heroPic}>
@@ -120,6 +120,7 @@ export function Landing({ signedIn, showPricing }: { signedIn: boolean; showPric
                   </p>
                 </div>
                 <Link className={s.btn} href={cta.href}>{cta.label}</Link>
+                <p className={s.taxNote}>Sales tax is added where it applies.</p>
               </div>
             </div>
           </section>

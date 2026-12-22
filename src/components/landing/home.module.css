@@ -28,7 +28,7 @@
 .top h1 { padding-top: clamp(32px, 5vw, 68px); }
 .heroRow { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 24px 48px; margin-top: 26px; }
 .sub { flex: 1 1 380px; max-width: 52ch; font-size: 20px; color: #d5dded; }
-.heroCta { display: grid; gap: 10px; }
+.heroCta { display: grid; gap: 10px; max-width: 420px; }
 .heroCta > p { font-size: 15px; color: #b5c2dc; }
 .btns { display: flex; flex-wrap: wrap; gap: 12px; }
 .heroPic { margin-top: clamp(36px, 5vw, 64px); max-height: 640px; overflow: hidden; border-radius: 12px 12px 0 0; }
@@ -76,6 +76,7 @@
 .prices p { font-weight: 700; }
 .prices b { display: block; margin-top: 4px; font: 700 clamp(54px, 8vw, 84px)/1 var(--display); }
 .prices span { font-weight: 400; color: #4f5a72; }
+.priceCard > .taxNote { margin-top: -10px; font-size: 15px; color: #4f5a72; }
 
 .about { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 56px 80px; }
 .about h2 { margin-bottom: 18px; font-size: clamp(32px, 4vw, 46px); }
