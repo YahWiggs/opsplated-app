@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { CONFIGURABLE_ROLES, Role, ROLE_LABEL } from "@/domain/permissions";
+import { ViewAsButton } from "@/components/ViewAsButton";
 import { can } from "@/server/access";
 import { isAppError } from "@/server/errors";
 import { assignableChecklists, checklistLogins } from "@/server/services/checklistAssignments";
@@ -35,9 +36,14 @@ export default async function Member({ params }: PageProps<"/l/[locationId]/team
   return (
     <div className="stack" style={{ maxWidth: 900 }}>
       {back}
-      <div>
-        <h1>{member.name}</h1>
-        <p className="muted">{member.email} · {ROLE_LABEL[member.role]}</p>
+      <div className="spread">
+        <div>
+          <h1>{member.name}</h1>
+          <p className="muted">{member.email} · {ROLE_LABEL[member.role]}</p>
+        </div>
+        {owner && !member.isYou && member.role !== "owner" && (
+          <ViewAsButton locationId={locationId} userId={member.userId} name={member.name} label={`View as ${member.name.split(" ")[0]}`} />
+        )}
       </div>
       {!editable ? (
         <p className="notice info">

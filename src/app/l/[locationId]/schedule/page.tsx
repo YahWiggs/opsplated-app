@@ -112,7 +112,7 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
       isToday: date === today,
       hours: Math.round(hours * 100) / 100,
       cost,
-      costMissing: c?.missing ?? 0,
+      costMissing: showPay ? (c?.missing ?? 0) : 0,
       sales,
       salesIsForecast: !f?.actual && !!f?.forecast,
       salesIsSet: !f?.actual && !!f?.managerSet,
@@ -126,7 +126,7 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
   const totalSales = days.some((d) => d.sales !== null) ? days.reduce((t, d) => t + (d.sales ?? 0), 0) : null;
   const board: BoardData = {
     overtimeRate: settings.overtimeRate,
-    payrollTaxPercent: Number(settings.payrollTaxPercent),
+    payrollTaxPercent: showPay ? Number(settings.payrollTaxPercent) : 0,
     locationId,
     weekStart,
     prevWeek: addDays(weekStart, -7),
@@ -146,7 +146,7 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
       openShifts: shifts.filter((s) => !s.employeeName).length,
       warnings: boardShifts.reduce((t, s) => t + s.warnings.length, 0) + people.reduce((t, p) => t + p.warnings.length, 0),
     },
-    laborTargetPct: settings.laborTargetPct ? Number(settings.laborTargetPct) : null,
+    laborTargetPct: showPay && settings.laborTargetPct ? Number(settings.laborTargetPct) : null,
     manage,
     showPay,
     canRequest: can(ctx, "kitchen:requests"),

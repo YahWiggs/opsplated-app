@@ -94,6 +94,16 @@ fieldset.plain > legend { font-weight: 700; padding: 0; margin-bottom: 6px; }
   .phonenav a { display: grid; place-items: center; min-height: 44px; color: #cfd8ea; text-decoration: none; text-align: center; font: 600 13px/1.2 var(--body); padding: 4px 2px; border-radius: 6px; }
   .phonenav a[aria-current="page"] { color: #fff; background: rgba(245, 184, 61, .18); }
 }
+/* "View as employee" bar. Fixed height so the sticky menus can sit right below it. */
+.viewbar { position: sticky; top: 0; z-index: 30; height: 56px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 clamp(14px, 3vw, 24px); background: var(--orange); color: var(--teal-deep); line-height: 1.25; }
+.viewbar-text { min-width: 0; }
+.viewbar-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewbar .btn { white-space: nowrap; background: var(--teal-deep); color: #fff; }
+.viewing .shell { min-height: calc(100vh - 56px); }
+.viewing .side { top: 56px; height: calc(100vh - 56px); }
+.viewing .phonenav { top: 56px; }
+.nav-off { display: block; padding: 8px 12px; font-weight: 600; font-size: 14px; color: #b5c2dc; opacity: .55; cursor: not-allowed; }
+@media (max-width: 860px) { .viewbar-role { display: none; } }
 .savebar { position: sticky; bottom: 72px; background: var(--bg); padding: 8px 0; }
 @media (max-width: 860px) { .savebar { bottom: 0; padding-bottom: calc(44px + env(safe-area-inset-bottom, 0px)); } }
 

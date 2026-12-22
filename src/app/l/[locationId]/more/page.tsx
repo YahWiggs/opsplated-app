@@ -18,7 +18,7 @@ const KITCHEN_LINKS: Record<(typeof KITCHEN_TABS)[number], string> = {
 
 export default async function More({ params }: PageProps<"/l/[locationId]/more">) {
   const { locationId } = await params;
-  const { ctx } = await requireLocationCtx(locationId);
+  const { ctx, viewing } = await requireLocationCtx(locationId);
   const a = navAccess(ctx);
   const manage = can(ctx, "ops:manage");
   const base = `/l/${locationId}`;
@@ -54,7 +54,7 @@ export default async function More({ params }: PageProps<"/l/[locationId]/more">
         {a.team && <Link href={`${base}/team`}>Team and logins</Link>}
         {a.settings && <Link href={`${base}/settings`}>Settings</Link>}
         {ctx.role === "owner" && billingEnabled() && <Link href={`/billing/${locationId}`}>Billing</Link>}
-        <Link href="/account">Account and security</Link>
+        {viewing ? <span className="muted">Account and security (off while you view as someone else)</span> : <Link href="/account">Account and security</Link>}
       </div>
     </div>
   );
