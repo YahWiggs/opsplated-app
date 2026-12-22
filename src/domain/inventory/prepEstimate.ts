@@ -221,6 +221,34 @@ export interface SheetNode {
   perUnit: Decimal;
   /** Counted in whole pieces, so the need rounds up to a whole number. */
   whole: boolean;
+  /** The store's own rule for this item, if it has one. */
+  rule?: SheetRule;
+}
+
+export interface SheetRule {
+  /**
+   * Cover only the first day the prep is for, up to this share (0 to 1) of that day's
+   * sales: e.g. Cinnabons until 1 PM then bake fresh, or au jus for the day (1).
+   * Null follows the store setting, into the next day.
+   */
+  dayShare: Decimal | null;
+  /** Never need more than this, in the count unit (e.g. 2 soup bags a well holds). */
+  max: Decimal | null;
+  /** Always need exactly this, whatever sales say (e.g. 1 bag of au jus a day). */
+  fixed?: Decimal | null;
+}
+
+/**
+ * Shares of today and tomorrow for an item that covers just one day, up to `dayShare` of it.
+ * Counted at open it is today; after lunch, what's left of today past the store's lunch share;
+ * at close, the next day.
+ */
+export function dayOnlyShares(s: CoverSettings, dayShare: Decimal): { today: Decimal; tomorrow: Decimal } {
+  const share = Decimal.min(Decimal.max(dayShare, 0), 1);
+  const lunch = Decimal.min(Decimal.max(D(s.coverShare), 0), 100).div(100);
+  if (s.countAt === "open") return { today: share, tomorrow: ZERO };
+  if (s.countAt === "after_lunch") return { today: Decimal.max(share.minus(lunch), ZERO), tomorrow: ZERO };
+  return { today: ZERO, tomorrow: share };
 }
 
 export interface SheetLine {
@@ -248,8 +276,11 @@ export function buildPrepSheet(nodes: SheetNode[], prepDate: string, usage: Map<
   const lines = nodes.map((n) => {
     const t = avg(n.key, todayDates, n.perUnit);
     const m = avg(n.key, tomorrowDates, n.perUnit);
-    const raw = (shares.today.gt(0) ? (t ?? ZERO).times(shares.today) : ZERO).plus((m ?? ZERO).times(shares.tomorrow)).times(cushion);
-    const need = n.whole ? raw.ceil() : raw.times(10).ceil().div(10);
+    const sh = n.rule?.dayShare ? dayOnlyShares(settings, n.rule.dayShare) : shares;
+    const raw = (sh.today.gt(0) ? (t ?? ZERO).times(sh.today) : ZERO).plus((m ?? ZERO).times(sh.tomorrow)).times(cushion);
+    const rounded = n.whole ? raw.ceil() : raw.times(10).ceil().div(10);
+    const capped = n.rule?.max ? Decimal.min(rounded, n.rule.max) : rounded;
+    const need = n.rule?.fixed ?? capped;
     return { key: n.key, name: n.name, group: n.group, unit: n.unit, need, todayAvg: t, tomorrowAvg: m };
   });
   return { lines, todayDays: todayDates.length, tomorrowDays: tomorrowDates.length };
@@ -276,4 +307,28 @@ export function prepGroup(name: string): (typeof PREP_GROUPS)[number] {
   if (BREAD.test(name)) return "Bread";
   if (MEAT.test(name)) return "Meat";
   return "Other items";
+}
+
+/**
+ * Assumed share of a day's sales done by each hour, for a lunch-heavy store open about
+ * 10 AM to 9 PM. Stores don't upload sales by hour, so this only pre-fills an item rule's
+ * "share of the day by then", which a manager can change. 2 PM matches the store default of 60%.
+ */
+export const ASSUMED_SALES_BY_HOUR: readonly (readonly [number, number])[] = [
+  [10, 0], [11, 8], [12, 25], [13, 45], [14, 60], [15, 67], [16, 72], [17, 78], [18, 86], [19, 93], [20, 97], [21, 100],
+];
+
+/** Assumed percent of the day's sales done by a time ("13:00"), from ASSUMED_SALES_BY_HOUR. */
+export function assumedShareBy(time: string): number {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(time);
+  if (!m) return 100;
+  const t = Number(m[1]) + Number(m[2]) / 60;
+  const pts = ASSUMED_SALES_BY_HOUR;
+  if (t <= pts[0][0]) return 0;
+  for (let i = 1; i < pts.length; i++) {
+    const [h1, s1] = pts[i];
+    const [h0, s0] = pts[i - 1];
+    if (t <= h1) return Math.round(s0 + ((s1 - s0) * (t - h0)) / (h1 - h0));
+  }
+  return 100;
 }

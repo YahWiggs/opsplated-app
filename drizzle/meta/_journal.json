@@ -169,6 +169,13 @@
       "when": 1797918262996,
       "tag": "0024_prep_everyday_items",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797920271281,
+      "tag": "0025_prep_item_rules",
+      "breakpoints": true
     }
   ]
 }

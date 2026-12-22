@@ -382,6 +382,39 @@ export const prepSheetLines = pgTable(
   (t) => [uniqueIndex("prep_sheet_lines_sheet_node_uq").on(t.sheetId, t.nodeKey)],
 );
 
+/**
+ * Per-item prep rules for one store, on top of the store's estimate settings. An item can
+ * cover only part of the prep day (Cinnabons baked fresh after 1 PM, au jus made daily),
+ * be counted in packs (half-gallon soup bags) with a most-per-day cap, and show a shelf life.
+ */
+export const prepItemRules = pgTable(
+  "prep_item_rules",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    /** "i:<ingredientId>", "r:<recipeId>" or "m:<menuItemId>". */
+    nodeKey: text("node_key").notNull(),
+    /** Cover only the prep day, until this time ("13:00"). Null follows the store setting (into the next day). */
+    coverUntil: text("cover_until"),
+    /** Share of the day's sales sold by coverUntil, 0 to 100. */
+    coverShare: numeric("cover_share", { precision: 5, scale: 2 }),
+    /** Count and make in packs of this size, e.g. 0.5 gal. */
+    packQuantity: qty("pack_quantity"),
+    packUnit: text("pack_unit"),
+    /** What a pack is called, e.g. "bag". */
+    packLabel: text("pack_label"),
+    /** Never need more than this many (packs when a pack is set, else the item's unit). */
+    maxNeed: qty("max_need"),
+    /** Always need exactly this many, whatever sales say (au jus: 1 bag a day). */
+    fixedNeed: qty("fixed_need"),
+    shelfLifeHours: smallint("shelf_life_hours"),
+    updatedBy: text("updated_by").references(() => user.id),
+    updatedAt: updated(),
+  },
+  (t) => [uniqueIndex("prep_item_rules_loc_node_uq").on(t.locationId, t.nodeKey)],
+);
+
 // ---------------------------------------------------------------------------
 // Budget: upcoming repairs, replacements, upgrades and remodels
 // ---------------------------------------------------------------------------
