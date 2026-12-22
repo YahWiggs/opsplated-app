@@ -127,7 +127,7 @@ export function AppTab({ signedIn, showPricing, onSeeToolkit }: { signedIn: bool
           <section className={s.block} aria-labelledby="price-h">
             <div className={s.head}>
               <h2 id="price-h">One price, everything included</h2>
-              <p className={s.lead}>Free for {TRIAL_DAYS} days. Every feature, with logins for your whole team. Cancel any time.</p>
+              <p className={s.lead}>Free for {TRIAL_DAYS} days. Every feature, with logins for your whole team. Cancel any time. Sales tax is added where it applies.</p>
             </div>
             <div className={s.cmpGrid}>
               <div className={s.price}>

@@ -116,6 +116,9 @@ describe("checkout", () => {
     expect(lastSession().params.line_items["0"].quantity).toBe("2");
     expect(lastSession().params.subscription_data.trial_period_days).toBe("14");
     expect(priceOf(lastSession())).toMatchObject({ unit_amount: 7900, recurring: { interval: "month" } });
+    expect(priceOf(lastSession()).tax_behavior).toBe("exclusive");
+    expect(lastSession().params).toMatchObject({ managed_payments: { enabled: "true" } });
+    expect(fake.products.get("opsplated_app")?.tax_code).toBe("txcd_10103001");
     const first = lastSession();
     await checkout(ctx, { plan: "annual" });
     expect(priceOf(lastSession())).toMatchObject({ unit_amount: 79000, recurring: { interval: "year" } });
