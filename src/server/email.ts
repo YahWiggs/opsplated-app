@@ -33,3 +33,21 @@ export function resetPasswordEmail(to: string, link: string): Email {
 </div>`,
   };
 }
+
+const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** One email with everything that needs attention at a store. Store and checklist names are typed by customers, so they're escaped. */
+export function alertEmail(to: string, store: string, lines: { text: string; href: string }[], settingsUrl: string): Email {
+  const name = store.replace(/\s+/g, " ").trim();
+  const note = "You're getting this because email alerts are on for this store. Change them in Settings";
+  return {
+    to,
+    subject: lines.length === 1 ? `${name}: ${lines[0].text.replace(/\s+/g, " ")}` : `${name}: ${lines.length} things need attention`,
+    text: `${name}\n\n${lines.map((l) => `- ${l.text}\n  ${l.href}`).join("\n")}\n\n${note}: ${settingsUrl}\n`,
+    html: `<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#17233d;max-width:480px">
+<p><b>${escapeHtml(name)}</b></p>
+<ul style="padding-left:20px">${lines.map((l) => `<li style="margin-bottom:8px">${escapeHtml(l.text)} <a href="${escapeHtml(l.href)}">Open</a></li>`).join("")}</ul>
+<p style="font-size:14px;color:#5b6478">${note.replace("Settings", `<a href="${escapeHtml(settingsUrl)}">Settings</a>`)}.</p>
+</div>`,
+  };
+}

@@ -38,6 +38,8 @@ export interface BoardDay {
   salesIsForecast: boolean;
   /** A manager typed their own estimate for this day. */
   salesIsSet: boolean;
+  /** Why the store is closed this day, or null when it's open. */
+  closed: string | null;
   /** What the forecast from past weeks says, before any manager estimate. */
   salesComputed: number | null;
   laborPct: number | null;
@@ -61,6 +63,8 @@ export interface BoardPerson {
 export interface BoardData {
   /** Overtime pay as a multiple of the regular rate. */
   overtimeRate: number;
+  /** Payroll taxes included in every cost here, as a percent of wages. */
+  payrollTaxPercent: number;
   locationId: string;
   weekStart: string;
   prevWeek: string;

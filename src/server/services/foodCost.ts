@@ -8,6 +8,7 @@ import { Decimal, percentOf, ZERO } from "@/domain/money";
 import { addDays } from "@/domain/sales/sales";
 import { LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
+import { closedDays } from "./closures";
 import { loadRecipeBook, currentUnitCosts, resolvePosNames } from "./recipes";
 import { PENDING_STATUSES } from "./reports";
 
@@ -113,8 +114,9 @@ export async function foodCostBetween(db: DbOrTx, ctx: LocationContext, beginId:
     else if (sales) sales = sales.plus(food).plus(scope.includes("beverage") ? bev! : 0);
     for (let d = p.startDate; d <= p.endDate; d = addDays(d, 1)) covered.add(d);
   }
+  const closed = await closedDays(db, ctx, start, last);
   const missing: string[] = [];
-  for (let d = start; d <= last; d = addDays(d, 1)) if (!covered.has(d)) missing.push(d);
+  for (let d = start; d <= last; d = addDays(d, 1)) if (!covered.has(d) && !closed.has(d)) missing.push(d);
   const salesComplete = sales !== null && missing.length === 0 && misaligned === 0;
 
   // Actual
@@ -130,7 +132,7 @@ export async function foodCostBetween(db: DbOrTx, ctx: LocationContext, beginId:
   const purchasing = purchasingRatio({ purchases: netPurchases, sales: sales ?? ZERO, salesComplete, purchasesComplete: pending.length === 0, partial: false });
 
   // Theoretical
-  const theoretical = await theoreticalFor(db, ctx, start, last, scope, { instant: end.asOf, date: end.businessDate });
+  const theoretical = await theoreticalFor(db, ctx, start, last, scope, closed, { instant: end.asOf, date: end.businessDate });
   const theoPct = theoretical.cogs && sales && sales.gt(0) ? percentOf(theoretical.cogs, sales) : null;
   const theoStatus: "ok" | "partial" | "suppressed" = theoretical.cogs === null ? "suppressed" : theoretical.complete && salesComplete ? "ok" : "partial";
   const variance = actualPct.status === "ok" && theoStatus === "ok" && actualPct.value && theoPct ? actualPct.value.minus(theoPct) : null;
@@ -163,7 +165,7 @@ export async function foodCostBetween(db: DbOrTx, ctx: LocationContext, beginId:
   };
 }
 
-async function theoreticalFor(db: DbOrTx, ctx: LocationContext, start: string, last: string, scope: string[], costAt: { instant: Date; date: string }) {
+async function theoreticalFor(db: DbOrTx, ctx: LocationContext, start: string, last: string, scope: string[], closed: Map<string, string>, costAt: { instant: Date; date: string }) {
   const imports = await db
     .select()
     .from(itemSalesImports)
@@ -174,7 +176,7 @@ async function theoreticalFor(db: DbOrTx, ctx: LocationContext, start: string, l
   const covered = new Set<string>();
   for (const i of usable) for (let d = i.startDate; d <= i.endDate; d = addDays(d, 1)) covered.add(d);
   const missingDates: string[] = [];
-  for (let d = start; d <= last; d = addDays(d, 1)) if (!covered.has(d)) missingDates.push(d);
+  for (let d = start; d <= last; d = addDays(d, 1)) if (!covered.has(d) && !closed.has(d)) missingDates.push(d);
   if (!usable.length) return { cogs: null, complete: false, coverage: null, unmappedNames: [], noRecipeItems: [], missingCost: [], missingDates, warnings: ["No item-level sales for this period, so theoretical cost cannot be estimated."] };
 
   const lines = await db.select().from(itemSalesLines).where(inArray(itemSalesLines.importId, usable.map((i) => i.id)));

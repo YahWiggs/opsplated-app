@@ -25,6 +25,7 @@ import { parseAmount } from "@/domain/money";
 import { DEFAULT_TEMP_CHECKS, MAX_TEMP_CHECKS, parseCheckpointLine, splitItemNames, TEMP_DEFAULTS, TempCheck, tempInRange } from "@/domain/ops";
 import { addDays } from "@/domain/sales/sales";
 import { CountAt, CoverSettings, estimatePrep, HISTORY_WEEKS, PrepEstimate, sourceConversion } from "@/domain/inventory/prepEstimate";
+import { closedDays, prepDaysFor } from "./closures";
 import { loadRecipeBook, salesNodeUsage } from "./recipes";
 import { audit, can, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
@@ -61,9 +62,9 @@ export function parse<T extends z.ZodType>(schema: T, input: unknown): z.infer<T
   return r.data;
 }
 
-export async function locationToday(db: DbOrTx, ctx: LocationContext) {
+export async function locationToday(db: DbOrTx, ctx: LocationContext, now = new Date()) {
   const [loc] = await db.select().from(locations).where(eq(locations.id, ctx.locationId));
-  const today = businessDate(new Date(), loc.timezone, loc.businessDayCutoff);
+  const today = businessDate(now, loc.timezone, loc.businessDayCutoff);
   return { loc, today, weekStart: startOfWeek(today, loc.weekStart) };
 }
 
@@ -611,15 +612,15 @@ export async function prepEstimates(db: DbOrTx, ctx: LocationContext, date: stri
   const out = new Map<string, PrepEstimate>();
   const linked = items.filter((i) => i.ingredientId || i.recipeId || i.menuItemId);
   if (!linked.length) return out;
-  const { usage, book } = await salesNodeUsage(db, ctx, addDays(date, -7 * HISTORY_WEEKS), addDays(date, -1));
-  for (const item of linked) out.set(item.id, estimatePrep(sourceConversion(item, book, date), date, usage, settings));
+  const [{ usage, book }, days] = await Promise.all([salesNodeUsage(db, ctx, addDays(date, -7 * HISTORY_WEEKS), addDays(date, -1)), prepDaysFor(db, ctx, date)]);
+  for (const item of linked) out.set(item.id, estimatePrep(sourceConversion(item, book, date), date, usage, settings, days));
   return out;
 }
 
 /**
  * The prep chart for a date: every active item with the amount to have ready and any saved
  * progress. Linked items with sales history use the estimate; the rest use that weekday's par.
- * Past days keep the amount saved with them.
+ * Past days keep the amount saved with them. A day the store is closed needs nothing.
  */
 export async function prepChart(db: DbOrTx, ctx: LocationContext, date: string) {
   const items = await listPrepItems(db, ctx);
@@ -632,11 +633,12 @@ export async function prepChart(db: DbOrTx, ctx: LocationContext, date: string) 
   const { today } = await locationToday(db, ctx);
   const { prep } = await getKitchenSettings(db, ctx);
   const estimates = date >= today ? await prepEstimates(db, ctx, date, items, prep) : new Map<string, PrepEstimate>();
+  const closed = date >= today && (await closedDays(db, ctx, date, date)).has(date);
   const dow = dayOfWeek(date);
   return items.map((item) => {
     const e = entries.find((x) => x.prepItemId === item.id);
     const estimate = estimates.get(item.id) ?? null;
-    const par = estimate?.need ? estimate.need.toFixed(6) : (e?.par ?? item.pars[dow]);
+    const par = estimate?.need ? estimate.need.toFixed(6) : (e?.par ?? (closed ? "0" : item.pars[dow]));
     return {
       item,
       par,

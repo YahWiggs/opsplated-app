@@ -20,13 +20,14 @@ import {
   wasteEntries,
 } from "@/db/schema";
 import { localDateTime } from "@/domain/calendar";
-import { D, sum } from "@/domain/money";
+import { D, sum, ZERO } from "@/domain/money";
 import { POSITIONS, positionLabel, SHIFTS, shiftLabel, STARTER_CHECKLISTS } from "@/domain/checklistTemplates";
 import { calibrationPassed, clockLabel, forecastSales, KITCHEN_FEATURES, minutes, missedChecks, onRound, orderNeeded, parseCheckpointLine, shiftHours } from "@/domain/ops";
 
 const SHIFT_KEYS = SHIFTS.map((s) => s.key) as [string, ...string[]];
 const POSITION_KEYS = POSITIONS.map((p) => p.key) as [string, ...string[]];
 import { addDays } from "@/domain/sales/sales";
+import { closedDays } from "./closures";
 import { LocationContext, Permission, can, requirePermission } from "../access";
 import { AppError } from "../errors";
 import { onlyAssigned } from "./checklistAssignments";
@@ -286,27 +287,35 @@ export async function dailySales(db: DbOrTx, ctx: LocationContext, from: string,
   return rows.filter((r): r is { date: string; netSales: string } => r.netSales !== null);
 }
 
-/** Forecast for `days` days from `start`, from the last eight weeks of daily sales. */
+/** Forecast for `days` days from `start`, from the last eight weeks of daily sales. Closed days are $0. */
 export async function salesForecast(db: DbOrTx, ctx: LocationContext, start: string, days = 7) {
   const end = addDays(start, days - 1);
-  const [history, estimates] = await Promise.all([
+  const [allHistory, estimates, closed] = await Promise.all([
     dailySales(db, ctx, addDays(start, -56), end),
     db
       .select({ date: salesEstimates.estimateDate, amount: salesEstimates.amount })
       .from(salesEstimates)
       .where(and(eq(salesEstimates.locationId, ctx.locationId), gte(salesEstimates.estimateDate, start), lte(salesEstimates.estimateDate, end))),
+    closedDays(db, ctx, addDays(start, -56), end),
   ]);
+  // A day with sales was open, whatever the settings say now.
+  for (const h of allHistory) if (D(h.netSales).gt(0)) closed.delete(h.date);
+  // A closed day uploaded as $0 would drag down the average for that weekday.
+  const history = allHistory.filter((h) => !(closed.has(h.date) && D(h.netSales).isZero()));
   const dates = Array.from({ length: days }, (_, i) => addDays(start, i));
   return forecastSales(history.filter((h) => h.date < start), dates).map((f) => {
     const set = estimates.find((e) => e.date === f.date);
+    const computed = closed.has(f.date) ? ZERO : f.forecast;
     return {
       ...f,
-      /** The manager's own estimate when they set one, otherwise the average of past weeks. */
-      forecast: set ? D(set.amount) : f.forecast,
-      /** The average of past weeks, before any manager estimate. */
-      computed: f.forecast,
+      /** The manager's own estimate when they set one, otherwise $0 when closed, or the average of past weeks. */
+      forecast: set ? D(set.amount) : computed,
+      /** What it is before any manager estimate. */
+      computed,
+      /** Why the store is closed that day ("Christmas Day"), or null when it's open. */
+      closed: closed.get(f.date) ?? null,
       managerSet: !!set,
-      actual: history.find((h) => h.date === f.date)?.netSales ?? null,
+      actual: allHistory.find((h) => h.date === f.date)?.netSales ?? null,
       lastWeek: history.find((h) => h.date === addDays(f.date, -7))?.netSales ?? null,
     };
   });
@@ -569,6 +578,8 @@ export async function kitchenAlerts(db: DbOrTx, ctx: LocationContext, now = new 
   const settings = await getKitchenSettings(db, ctx);
   const onForStore = (kind: string, feature: string) => !settings.muted.has(kind) && !settings.hidden.has(feature);
   const yesterday = addDays(today, -1);
+  const closed = await closedDays(db, ctx, yesterday, today);
+  const closedToday = closed.has(today);
   const local = localDateTime(now, loc.timezone);
   const nowMin = minutes(local.time) + (local.date === today ? 0 : 24 * 60);
   const manage = can(ctx, "ops:manage");
@@ -583,7 +594,7 @@ export async function kitchenAlerts(db: DbOrTx, ctx: LocationContext, now = new 
       tempSignoff(db, ctx, yesterday),
       readingsForDate(db, ctx, yesterday),
     ]);
-    if (items.length && on("temp_missed", "temps")) {
+    if (items.length && !closedToday && on("temp_missed", "temps")) {
       const logged = readings.map(({ r }) => ({ checkpointId: r.checkpointId, round: r.round }));
       for (const c of missedChecks(settings.checks, items, logged, nowMin, settings.lateAfterMinutes)) {
         alerts.push({ kind: "temp_missed", tone: "bad", text: `${c.label} temp check (${clockLabel(c.time)}) isn't done yet.`, href: `temps?check=${c.round}` });
@@ -601,7 +612,7 @@ export async function kitchenAlerts(db: DbOrTx, ctx: LocationContext, now = new 
     if (items.length && cals.length === 0) alerts.push({ kind: "calibration", tone: "warn", text: "No thermometer calibration logged in the last 7 days.", href: "temps#calibration" });
   }
 
-  if (on("checklist", "checklists")) {
+  if (!closedToday && on("checklist", "checklists")) {
     for (const l of await onlyAssigned(db, ctx, await checklistDay(db, ctx, today))) {
       if (l.list.dueTime && l.tasks.length && l.doneCount < l.tasks.length && minutes(l.list.dueTime) <= nowMin) {
         alerts.push({ kind: "checklist", tone: "warn", text: `${l.list.name} checklist: ${l.tasks.length - l.doneCount} task${l.tasks.length - l.doneCount === 1 ? "" : "s"} left (due ${clockLabel(l.list.dueTime)}).`, href: "checklists" });
@@ -609,7 +620,7 @@ export async function kitchenAlerts(db: DbOrTx, ctx: LocationContext, now = new 
     }
   }
 
-  if (on("prep", "prep")) {
+  if (!closedToday && on("prep", "prep")) {
     const prep = await prepSheetProgress(db, ctx, today);
     const left = prep.toMake - prep.made;
     if (prep.created && !prep.counted && nowMin >= 11 * 60) alerts.push({ kind: "prep", tone: "warn", text: "Today's prep sheet hasn't been counted yet.", href: "prep" });
@@ -630,7 +641,7 @@ export async function kitchenAlerts(db: DbOrTx, ctx: LocationContext, now = new 
     if (short) alerts.push({ kind: "orders", tone: "warn", text: `${short} item${short === 1 ? " is" : "s are"} below par with nothing ordered.`, href: "orders" });
   }
 
-  if (manage && on("eod", "eod")) {
+  if (manage && !closed.has(yesterday) && on("eod", "eod")) {
     const [report] = await db.select().from(endOfDayReports).where(and(eq(endOfDayReports.locationId, ctx.locationId), eq(endOfDayReports.businessDate, yesterday)));
     if (!report?.signedAt) alerts.push({ kind: "eod", tone: "warn", text: "Yesterday's end-of-day report isn't signed.", href: `eod?date=${yesterday}` });
   }

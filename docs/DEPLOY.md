@@ -45,6 +45,15 @@ The "Forgot your password?" link is hidden until `RESEND_API_KEY` is set.
 
 Links go back to the address the person asked from, which must be listed in `BETTER_AUTH_TRUSTED_ORIGINS`.
 
+## Turning on email alerts
+
+Each store picks its alerts and who gets them in Settings. Nothing is sent until both of these are in place:
+
+1. Password reset emails are on (above). Alerts use the same Resend key and sender.
+2. Something calls `GET /api/jobs/run` with `Authorization: Bearer $CRON_SECRET` about every 5 minutes. Vercel Cron only runs on production deployments, so a site served from a preview deployment needs an outside timer. `npm run worker` does not send alerts.
+
+Each store sends at most 4 alert emails a day to each of up to 3 people. All stores together stop at 50 in 24 hours, so password resets still go out on Resend's free plan (100 a day). Raise that with `EMAIL_ALERTS_DAILY_MAX` on a bigger plan.
+
 ## Backups
 
 - Enable the provider's point-in-time recovery (Neon and Supabase both offer it) with at least 7 days of history.

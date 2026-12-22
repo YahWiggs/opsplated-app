@@ -247,7 +247,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
 
           <div className="cards sched-stats">
             <div className="card stat"><div className="label">Scheduled hours</div><div className="value">{hrs(d.totals.hours)}</div><div className="note">{d.shifts.length - d.totals.openShifts} shifts{d.totals.openShifts ? ` · ${d.totals.openShifts} open` : ""}</div></div>
-            {d.showPay && <div className="card stat"><div className="label">Labor cost</div><div className="value">{money(d.totals.cost)}</div><div className="note">{d.overtimeRate === 1 ? "wages, overtime at the regular rate" : `wages incl. overtime at ${d.overtimeRate}x`}</div></div>}
+            {d.showPay && <div className="card stat"><div className="label">Labor cost</div><div className="value">{money(d.totals.cost)}</div><div className="note">{d.overtimeRate === 1 ? "wages, overtime at the regular rate" : `wages incl. overtime at ${d.overtimeRate}x`}{d.payrollTaxPercent > 0 && `, plus ${d.payrollTaxPercent}% payroll tax`}</div></div>}
             {d.totals.sales !== null && <div className="card stat"><div className="label">Sales</div><div className="value">{money(d.totals.sales)}</div><div className="note">actual, or forecast from past weeks</div></div>}
             {d.showPay && d.totals.laborPct !== null && (
               <div className="card stat"><div className="label">Labor %</div><div className={`value tone-${pctTone(d.totals.laborPct)}`}>{d.totals.laborPct.toFixed(1)}%</div><div className="note">{target !== null ? `target ${target}%` : "set a target in Setup"}</div></div>
@@ -286,6 +286,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
                     const list = d.notes.filter((x) => x.noteDate === day.date);
                     return (
                       <th key={day.date} className={day.isToday ? "today" : undefined}>
+                        {day.closed && <div className="small muted">{day.closed.startsWith("Closed") ? day.closed : `Closed: ${day.closed}`}</div>}
                         {list.map((x) => {
                           const meta = DAY_NOTE_LABEL[x.kind] ?? DAY_NOTE_LABEL.note;
                           return (
@@ -403,7 +404,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
                             type="button"
                             className={`sales-btn${day.salesIsSet ? " set" : ""}`}
                             onClick={() => setSalesEdit({ date: day.date, value: day.sales === null ? "" : String(day.sales) })}
-                            title={day.salesIsSet ? `Your estimate${day.salesComputed !== null ? `. Forecast from past weeks: ${money(day.salesComputed)}` : ""}. Click to change.` : "Forecast from past weeks. Click to set your own estimate."}
+                            title={day.salesIsSet ? `Your estimate${day.salesComputed !== null ? `. Forecast from past weeks: ${money(day.salesComputed)}` : ""}. Click to change.` : day.closed ? "Closed this day. If you're opening, click to set your own estimate." : "Forecast from past weeks. Click to set your own estimate."}
                           >
                             {text}{day.salesIsSet && <span aria-label="set by you"> ✎</span>}
                           </button>

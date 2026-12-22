@@ -7,7 +7,7 @@ import { canSeeSchedule, scheduleWeekData } from "@/server/services/schedule";
 import { requireLocationCtx } from "@/server/session";
 import { dayOfWeek, startOfWeek } from "@/domain/calendar";
 import { clockLabel } from "@/domain/ops";
-import { costByDay, coverage, DAY_NOTE_LABEL, laborPct, sameName, shortRange, span, timeOffHits, totalHours, type StaffLike } from "@/domain/schedule";
+import { costByDay, coverage, DAY_NOTE_LABEL, laborPct, sameName, shortRange, span, timeOffHits, totalHours, type StaffLike, withPayrollTax } from "@/domain/schedule";
 import { addDays } from "@/domain/sales/sales";
 import { shortDate, usd } from "@/lib/format";
 
@@ -46,9 +46,11 @@ export default async function DayView({ params, searchParams }: PageProps<"/l/[l
   const peak = Math.max(1, ...slots.map((s) => s.count));
   const colorOf = (p: string | null) => settings.positions.find((x) => p && x.name.toLowerCase() === p.toLowerCase())?.color ?? "#5b7083";
   const staff: StaffLike[] = data.roster.map((r) => ({ name: r.name, hourlyRate: r.hourlyRate, jobs: r.jobs, minHoursWeek: r.minHoursWeek, maxHoursWeek: r.maxHoursWeek, maxDaysWeek: r.maxDaysWeek }));
-  const cost = showPay ? costByDay(data.shifts, staff, settings.overtimeAfter, settings.overtimeRate).get(date)?.cost ?? null : null;
+  const cost = showPay ? costByDay(data.shifts, withPayrollTax(staff, settings.payrollTaxPercent), settings.overtimeAfter, settings.overtimeRate).get(date)?.cost ?? null : null;
   const f = data.forecast.find((x) => x.date === date);
   const sales = f?.actual ?? f?.forecast?.toFixed(2) ?? null;
+  const open = loc.storeHours?.[dayOfWeek(date)];
+  const storeDay = f?.closed ? (f.closed.startsWith("Closed") ? f.closed : `Closed: ${f.closed}`) : open?.open && open.close ? `Store open ${clockLabel(open.open)} to ${clockLabel(open.close)}` : null;
   const pct = laborPct(cost, sales);
   const off = data.timeOff.filter((t) => t.status === "approved" && timeOffHits(t, date));
   const hours = totalHours(shifts.filter((s) => s.employeeName));
@@ -59,7 +61,7 @@ export default async function DayView({ params, searchParams }: PageProps<"/l/[l
       <div className="spread">
         <div>
           <h1>{DOW[dayOfWeek(date)]}, {shortDate(date)}</h1>
-          <p className="muted">{shifts.filter((s) => s.employeeName).length} people · {Number(hours.toFixed(2))} hours{data.visible ? "" : " · not posted yet"}</p>
+          <p className="muted">{shifts.filter((s) => s.employeeName).length} people · {Number(hours.toFixed(2))} hours{data.visible ? "" : " · not posted yet"}{storeDay && ` · ${storeDay}`}</p>
         </div>
         <div className="row no-print">
           <Link className="btn small secondary" href={`?date=${addDays(date, -1)}`}>‹ Prev day</Link>
@@ -87,7 +89,7 @@ export default async function DayView({ params, searchParams }: PageProps<"/l/[l
       <div className="cards sched-stats">
         <div className="card stat"><div className="label">On the schedule</div><div className="value">{shifts.filter((s) => s.employeeName).length}</div><div className="note">{shifts.filter((s) => !s.employeeName).length} open shift(s)</div></div>
         <div className="card stat"><div className="label">Peak on the floor</div><div className="value">{Math.max(0, ...slots.map((s) => s.count))}</div><div className="note">{slots.filter((s) => s.count === peak).map((s) => s.label)[0] ?? ""}</div></div>
-        {sales && <div className="card stat"><div className="label">{f?.actual ? "Sales" : "Forecast sales"}</div><div className="value">{usd(sales, 0)}</div><div className="note">{f?.actual ? "actual" : "average of recent same weekdays"}</div></div>}
+        {sales && <div className="card stat"><div className="label">{f?.actual ? "Sales" : "Forecast sales"}</div><div className="value">{usd(sales, 0)}</div><div className="note">{f?.actual ? "actual" : f?.managerSet ? "your estimate" : f?.closed ? "closed" : "average of recent same weekdays"}</div></div>}
         {showPay && <div className="card stat"><div className="label">Labor</div><div className="value">{cost ? usd(cost.toFixed(2), 0) : "—"}</div><div className="note">{pct ? `${pct.toFixed(1)}% of sales` : "no sales yet"}{settings.laborTargetPct ? ` · target ${Number(settings.laborTargetPct)}%` : ""}</div></div>}
       </div>
 

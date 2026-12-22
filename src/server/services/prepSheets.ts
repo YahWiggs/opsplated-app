@@ -8,6 +8,7 @@ import { D, ZERO } from "@/domain/money";
 import { addDays } from "@/domain/sales/sales";
 import { LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
+import { prepDaysFor } from "./closures";
 import { amount, DATE, getKitchenSettings, locationToday, parse, upsertKitchenSettings } from "./ops";
 import { salesNodeUsage } from "./recipes";
 
@@ -270,13 +271,18 @@ export async function savePrepItemRule(db: Db, ctx: LocationContext, nodeKey: st
       .values({ organizationId: ctx.organizationId, locationId: ctx.locationId, nodeKey, ...values, updatedBy: ctx.userId })
       .onConflictDoUpdate({ target: [prepItemRules.locationId, prepItemRules.nodeKey], set: { ...values, updatedBy: ctx.userId, updatedAt: new Date() } });
   }
-  const { today } = await locationToday(db, ctx);
-  const open = await db.select({ date: prepSheets.businessDate }).from(prepSheets).where(and(eq(prepSheets.locationId, ctx.locationId), gte(prepSheets.businessDate, today)));
-  for (const s of open) await buildSheet(db, ctx, s.date);
+  await refreshOpenPrepSheets(db, ctx);
   return !blank;
 }
 
 type PrepSettings = Awaited<ReturnType<typeof getKitchenSettings>>["prep"];
+
+/** Recalculate the sheets for today and tomorrow after a setting they depend on changes. Counts are kept. */
+export async function refreshOpenPrepSheets(db: Db, ctx: LocationContext) {
+  const { today } = await locationToday(db, ctx);
+  const open = await db.select({ date: prepSheets.businessDate }).from(prepSheets).where(and(eq(prepSheets.locationId, ctx.locationId), gte(prepSheets.businessDate, today)));
+  for (const s of open) await buildSheet(db, ctx, s.date);
+}
 
 /** Whether an item is on every new sheet. Until a manager saves the everyday items, that is all of them except hidden ones. */
 const isEveryday = (prep: PrepSettings, key: string) => (prep.everyday ? prep.everyday.has(key) : !prep.hidden.has(key));
@@ -323,9 +329,7 @@ export async function savePrepSheetItems(db: Db, ctx: LocationContext, listed: s
   }
   if (!everyday.size) throw new AppError("bad_request", "Tick at least one item for the everyday prep sheet.");
   await upsertKitchenSettings(db, ctx, { prepDefault: [...everyday] });
-  const { today } = await locationToday(db, ctx);
-  const open = await db.select({ date: prepSheets.businessDate }).from(prepSheets).where(and(eq(prepSheets.locationId, ctx.locationId), gte(prepSheets.businessDate, today)));
-  for (const s of open) await buildSheet(db, ctx, s.date);
+  await refreshOpenPrepSheets(db, ctx);
   return listed.filter((k) => on.has(k)).length;
 }
 
@@ -345,6 +349,7 @@ export async function createPrepSheet(db: Db, ctx: LocationContext, date: string
 async function buildSheet(db: Db, ctx: LocationContext, date: string) {
   const { prep } = await getKitchenSettings(db, ctx);
   const before = await getPrepSheet(db, ctx, date);
+  const days = await prepDaysFor(db, ctx, date);
   const { nodes: all, usage } = await candidates(db, ctx, date, [...(prep.everyday ?? []), ...(before?.lines ?? []).map((l) => l.nodeKey)]);
 
   return db.transaction(async (tx) => {
@@ -352,9 +357,9 @@ async function buildSheet(db: Db, ctx: LocationContext, date: string) {
     const old = new Map((existing?.lines ?? []).map((l) => [l.nodeKey, l]));
     // Keep what was added for the day, and anything already counted.
     const nodes = all.filter((n) => isEveryday(prep, n.key) || old.get(n.key)?.added || (old.get(n.key)?.onHand ?? null) !== null);
-    const built = buildPrepSheet(nodes, date, usage, prep);
+    const built = buildPrepSheet(nodes, date, usage, prep, days);
     const wholeOf = new Map(nodes.map((n) => [n.key, n.whole]));
-    const settings = { countAt: prep.countAt, coverUntil: prep.coverUntil, coverShare: prep.coverShare, cushionPct: prep.cushionPct };
+    const settings = { countAt: prep.countAt, coverUntil: prep.coverUntil, coverShare: prep.coverShare, cushionPct: prep.cushionPct, days };
     let sheetId: string;
     if (existing) {
       sheetId = existing.sheet.id;
@@ -438,7 +443,7 @@ export async function addPrepSheetItems(db: DbOrTx, ctx: LocationContext, date: 
   const nodes = all.nodes.filter((n) => wanted.has(n.key));
   if (nodes.length !== wanted.size) throw new AppError("not_found", "That item can't go on the prep sheet.");
   // Use the sheet's own estimate settings, so the new needs match the ones around them.
-  const { lines } = buildPrepSheet(nodes, date, all.usage, found.sheet.settings as PrepSettings);
+  const { lines } = buildPrepSheet(nodes, date, all.usage, found.sheet.settings as PrepSettings, found.sheet.settings.days);
   const wholeOf = new Map(nodes.map((n) => [n.key, n.whole]));
   const rows = await db
     .insert(prepSheetLines)

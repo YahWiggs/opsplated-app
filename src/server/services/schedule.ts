@@ -39,7 +39,7 @@ export const canWriteSchedule = (ctx: LocationContext) => can(ctx, "ops:manage")
 
 export async function getScheduleSettings(db: DbOrTx, ctx: LocationContext) {
   const [row] = await db.select().from(scheduleSettings).where(eq(scheduleSettings.locationId, ctx.locationId));
-  const [loc] = await db.select({ noOvertimeRate: locations.noOvertimeRate }).from(locations).where(eq(locations.id, ctx.locationId));
+  const [loc] = await db.select({ noOvertimeRate: locations.noOvertimeRate, payrollTaxPercent: locations.payrollTaxPercent }).from(locations).where(eq(locations.id, ctx.locationId));
   return {
     positions: (row?.positions?.length ? row.positions : DEFAULT_POSITIONS) as SchedulePosition[],
     presets: (row?.presets?.length ? row.presets : DEFAULT_PRESETS) as ShiftPreset[],
@@ -47,6 +47,8 @@ export async function getScheduleSettings(db: DbOrTx, ctx: LocationContext) {
     overtimeAfter: row?.overtimeAfter ?? "40",
     /** 1.5, or 1 when the store settings say "No overtime rate". */
     overtimeRate: overtimeRateFor(loc?.noOvertimeRate ?? false),
+    /** Employer payroll taxes to add on top of wages, from the store settings. */
+    payrollTaxPercent: loc?.payrollTaxPercent ?? "0",
     dayStart: row?.dayStart ?? "06:00",
     dayEnd: row?.dayEnd ?? "23:00",
   };

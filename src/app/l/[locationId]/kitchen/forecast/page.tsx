@@ -19,7 +19,7 @@ export default async function Forecast({ params }: PageProps<"/l/[locationId]/ki
   const [ahead, past] = await Promise.all([salesForecast(db, ctx, today, 14), salesForecast(db, ctx, addDays(today, -14), 14)]);
   const base = `/l/${locationId}/kitchen`;
   const hasHistory = ahead.some((f) => f.forecast) || past.some((f) => f.actual);
-  const scored = past.filter((p) => p.actual && p.forecast);
+  const scored = past.filter((p) => Number(p.actual) > 0 && p.forecast);
   const avgMiss = scored.length ? scored.reduce((t, p) => t + Math.abs(Number(p.actual) - Number(p.forecast!.toFixed(2))) / Number(p.actual), 0) / scored.length : null;
 
   return (
@@ -38,10 +38,10 @@ export default async function Forecast({ params }: PageProps<"/l/[locationId]/ki
           <tbody>
             {ahead.map((f) => (
               <tr key={f.date} style={f.date === today ? { background: "var(--warnbg)" } : undefined}>
-                <td>{DAY[dayOfWeek(f.date)]} {shortDate(f.date)}{f.date === today ? " (today)" : ""}</td>
+                <td>{DAY[dayOfWeek(f.date)]} {shortDate(f.date)}{f.date === today ? " (today)" : ""}{f.closed && <span className="small muted"> · {f.closed.startsWith("Closed") ? f.closed : `Closed: ${f.closed}`}</span>}</td>
                 <td className="num"><strong>{money(f.forecast?.toFixed(2))}</strong></td>
                 <td className="num">{money(f.lastWeek)}</td>
-                <td className="num">{f.basedOn || "—"}</td>
+                <td className="num">{(!f.closed && f.basedOn) || "—"}</td>
               </tr>
             ))}
           </tbody>
