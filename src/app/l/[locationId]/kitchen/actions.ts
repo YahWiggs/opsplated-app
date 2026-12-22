@@ -4,6 +4,7 @@ import {
   deleteBudgetItem,
   deleteWaste,
   logReadings,
+  addCheckpointItems,
   addCheckpoints,
   logWaste,
   moveCheckpoint,
@@ -23,7 +24,7 @@ export type { KitchenResult } from "./run";
 
 export async function saveCheckpointAction(locationId: string, id: string | null, _p: unknown, f: FormData) {
   return run(locationId, async ({ db, ctx }) => {
-    await saveCheckpoint(db, ctx, id, {
+    const input = {
       name: str(f, "name"),
       station: str(f, "station"),
       instructions: str(f, "instructions"),
@@ -32,8 +33,13 @@ export async function saveCheckpointAction(locationId: string, id: string | null
       maxF: str(f, "maxF"),
       active: id ? f.get("active") === "on" : true,
       rounds: f.getAll("rounds").map(Number),
-    });
-    return id ? "Saved." : `Added ${str(f, "name").trim()}.`;
+    };
+    if (id) {
+      await saveCheckpoint(db, ctx, id, input);
+      return "Saved.";
+    }
+    const n = await addCheckpointItems(db, ctx, input);
+    return n === 1 ? "Added 1 item." : `Added ${n} items.`;
   });
 }
 

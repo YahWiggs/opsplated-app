@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { availabilityConflict, budgetSummary, calibrationPassed, clockLabel, DEFAULT_TEMP_CHECKS, forecastSales, missedChecks, nextRound, orderNeeded, parseCheckpointLine, prepNeeded, shiftHours, tempInRange } from "../ops";
+import { availabilityConflict, budgetSummary, calibrationPassed, clockLabel, DEFAULT_TEMP_CHECKS, forecastSales, missedChecks, nextRound, orderNeeded, parseCheckpointLine, splitItemNames, prepNeeded, shiftHours, tempInRange } from "../ops";
 
 describe("tempInRange", () => {
   it("checks open-ended ranges", () => {
@@ -138,5 +138,17 @@ describe("availabilityConflict", () => {
     expect(availabilityConflict({ weekday: 1, unavailable: false, fromTime: "10:00", toTime: "16:00" }, "09:00", "15:00")).toBe("available 10 AM–4 PM");
     expect(availabilityConflict({ weekday: 1, unavailable: false, fromTime: "10:00", toTime: null }, "10:30", "23:00")).toBeNull();
     expect(availabilityConflict({ weekday: 1, unavailable: false, fromTime: "16:00", toTime: "01:00" }, "17:00", "00:30")).toBeNull();
+  });
+});
+
+describe("splitItemNames", () => {
+  it("splits on commas, trims, and drops blanks", () => {
+    expect(splitItemNames("3 door Meat , 2 door Veggie,, Salad,")).toEqual(["3 door Meat", "2 door Veggie", "Salad"]);
+    expect(splitItemNames("Avocado")).toEqual(["Avocado"]);
+    expect(splitItemNames(" , ")).toEqual([]);
+  });
+  it("keeps commas inside parentheses", () => {
+    expect(splitItemNames("Ranch (cups, bottles), Mayo")).toEqual(["Ranch (cups, bottles)", "Mayo"]);
+    expect(splitItemNames("Ranch (cups, Mayo")).toEqual(["Ranch (cups", "Mayo"]);
   });
 });

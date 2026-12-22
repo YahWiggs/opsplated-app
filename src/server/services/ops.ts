@@ -22,7 +22,7 @@ import {
 } from "@/db/schema";
 import { businessDate, dayOfWeek, startOfWeek } from "@/domain/calendar";
 import { parseAmount } from "@/domain/money";
-import { DEFAULT_TEMP_CHECKS, MAX_TEMP_CHECKS, parseCheckpointLine, TEMP_DEFAULTS, TempCheck, tempInRange } from "@/domain/ops";
+import { DEFAULT_TEMP_CHECKS, MAX_TEMP_CHECKS, parseCheckpointLine, splitItemNames, TEMP_DEFAULTS, TempCheck, tempInRange } from "@/domain/ops";
 import { addDays } from "@/domain/sales/sales";
 import { CountAt, CoverSettings, estimatePrep, HISTORY_WEEKS, PrepEstimate, sourceConversion } from "@/domain/inventory/prepEstimate";
 import { loadRecipeBook, salesNodeUsage } from "./recipes";
@@ -150,11 +150,47 @@ function checkpointRounds(raw: unknown): number[] | null {
   return r.length === 0 ? null : r;
 }
 
-/** Staff set up the items they temp, so any role that logs temps can add or edit them. */
-export async function saveCheckpoint(db: DbOrTx, ctx: LocationContext, id: string | null, input: Record<string, unknown>) {
+const MAX_ITEM_NAME = 80;
+const MAX_STATION = 40;
+const MAX_ITEMS_AT_ONCE = 200;
+
+type NewCheckpoint = Omit<typeof tempCheckpoints.$inferInsert, "organizationId" | "locationId" | "sortOrder">;
+
+/** Insert items at the end of the order, skipping ones already on the list at the same station. Returns how many were added. */
+async function insertCheckpoints(db: DbOrTx, ctx: LocationContext, items: NewCheckpoint[]) {
+  if (items.length > MAX_ITEMS_AT_ONCE) throw new AppError("bad_request", `Add up to ${MAX_ITEMS_AT_ONCE} items at a time.`);
+  const existing = await listCheckpoints(db, ctx, true);
+  const key = (c: { station?: string | null; name: string }) => `${(c.station ?? "").toLowerCase()}|${c.name.toLowerCase()}`;
+  const seen = new Set(existing.map(key));
+  let order = existing.reduce((m, c) => Math.max(m, c.sortOrder + 1), 0);
+  const rows = [];
+  for (const item of items) {
+    if (item.name.length > MAX_ITEM_NAME) throw new AppError("bad_request", `"${item.name.slice(0, 30)}…" is too long. Keep each item under ${MAX_ITEM_NAME} characters, with a comma or a new line between items.`);
+    if (item.station && item.station.length > MAX_STATION) throw new AppError("bad_request", `The station "${item.station.slice(0, 30)}…" is too long. Keep it under ${MAX_STATION} characters.`);
+    if (seen.has(key(item))) continue;
+    seen.add(key(item));
+    rows.push({ ...item, organizationId: ctx.organizationId, locationId: ctx.locationId, sortOrder: order++ });
+  }
+  if (rows.length === 0) throw new AppError("bad_request", "Nothing new to add. Put a comma or a new line between items.");
+  await db.insert(tempCheckpoints).values(rows);
+  return rows.length;
+}
+
+/** Add one item, or several separated by commas that share the same station, type and safe range. Returns how many were added. */
+export async function addCheckpointItems(db: DbOrTx, ctx: LocationContext, input: Record<string, unknown> & { name: string }) {
+  const names = splitItemNames(input.name);
+  if (names.length <= 1) {
+    await saveCheckpoint(db, ctx, null, { ...input, name: names[0] ?? "" });
+    return 1;
+  }
   requirePermission(ctx, "kitchen:temps");
+  const shared = checkpointValues({ ...input, name: names[0].slice(0, MAX_ITEM_NAME) });
+  return insertCheckpoints(db, ctx, names.map((name) => ({ ...shared, name })));
+}
+
+function checkpointValues(input: Record<string, unknown>) {
   const v = parse(
-    z.object({ name: z.string().trim().min(1).max(80), kind: z.enum(KINDS), active: z.boolean(), station: optText(40), instructions: optText(200) }),
+    z.object({ name: z.string().trim().min(1).max(MAX_ITEM_NAME), kind: z.enum(KINDS), active: z.boolean(), station: optText(MAX_STATION), instructions: optText(200) }),
     input,
   );
   const values = {
@@ -168,6 +204,13 @@ export async function saveCheckpoint(db: DbOrTx, ctx: LocationContext, id: strin
     maxF: amount(input.maxF, "the high limit"),
   };
   if (values.minF && values.maxF && Number(values.minF) > Number(values.maxF)) throw new AppError("bad_request", "The low limit is above the high limit.");
+  return values;
+}
+
+/** Staff set up the items they temp, so any role that logs temps can add or edit them. */
+export async function saveCheckpoint(db: DbOrTx, ctx: LocationContext, id: string | null, input: Record<string, unknown>) {
+  requirePermission(ctx, "kitchen:temps");
+  const values = checkpointValues(input);
   if (id) {
     await owned(db, tempCheckpoints, id, ctx, "Checkpoint");
     await db.update(tempCheckpoints).set({ ...values, updatedAt: new Date() }).where(eq(tempCheckpoints.id, id));
@@ -185,36 +228,18 @@ export async function saveCheckpoint(db: DbOrTx, ctx: LocationContext, id: strin
 }
 
 /**
- * Add many items at once, one per line ("Station: Item"), at the end of the order,
+ * Add many items at once, one per line or separated by commas ("Station: Item, Item"), at the end of the order,
  * with the type's default safe range. Names already on the list are skipped.
  */
 export async function addCheckpoints(db: DbOrTx, ctx: LocationContext, text: string, kind: string) {
   requirePermission(ctx, "kitchen:temps");
   const k = parse(z.enum(KINDS), kind);
-  const existing = await listCheckpoints(db, ctx, true);
-  const seen = new Set(existing.map((c) => `${(c.station ?? "").toLowerCase()}|${c.name.toLowerCase()}`));
-  let order = existing.reduce((m, c) => Math.max(m, c.sortOrder + 1), 0);
-  const rows = [];
-  for (const line of text.split(/\r?\n/).slice(0, 200)) {
+  const items = text.split(/\r?\n/).flatMap((line) => {
     const p = parseCheckpointLine(line);
-    if (!p) continue;
-    const key = `${(p.station ?? "").toLowerCase()}|${p.name.toLowerCase()}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    rows.push({
-      organizationId: ctx.organizationId,
-      locationId: ctx.locationId,
-      name: p.name.slice(0, 80),
-      station: p.station?.slice(0, 40) ?? null,
-      kind: k,
-      minF: TEMP_DEFAULTS[k].min,
-      maxF: TEMP_DEFAULTS[k].max,
-      sortOrder: order++,
-    });
-  }
-  if (rows.length === 0) throw new AppError("bad_request", "Nothing new to add. Put one item per line.");
-  await db.insert(tempCheckpoints).values(rows);
-  return rows.length;
+    if (!p) return [];
+    return splitItemNames(p.name).map((name) => ({ name, station: p.station, kind: k, minF: TEMP_DEFAULTS[k].min, maxF: TEMP_DEFAULTS[k].max }));
+  });
+  return insertCheckpoints(db, ctx, items);
 }
 
 /** Move a checkpoint one place up or down the walk-through order. */
