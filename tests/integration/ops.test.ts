@@ -5,7 +5,6 @@ import { LocationContext, resolveLocationAccess } from "@/server/access";
 import { AppError } from "@/server/errors";
 import {
   approvedTimeOff,
-  decideRequest,
   listBudgetItems,
   listCheckpoints,
   listRequests,
@@ -29,6 +28,7 @@ import {
 import { copyWeek as copyPreviousWeek, deleteScheduleShift as deleteShift, saveScheduleShift as saveShift } from "@/server/services/schedule";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
 import { addDays } from "@/domain/sales/sales";
+import { decideRequest } from "@/server/services/shiftSwaps";
 import { createUser, freshDb } from "./setup";
 
 // All data in this file is SYNTHETIC.

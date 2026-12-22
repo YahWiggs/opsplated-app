@@ -14,11 +14,11 @@ export default async function ScheduleSetup({ params }: PageProps<"/l/[locationI
     <div className="stack">
       <div>
         <h1>Schedule setup</h1>
-        <p className="muted">Positions and their colors, one-click shift times, and your labor target.</p>
+        <p className="muted">Positions and their colors, one-click shift times, your labor target, and who approves shift swaps.</p>
       </div>
       <SettingsForm
         action={saveScheduleSettingsAction.bind(null, locationId)}
-        values={{ positions: s.positions, presets: s.presets, laborTargetPct: s.laborTargetPct ? String(Number(s.laborTargetPct)) : "", overtimeAfter: String(Number(s.overtimeAfter)), dayStart: s.dayStart, dayEnd: s.dayEnd }}
+        values={{ positions: s.positions, presets: s.presets, laborTargetPct: s.laborTargetPct ? String(Number(s.laborTargetPct)) : "", overtimeAfter: String(Number(s.overtimeAfter)), dayStart: s.dayStart, dayEnd: s.dayEnd, swapNeedsApproval: s.swapNeedsApproval }}
       />
     </div>
   );

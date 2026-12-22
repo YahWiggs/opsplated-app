@@ -10,6 +10,7 @@ interface Values {
   overtimeAfter: string;
   dayStart: string;
   dayEnd: string;
+  swapNeedsApproval: boolean;
 }
 
 const PALETTE = ["#2f6fd6", "#d9822b", "#2f9e5b", "#8a5cd6", "#5b7083", "#c23b6b", "#16233f", "#0f8b8d", "#b8860b"];
@@ -69,6 +70,13 @@ export function SettingsForm({ action, values }: { action: (p: ScheduleResult, f
         <label className="field">Day view starts<input type="time" name="dayStart" defaultValue={values.dayStart} /></label>
         <label className="field">Day view ends<input type="time" name="dayEnd" defaultValue={values.dayEnd} /></label>
       </div>
+
+      <h2>Shift swaps</h2>
+      <div className="stack" style={{ gap: 8 }} role="radiogroup" aria-label="Who approves shift swaps">
+        <label className="check"><input type="radio" name="swapNeedsApproval" value="yes" defaultChecked={values.swapNeedsApproval} /> A manager approves every swap and open-shift pick-up</label>
+        <label className="check"><input type="radio" name="swapNeedsApproval" value="no" defaultChecked={!values.swapNeedsApproval} /> No approval needed once both people agree</label>
+      </div>
+      <p className="small muted">With approval off, a manager is still asked when a swap would cause overtime, a double booking or another problem, when nobody is covering the shift, or when the person covering has no login to say yes with.</p>
     </ActionForm>
   );
 }

@@ -211,6 +211,8 @@ export const scheduleSettings = pgTable(
     /** Hours shown on the day view's coverage chart. */
     dayStart: text("day_start").notNull().default("06:00"),
     dayEnd: text("day_end").notNull().default("23:00"),
+    /** A manager approves every shift swap and open-shift pick-up. Off lets them go through once both people agree. */
+    swapNeedsApproval: boolean("swap_needs_approval").notNull().default(true),
     updatedAt: updated(),
   },
   (t) => [uniqueIndex("schedule_settings_loc_uq").on(t.locationId)],
@@ -259,9 +261,20 @@ export const employeeRequests = pgTable(
     /** Time off for part of a day: both set. Null means the whole day. */
     fromTime: text("from_time"),
     toTime: text("to_time"),
-    /** Shift swap / give-away: the shift, and who takes it (null = post it as an open shift). */
+    /**
+     * Shift swap: the shift, and who takes it (null = post it as an open shift). The start date and
+     * from/to times hold the shift as it was when asked, so a later change can be noticed.
+     */
     shiftId: uuid("shift_id"),
     coverName: text("cover_name"),
+    /** Whether the cover said yes in the app. Null when they weren't asked (no login, or nobody named). */
+    coverStatus: text("cover_status").$type<"asked" | "yes" | "no">(),
+    coverAnsweredAt: ts("cover_answered_at"),
+    /** Two-way trade: the cover's shift that the asker takes in return, as it was when asked. */
+    tradeShiftId: uuid("trade_shift_id"),
+    tradeDate: date("trade_date"),
+    tradeFromTime: text("trade_from_time"),
+    tradeToTime: text("trade_to_time"),
     status: employeeRequestStatusEnum("status").notNull().default("pending"),
     response: text("response"),
     submittedBy: text("submitted_by").references(() => user.id),

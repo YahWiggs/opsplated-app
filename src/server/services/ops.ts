@@ -27,7 +27,7 @@ import { addDays } from "@/domain/sales/sales";
 import { CountAt, CoverSettings, estimatePrep, HISTORY_WEEKS, PrepEstimate, sourceConversion } from "@/domain/inventory/prepEstimate";
 import { closedDays, prepDaysFor } from "./closures";
 import { loadRecipeBook, salesNodeUsage } from "./recipes";
-import { audit, can, LocationContext, requirePermission } from "../access";
+import { can, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
 
 /**
@@ -415,6 +415,7 @@ export async function wasteItemSuggestions(db: DbOrTx, ctx: LocationContext) {
 
 const REQUEST_KINDS = ["time_off", "shift_swap", "availability", "other"] as const;
 
+/** Time off, availability changes and anything in words. Swapping an actual shift is in shiftSwaps.ts. */
 export async function submitRequest(db: DbOrTx, ctx: LocationContext, input: Record<string, unknown>) {
   requirePermission(ctx, "kitchen:requests");
   const optTime = z.preprocess((x) => (x === "" || x === undefined ? null : x), TIME.nullable());
@@ -426,8 +427,6 @@ export async function submitRequest(db: DbOrTx, ctx: LocationContext, input: Rec
       endDate: optDate,
       fromTime: optTime,
       toTime: optTime,
-      shiftId: z.preprocess((x) => (x === "" || x === undefined ? null : x), z.string().uuid().nullable()),
-      coverName: optText(80),
       details: optText(1000),
     }),
     input,
@@ -437,9 +436,7 @@ export async function submitRequest(db: DbOrTx, ctx: LocationContext, input: Rec
   if (v.startDate && endDate && endDate < v.startDate) throw new AppError("bad_request", "The end date is before the start date.");
   if (!!v.fromTime !== !!v.toTime) throw new AppError("bad_request", "Give both a from and a to time, or leave both blank for the whole day.");
   if (v.fromTime && endDate !== v.startDate) throw new AppError("bad_request", "Part-day time off is for one day. Use whole days for longer.");
-  let shift: typeof scheduleShifts.$inferSelect | null = null;
-  if (v.kind === "shift_swap" && v.shiftId) shift = await owned(db, scheduleShifts, v.shiftId, ctx, "Shift");
-  if (v.kind !== "time_off" && !shift && !v.details) throw new AppError("bad_request", "Add a few words about the request.");
+  if (v.kind !== "time_off" && !v.details) throw new AppError("bad_request", "Add a few words about the request.");
   if (v.kind === "time_off" && !can(ctx, "ops:manage")) {
     const blocked = await db.execute<{ note_date: string; title: string }>(sql`
       select note_date::text, title from schedule_day_notes
@@ -451,8 +448,7 @@ export async function submitRequest(db: DbOrTx, ctx: LocationContext, input: Rec
   const staffMemberId = await rosterId(db, ctx, v.employeeName);
   await db.insert(employeeRequests).values({
     ...v,
-    startDate: shift ? shift.shiftDate : v.startDate,
-    endDate: shift ? shift.shiftDate : endDate,
+    endDate,
     fromTime: v.kind === "time_off" ? v.fromTime : null,
     toTime: v.kind === "time_off" ? v.toTime : null,
     staffMemberId,
@@ -460,35 +456,6 @@ export async function submitRequest(db: DbOrTx, ctx: LocationContext, input: Rec
     locationId: ctx.locationId,
     submittedBy: ctx.userId,
   });
-}
-
-/**
- * Approve or deny. Approving a shift swap hands the shift to the cover (or makes it an open
- * shift when nobody is named); approving a pick-up of an open shift gives it to the asker.
- */
-export async function decideRequest(db: DbOrTx, ctx: LocationContext, id: string, decision: "approved" | "denied", response: string | null) {
-  requirePermission(ctx, "ops:manage");
-  const row = await owned(db, employeeRequests, id, ctx, "Request");
-  if (row.status !== "pending") throw new AppError("invalid_state", "This request was already answered.");
-  if (decision === "approved" && row.kind === "shift_swap" && row.shiftId) {
-    const [shift] = await db.select().from(scheduleShifts).where(and(eq(scheduleShifts.id, row.shiftId), eq(scheduleShifts.locationId, ctx.locationId)));
-    if (!shift) throw new AppError("invalid_state", "That shift was deleted. Deny the request instead.");
-    const to = row.coverName?.trim() || null;
-    await db
-      .update(scheduleShifts)
-      .set({ employeeName: to, staffMemberId: to ? await rosterId(db, ctx, to) : null, updatedAt: new Date() })
-      .where(eq(scheduleShifts.id, shift.id));
-    await db.execute(sql`
-      insert into schedule_weeks (organization_id, location_id, week_start, changed_at)
-      select ${ctx.organizationId}, ${ctx.locationId}, week_start, now() from schedule_weeks
-      where location_id = ${ctx.locationId} and week_start <= ${shift.shiftDate} and week_start > ${shift.shiftDate}::date - 7
-      on conflict (location_id, week_start) do update set changed_at = now()`);
-  }
-  await db
-    .update(employeeRequests)
-    .set({ status: decision, response: response?.trim() || null, decidedBy: ctx.userId, decidedAt: new Date(), updatedAt: new Date() })
-    .where(eq(employeeRequests.id, id));
-  await audit(db, ctx, `employee_request.${decision}`, "employee_request", id);
 }
 
 /** The person who submitted a pending request can take it back. */

@@ -204,6 +204,13 @@
       "when": 1797923747886,
       "tag": "0029_store_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797955445714,
+      "tag": "0032_shift_swaps",
+      "breakpoints": true
     }
   ]
 }

@@ -3,7 +3,7 @@ import type { Db } from "@/db/client";
 import { memberships } from "@/db/schema";
 import { LocationContext, resolveLocationAccess } from "@/server/access";
 import { AppError } from "@/server/errors";
-import { decideRequest, listRequests, locationToday, submitRequest } from "@/server/services/ops";
+import { listRequests, locationToday, submitRequest } from "@/server/services/ops";
 import {
   clearWeek,
   dayNotesBetween,
@@ -19,6 +19,7 @@ import {
   scheduleWeekData,
   shiftsBetween,
 } from "@/server/services/schedule";
+import { decideRequest, requestSwap } from "@/server/services/shiftSwaps";
 import { salesForecast, setSalesEstimate } from "@/server/services/kitchen";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
 import { addDays } from "@/domain/sales/sales";
@@ -153,16 +154,18 @@ describe("requests", () => {
     await expectAppError(submitRequest(db, crew, { employeeName: "Casey Crew", kind: "time_off", startDate: addDays(week, 1), fromTime: "08:00" }), "bad_request");
     await submitRequest(db, crew, { employeeName: "Casey Crew", kind: "time_off", startDate: addDays(week, 1), fromTime: "08:00", toTime: "12:00" });
 
-    const [amyShift] = await shiftsBetween(db, owner, week, week);
-    await submitRequest(db, crew, { employeeName: "Amy S", kind: "shift_swap", shiftId: amyShift.id, coverName: "Casey Crew" });
-    await expectAppError(submitRequest(db, crew, { employeeName: "Amy S", kind: "shift_swap", shiftId: "00000000-0000-0000-0000-000000000000" }), "not_found");
+    const nextWeek = addDays(week, 7);
+    const amyShift = { id: await saveScheduleShift(db, owner, null, { employeeName: "Amy S", shiftDate: nextWeek, startTime: "06:00", endTime: "14:00", breakMinutes: 30 }) };
+    await publishWeek(db, owner, nextWeek, true);
+    await requestSwap(db, crew, { employeeName: "Amy S", shiftId: amyShift.id, coverName: "Casey Crew" });
+    await expectAppError(requestSwap(db, crew, { employeeName: "Amy S", shiftId: "00000000-0000-0000-0000-000000000000" }), "not_found");
     const reqs = await listRequests(db, owner);
     const swap = reqs.find((r) => r.kind === "shift_swap")!;
-    expect(swap.startDate).toBe(week);
+    expect(swap.startDate).toBe(nextWeek);
     const off = reqs.find((r) => r.kind === "time_off")!;
     expect([off.fromTime, off.toTime]).toEqual(["08:00", "12:00"]);
     await decideRequest(db, owner, swap.id, "approved", null);
-    const [after] = await shiftsBetween(db, owner, week, week);
+    const [after] = await shiftsBetween(db, owner, nextWeek, nextWeek);
     expect(after.employeeName).toBe("Casey Crew");
   });
 
