@@ -1,5 +1,7 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
+  check,
   jsonb,
   date,
   index,
@@ -17,6 +19,7 @@ import type { PrepDays } from "@/domain/closures";
 import { locations, organizations } from "./app";
 import { user } from "./auth";
 import { ingredients, menuItems, recipes } from "./inventory";
+import { staffMembers } from "./labor";
 
 /**
  * Kitchen operations: temp logs, schedule, waste, employee requests, prep chart and
@@ -211,9 +214,50 @@ export const scheduleSettings = pgTable(
     /** Hours shown on the day view's coverage chart. */
     dayStart: text("day_start").notNull().default("06:00"),
     dayEnd: text("day_end").notNull().default("23:00"),
+    /** When the time clock was turned on. Null is off. Shifts from before this aren't expected to have a clock-in. */
+    timeClockSince: ts("time_clock_since"),
     updatedAt: updated(),
   },
   (t) => [uniqueIndex("schedule_settings_loc_uq").on(t.locationId)],
+);
+
+// ---------------------------------------------------------------------------
+// Time clock
+// ---------------------------------------------------------------------------
+
+/**
+ * One stretch of work, from clock-in to clock-out. Hours only: labor cost still comes from labor
+ * files, so nothing here may be added to it.
+ */
+export const timeEntries = pgTable(
+  "time_entries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    staffMemberId: uuid("staff_member_id").notNull().references(() => staffMembers.id),
+    /** The schedule day this counts toward. */
+    workDate: date("work_date").notNull(),
+    /** Whole minutes. */
+    clockIn: ts("clock_in").notNull(),
+    /** Null while on the clock, or when they forgot to clock out. */
+    clockOut: ts("clock_out"),
+    /** Unpaid break inside this stretch, entered by a manager. */
+    breakMinutes: smallint("break_minutes").notNull().default(0),
+    note: text("note"),
+    clockInBy: text("clock_in_by").references(() => user.id),
+    clockOutBy: text("clock_out_by").references(() => user.id),
+    /** Set when a manager added or changed the times by hand. */
+    editedBy: text("edited_by").references(() => user.id),
+    editedAt: ts("edited_at"),
+    createdAt: created(),
+    updatedAt: updated(),
+  },
+  (t) => [
+    index("time_entries_loc_date_idx").on(t.locationId, t.workDate),
+    index("time_entries_staff_in_idx").on(t.staffMemberId, t.clockIn),
+    check("time_entries_out_after_in", sql`${t.clockOut} is null or ${t.clockOut} >= ${t.clockIn}`),
+  ],
 );
 
 // ---------------------------------------------------------------------------

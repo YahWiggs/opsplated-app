@@ -22,6 +22,7 @@ Restaurant back-office SaaS: invoice processing, sales reporting, inventory coun
 - **Email alerts:** each store can email up to 3 people about missed temp checks, late checklists and a week scheduled over its labor target. Off by default. See docs/DEPLOY.md.
 - **Tips:** in-store splits for a day or range (by hours from approved labor, evenly, or by hand) prefilled with tips from sales, and catering splits among only the staff on that order. Shares are whole cents that add up exactly. Per-person totals, paid/unpaid tracking, and a staff roster filled from labor files.
 - **Reports:** weekly purchasing vs. sales ratio (never labeled food cost), rolling 4/8/12-week ratios (sum over sum), spend by category and vendor, missing-sales and pending-invoice flags, CSV export with formula-injection protection.
+- **Time clock:** off until a manager turns it on in Schedule > Hours. People clock in and out from their own login (matched to the employee list), and a manager can do it for anyone. Hours are compared to the schedule per person and day: late, early, no clock-in, not scheduled. A missed clock-out counts as 0 hours until a manager adds the time; every manual change is in the audit log. It holds hours only, never pay, and is not added to labor cost, which still comes from labor files.
 
 ## Local setup
 
