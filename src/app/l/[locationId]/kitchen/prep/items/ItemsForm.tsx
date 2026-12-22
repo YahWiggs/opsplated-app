@@ -9,9 +9,11 @@ export interface PickItem {
   group: string;
   unit: string;
   shown: boolean;
+  /** Counted on a prep sheet in the last two weeks. */
+  counted: boolean;
 }
 
-/** Tick the items that belong on the prep sheet. Unticked items are left off it. */
+/** Tick the everyday items every new prep sheet starts with. */
 export function ItemsForm({ action, items }: { action: (p: KitchenResult, f: FormData) => Promise<KitchenResult>; items: PickItem[] }) {
   const [on, setOn] = useState(() => new Set(items.filter((i) => i.shown).map((i) => i.key)));
   const [filter, setFilter] = useState("");
@@ -25,13 +27,20 @@ export function ItemsForm({ action, items }: { action: (p: KitchenResult, f: For
       else next.delete(k);
       return next;
     });
+  const counted = items.filter((i) => i.counted).map((i) => i.key);
   const visible = (i: PickItem) => (!q || i.name.toLowerCase().includes(q)) && (!onlyOn || on.has(i.key));
   return (
-    <ActionForm action={action} submitLabel="Save items" className="stack">
+    <ActionForm action={action} submitLabel="Save everyday items" className="stack">
       <div className="row">
         <input type="search" placeholder="Find an item" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Find an item" style={{ maxWidth: 320 }} />
-        <label className="check"><input type="checkbox" checked={onlyOn} onChange={(e) => setOnlyOn(e.target.checked)} /> Only show items on the sheet</label>
-        <span className="small muted">{on.size} of {items.length} on the sheet</span>
+        <label className="check"><input type="checkbox" checked={onlyOn} onChange={(e) => setOnlyOn(e.target.checked)} /> Only show ticked items</label>
+        <span className="small muted">{on.size} of {items.length} ticked</span>
+      </div>
+      <div className="row">
+        {counted.length > 0 && (
+          <button type="button" className="btn small secondary" onClick={() => setOn(new Set(counted))}>Tick only the {counted.length} counted in the last 2 weeks</button>
+        )}
+        <button type="button" className="btn small secondary" onClick={() => setOn(new Set())}>Untick everything</button>
       </div>
       {groups.map((g) => {
         const inGroup = items.filter((i) => i.group === g);

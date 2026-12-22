@@ -82,6 +82,7 @@ export async function getKitchenSettings(db: DbOrTx, ctx: LocationContext) {
       coverShare: row?.prepCoverShare ?? 60,
       cushionPct: row?.prepCushionPct ?? 10,
       hidden: new Set(row?.prepHidden ?? []),
+      everyday: row?.prepDefault ? new Set(row.prepDefault) : null,
     },
   };
 }
@@ -91,7 +92,7 @@ export async function upsertKitchenSettings(
   ctx: LocationContext,
   values: Partial<Pick<
       typeof kitchenSettings.$inferInsert,
-      "tempChecks" | "lateAfterMinutes" | "hiddenFeatures" | "mutedAlerts" | "prepCountAt" | "prepCoverUntil" | "prepCoverShare" | "prepCushionPct" | "prepHidden"
+      "tempChecks" | "lateAfterMinutes" | "hiddenFeatures" | "mutedAlerts" | "prepCountAt" | "prepCoverUntil" | "prepCoverShare" | "prepCushionPct" | "prepDefault"
     >>,
 ) {
   requirePermission(ctx, "ops:manage");

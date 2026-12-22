@@ -375,6 +375,8 @@ export const prepSheetLines = pgTable(
     onHand: qty("on_hand"),
     toMake: qty("to_make"),
     made: boolean("made").notNull().default(false),
+    /** On this day's sheet only, not one of the everyday items. */
+    added: boolean("added").notNull().default(false),
     sortOrder: integer("sort_order").notNull().default(0),
   },
   (t) => [uniqueIndex("prep_sheet_lines_sheet_node_uq").on(t.sheetId, t.nodeKey)],
@@ -441,8 +443,10 @@ export const kitchenSettings = pgTable(
     prepCoverShare: smallint("prep_cover_share").notNull().default(60),
     /** Extra percent added on top of the estimate. */
     prepCushionPct: smallint("prep_cushion_pct").notNull().default(10),
-    /** Prep sheet items a manager took off the sheet (node keys such as "i:<id>"). Everything else shows. */
+    /** Items taken off the sheet before everyday items existed. Only used while prepDefault is null. */
     prepHidden: text("prep_hidden").array().notNull().default([]),
+    /** The everyday prep sheet: node keys (such as "i:<id>") every new sheet starts with. Null until a manager saves it. */
+    prepDefault: text("prep_default").array(),
     updatedAt: updated(),
   },
   (t) => [uniqueIndex("kitchen_settings_loc_uq").on(t.locationId)],
