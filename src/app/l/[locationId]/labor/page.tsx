@@ -95,7 +95,7 @@ export default async function Labor({ params }: PageProps<"/l/[locationId]/labor
       {canManage && staff.length > 0 && (
         <details className="card" open={withRate < staff.length}>
           <summary><b>Pay rates</b> <span className="muted small">({withRate} of {staff.length} set)</span></summary>
-          <p className="small muted">Some labor files, like a Labor Summary of shifts, have hours but no pay. Their wages are worked out from these rates: hours × rate, with overtime at 1.5×. Changing a rate updates every labor file that uses it. Pay that comes from the file itself is never changed.</p>
+          <p className="small muted">Some labor files, like a Labor Summary of shifts, have hours but no pay. Their wages are worked out from these rates: hours × rate, with overtime at {summary.noOvertimeRate ? "the regular rate" : "1.5×"}. Changing a rate updates every labor file that uses it. {summary.noOvertimeRate ? "Pay that comes from the file itself is kept, minus any extra overtime pay, because No overtime rate is on in Settings." : "Pay that comes from the file itself is never changed."}</p>
           <div className="tablewrap">
             <table>
               <thead><tr><th>Name</th><th>Job</th><th className="num">Hourly rate</th></tr></thead>

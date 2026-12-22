@@ -36,6 +36,15 @@ describe("weekByPerson", () => {
     expect(w.cost).toBeNull();
     expect(w.missingRate).toBe(true);
   });
+  it("pays overtime hours at the regular rate when the overtime rate is 1", () => {
+    const shifts = ["21", "22", "23", "24", "25"].map((d, i) => shift(String(i), `2026-12-${d}`, "08:00", "17:00"));
+    const w = weekByPerson(shifts, [amy], 40, 1).get("amy")!;
+    expect(w.overtimeHours.toString()).toBe("5");
+    const flat = [...costByDay(shifts, [amy], 40, 1).values()].reduce((t, d) => t + Number(d.cost), 0);
+    expect(Number(w.cost)).toBe(flat);
+    expect(Number(weekByPerson(shifts, [amy]).get("amy")!.cost)).toBeGreaterThan(flat);
+  });
+
   it("puts overtime cost on the day it happens", () => {
     const shifts = Array.from({ length: 5 }, (_, i) => shift(String(i), `2026-12-2${i + 1}`, "08:00", "17:00"));
     const byDay = costByDay(shifts, [amy]);

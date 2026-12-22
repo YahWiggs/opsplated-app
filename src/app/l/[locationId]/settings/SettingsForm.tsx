@@ -5,7 +5,7 @@ import { saveSettingsAction } from "./actions";
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const CATS = ["food", "beverage", "packaging", "cleaning", "equipment", "other"];
 
-interface Loc { name: string; timezone: string; weekStart: number; businessDayCutoff: string; foodTargetPercent: string | null; laborTargetPercent?: string | null; cogsCategories: string[]; feeAllocation: string; reconcileTolerance: string }
+interface Loc { name: string; timezone: string; weekStart: number; businessDayCutoff: string; foodTargetPercent: string | null; laborTargetPercent?: string | null; cogsCategories: string[]; feeAllocation: string; reconcileTolerance: string; noOvertimeRate: boolean }
 
 export function SettingsForm({ locationId, loc }: { locationId: string; loc: Loc }) {
   const [msg, action, pending] = useActionState(saveSettingsAction.bind(null, locationId), null);
@@ -33,6 +33,11 @@ export function SettingsForm({ locationId, loc }: { locationId: string; loc: Loc
         </select>
         <span className="small muted">Applies to invoices approved from now on.</span>
       </label>
+      <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
+        <legend className="field" style={{ fontWeight: 700 }}>Overtime</legend>
+        <label className="check"><input key={String(loc.noOvertimeRate)} type="checkbox" name="noOvertimeRate" defaultChecked={loc.noOvertimeRate} /> No overtime rate</label>
+        <span className="small muted">Overtime hours cost the regular hourly rate instead of 1.5×. Saving this updates the schedule and all labor already imported. Turn it off to bring overtime pay back.</span>
+      </fieldset>
       {msg && <p className={`notice ${msg === "Saved." ? "ok" : "bad"}`} role="status">{msg}</p>}
       <button className="btn" disabled={pending} style={{ justifySelf: "start" }}>Save settings</button>
     </form>

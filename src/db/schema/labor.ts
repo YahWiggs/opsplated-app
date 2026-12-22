@@ -116,6 +116,10 @@ export const laborEntries = pgTable(
     totalPay: money("total_pay"),
     /** True when total_pay was worked out from the staff member's pay rate rather than read from the file. */
     payFromRate: boolean("pay_from_rate").notNull().default(false),
+    /** For pay read from a file: the part of it that is extra pay for overtime. Null until worked out. */
+    overtimePremium: money("overtime_premium"),
+    /** True while overtime_premium is taken out of total_pay (the location's "No overtime rate" setting). */
+    premiumRemoved: boolean("premium_removed").notNull().default(false),
     employerTaxes: money("employer_taxes").notNull().default("0"),
     sourceRow: integer("source_row"),
     raw: jsonb("raw"),

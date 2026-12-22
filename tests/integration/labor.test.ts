@@ -4,8 +4,8 @@ import type { Db } from "@/db/client";
 import { memberships } from "@/db/schema";
 import { LocationContext, resolveLocationAccess } from "@/server/access";
 import { AppError } from "@/server/errors";
-import { approveLaborReport, getLaborReport, hoursByStaff, importLaborFile, laborSummary, rejectLaborReport, rereadLaborReport, setStaffRate, tipSplitInputs } from "@/server/services/labor";
-import { createOrganizationWithLocation } from "@/server/services/onboarding";
+import { approveLaborReport, deleteLaborReport, getLaborReport, hoursByStaff, importLaborFile, laborSummary, listLaborReports, rejectLaborReport, rereadLaborReport, setStaffRate, tipSplitInputs } from "@/server/services/labor";
+import { createOrganizationWithLocation, updateLocationSettings } from "@/server/services/onboarding";
 import { approveSalesReport, enterSalesManually, getSalesReport, importSalesFile } from "@/server/services/sales";
 import { addStaff, listStaff } from "@/server/services/staff";
 import { createTipPool, deleteTipPool, getTipPool, listTipPools, setTipPoolPaid, tipSummary } from "@/server/services/tips";
@@ -202,6 +202,40 @@ describe("labor import", () => {
     // Approved labor still follows rate changes for rows whose pay was worked out.
     await setStaffRate(db, owner, { name: "Morgan Example" }, "12");
     expect((await getLaborReport(db, owner, r.id)).report.totalPay).toBe("685.7500");
+  });
+
+  it("No overtime rate: costs overtime at the regular rate in labor already imported, and undoes cleanly", async () => {
+    const set = (noOvertimeRate?: boolean) =>
+      updateLocationSettings(db, owner, { name: "Main St", timezone: "America/New_York", weekStart: 1, businessDayCutoff: "04:00", foodTargetPercent: "", laborTargetPercent: "", cogsCategories: ["food"], feeAllocation: "separate", reconcileTolerance: "0.02", noOvertimeRate });
+    const snapshot = async () => (await listLaborReports(db, owner)).map((r) => [r.id, r.status, r.totalPay, r.totalHours]).sort();
+    const total = async (id: string) => (await getLaborReport(db, owner, id)).report.totalPay;
+    await expectAppError(updateLocationSettings(db, lead, {}), "forbidden");
+
+    // Pay from the file itself: QU's per-person rows show overtime earnings but no rate.
+    const quFile = readFileSync("tests/fixtures/synthetic-qu-payroll-summary.csv");
+    const qu = await importLaborFile(db, storage, owner, { bytes: Buffer.concat([quFile, Buffer.from("\n")]), name: "Payroll again.csv" });
+    const shifts = (await listLaborReports(db, owner)).find((r) => r.startDate === "2026-10-05")!;
+    expect([await total(qu.id), await total(shifts.id)]).toEqual(["1965.0000", "685.7500"]);
+    const before = await snapshot();
+
+    await set(true);
+    // QU: 10 overtime hours at 15.00 instead of 22.50. Shifts: 12.24 h × 7.50 and 2.5 h × 10 less.
+    expect([await total(qu.id), await total(shifts.id)]).toEqual(["1890.0000", "568.9500"]);
+    // Nothing is taken out twice, by saving again, by a rate change, or by reading the file again.
+    await set(true);
+    await set(undefined);
+    await setStaffRate(db, owner, { name: "Morgan Example" }, "12");
+    expect([await total(qu.id), await total(shifts.id)]).toEqual(["1890.0000", "568.9500"]);
+    expect((await rereadLaborReport(db, storage, owner, qu.id, qu.version)).totalPay).toBe("1890.0000");
+    // Files imported while it is on follow it too. Hours never change.
+    const later = await importLaborFile(db, storage, owner, { bytes: Buffer.concat([quFile, Buffer.from("\n\n")]), name: "Payroll later.csv" });
+    expect([later.totalPay, later.totalHours]).toEqual(["1890.0000", "130.0000"]);
+
+    await set(false);
+    expect(await total(later.id)).toBe("1965.0000");
+    await deleteLaborReport(db, storage, owner, later.id);
+    expect(await snapshot()).toEqual(before);
+    await deleteLaborReport(db, storage, owner, qu.id);
   });
 
   it("learns pay rates from files that include them", async () => {

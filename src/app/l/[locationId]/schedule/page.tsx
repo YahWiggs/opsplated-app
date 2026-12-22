@@ -35,8 +35,8 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
   const avail = data.availability.map((a) => ({ employeeName: a.employeeName, weekday: a.weekday, unavailable: a.unavailable, fromTime: a.fromTime, toTime: a.toTime }));
   const timeOff = data.timeOff.map((t) => ({ employeeName: t.employeeName, startDate: t.startDate, endDate: t.endDate, fromTime: t.fromTime, toTime: t.toTime, status: t.status }));
 
-  const byPerson = weekByPerson(shifts, staff, settings.overtimeAfter);
-  const byDay = costByDay(shifts, staff, settings.overtimeAfter);
+  const byPerson = weekByPerson(shifts, staff, settings.overtimeAfter, settings.overtimeRate);
+  const byDay = costByDay(shifts, staff, settings.overtimeAfter, settings.overtimeRate);
 
   // Rows: everyone on the roster (by position, then name), then anyone scheduled who isn't on it.
   const posOrder = (p: string | null) => {
@@ -123,6 +123,7 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
   const totalCost = showPay ? days.reduce((t, d) => t + (d.cost ?? 0), 0) : null;
   const totalSales = days.some((d) => d.sales !== null) ? days.reduce((t, d) => t + (d.sales ?? 0), 0) : null;
   const board: BoardData = {
+    overtimeRate: settings.overtimeRate,
     locationId,
     weekStart,
     prevWeek: addDays(weekStart, -7),
