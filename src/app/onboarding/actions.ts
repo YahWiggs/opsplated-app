@@ -34,5 +34,6 @@ export async function createOrganizationAction(_prev: string | null, form: FormD
       console.error("franchise set apply failed", e);
     }
   }
+  // With billing on, a new account has no plan yet, so this leads to the Billing page to start the trial.
   redirect(`/l/${locationId}`);
 }

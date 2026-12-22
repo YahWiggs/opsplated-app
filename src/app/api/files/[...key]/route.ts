@@ -2,6 +2,7 @@ import { headers } from "next/headers";
 import { getDb } from "@/db/client";
 import { getAuth } from "@/server/auth";
 import { resolveLocationAccess } from "@/server/access";
+import { requireActivePlan } from "@/server/services/billing";
 import { getStorage, localSecret, verifyLocalSignature } from "@/server/storage";
 
 /**
@@ -22,6 +23,7 @@ export async function GET(req: Request, { params }: RouteContext<"/api/files/[..
   try {
     const ctx = await resolveLocationAccess(getDb(), session.user.id, m[2]);
     if (ctx.organizationId !== m[1]) return new Response("Not found", { status: 404 });
+    await requireActivePlan(getDb(), ctx.organizationId);
   } catch {
     return new Response("Not found", { status: 404 });
   }

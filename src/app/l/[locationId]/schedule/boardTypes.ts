@@ -1,0 +1,85 @@
+/** Plain data the week board gets from the server. Money and hours are already formatted numbers. */
+
+export interface BoardShift {
+  id: string;
+  employeeName: string | null;
+  position: string | null;
+  shiftDate: string;
+  startTime: string;
+  endTime: string;
+  breakMinutes: number;
+  notes: string | null;
+  hours: number;
+  color: string;
+  warnings: { tone: "bad" | "warn"; text: string }[];
+  /** A pending swap or pick-up request on this shift. */
+  swapPending: string | null;
+}
+
+export interface BoardNote {
+  id: string;
+  noteDate: string;
+  kind: string;
+  title: string;
+  details: string | null;
+  atTime: string | null;
+  headcount: number | null;
+}
+
+export interface BoardDay {
+  date: string;
+  dow: string;
+  label: string;
+  isToday: boolean;
+  hours: number;
+  cost: number | null;
+  costMissing: number;
+  sales: number | null;
+  salesIsForecast: boolean;
+  /** A manager typed their own estimate for this day. */
+  salesIsSet: boolean;
+  /** What the forecast from past weeks says, before any manager estimate. */
+  salesComputed: number | null;
+  laborPct: number | null;
+}
+
+export interface BoardPerson {
+  name: string;
+  position: string | null;
+  color: string;
+  onRoster: boolean;
+  hours: number;
+  overtime: number;
+  cost: number | null;
+  minHours: number | null;
+  maxHours: number | null;
+  warnings: { tone: "bad" | "warn"; text: string }[];
+  /** Per date: "off" (approved time off), "asked" (pending), "unavailable", a window like "7a–3p", or null. */
+  dayStatus: Record<string, { kind: "off" | "asked" | "unavailable" | "window"; text: string } | undefined>;
+}
+
+export interface BoardData {
+  locationId: string;
+  weekStart: string;
+  prevWeek: string;
+  nextWeek: string;
+  thisWeek: string;
+  days: BoardDay[];
+  people: BoardPerson[];
+  shifts: BoardShift[];
+  notes: BoardNote[];
+  positions: { name: string; color: string }[];
+  presets: { label: string; start: string; end: string; breakMinutes: number; position: string | null }[];
+  totals: { hours: number; cost: number | null; sales: number | null; laborPct: number | null; openShifts: number; warnings: number };
+  laborTargetPct: number | null;
+  manage: boolean;
+  showPay: boolean;
+  canRequest: boolean;
+  published: boolean;
+  publishedAt: string | null;
+  changedSincePublish: boolean;
+  visible: boolean;
+  weekNote: string | null;
+  myName: string;
+  rosterNames: string[];
+}

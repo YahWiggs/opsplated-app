@@ -2,19 +2,26 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Fragment } from "react";
 import { can } from "@/server/access";
-import { listPrepItems, locationToday, prepChart } from "@/server/services/ops";
+import { getKitchenSettings, locationToday } from "@/server/services/ops";
+import { getPrepSheet } from "@/server/services/prepSheets";
 import { salesForecast } from "@/server/services/kitchen";
 import { requireLocationCtx } from "@/server/session";
 import { shortDate, usd } from "@/lib/format";
-import { prepNeeded } from "@/domain/ops";
 import { addDays } from "@/domain/sales/sales";
-import { savePrepChartAction, savePrepItemAction } from "../actions";
-import { Editable, PrintButton } from "../ui";
-import { PrepChartForm, PrepItemForm } from "./PrepForms";
+import { createPrepSheetAction, savePrepCountsAction, savePrepMadeAction, savePrepSettingsAction } from "../actions";
+import { ActionForm, PrintButton } from "../ui";
+import { CountForm, PrepSettingsForm, ResultsForm, SheetLine } from "./PrepForms";
 
-export const metadata: Metadata = { title: "Prep chart" };
+export const metadata: Metadata = { title: "Prep sheet" };
 
 const DAY = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+function clock(t: string) {
+  const [h, m] = t.split(":").map(Number);
+  return `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "am" : "pm"}`;
+}
+
+const one = (v: string | null) => (v === null ? null : String(Number(Number(v).toFixed(1))));
 
 export default async function Prep({ params, searchParams }: PageProps<"/l/[locationId]/kitchen/prep">) {
   const { locationId } = await params;
@@ -23,39 +30,64 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
   const { today } = await locationToday(db, ctx);
   const tomorrow = addDays(today, 1);
   const date = typeof sp.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(sp.date) && sp.date <= tomorrow ? sp.date : today;
-  const manage = can(ctx, "ops:manage");
-  const [chart, allItems, [forecast]] = await Promise.all([prepChart(db, ctx, date), manage ? listPrepItems(db, ctx, true) : Promise.resolve([]), salesForecast(db, ctx, date, 1)]);
+  const editing = sp.edit === "1";
   const printView = sp.print === "1";
-  const stations = [...new Set(allItems.flatMap((i) => (i.station ? [i.station] : [])))].sort();
-  const doneCount = chart.filter((c) => c.done).length;
-  const base = `/l/${locationId}/kitchen`;
+  const manage = can(ctx, "ops:manage");
+  const canPrep = can(ctx, "kitchen:prep");
+  const [found, settings, [forecast]] = await Promise.all([getPrepSheet(db, ctx, date), getKitchenSettings(db, ctx), salesForecast(db, ctx, date, 1)]);
   const dow = new Date(`${date}T12:00:00Z`).getUTCDay();
+  const day = DAY[dow];
+  const nextDay = DAY[(dow + 1) % 7];
+  const base = `/l/${locationId}/kitchen`;
+  const prepSettings = found?.sheet.settings ?? settings.prep;
+  const coverLabel = `${clock(prepSettings.coverUntil)} ${nextDay}`;
 
+  const lines: SheetLine[] = (found?.lines ?? []).map((l) => {
+    const t = one(l.todayAvg);
+    const m = one(l.tomorrowAvg);
+    const parts = [prepSettings.countAt !== "close" && t && t !== "0" ? `${t} on ${day}s` : null, m && m !== "0" ? `${m} on ${nextDay}s` : null].filter(Boolean);
+    return {
+      id: l.id,
+      name: l.name,
+      group: l.groupName,
+      unit: l.unit,
+      whole: l.whole,
+      need: l.need,
+      basis: parts.length ? `Avg use ${parts.join(", ")}` : null,
+      onHand: l.onHand,
+      toMake: l.toMake,
+      made: l.made,
+    };
+  });
+  const counted = lines.filter((l) => l.onHand !== null);
+  const showResults = found?.sheet.status === "counted" && !editing;
+  const toMakeCount = counted.filter((l) => Number(l.toMake ?? 0) > 0).length;
+  const history = found ? `Based on the last ${found.sheet.todayDays} ${day}s and ${found.sheet.tomorrowDays} ${nextDay}s of product mix` : null;
   const forecastNote = forecast?.forecast ? ` · forecast sales ${usd(forecast.forecast.toFixed(2), 0)}` : "";
 
-  if (printView) {
+  if (printView && found) {
+    const rows = showResults ? counted : lines;
     return (
       <div className="stack">
         <div className="spread no-print">
-          <Link className="small" href={`?date=${date}`}>← Back to the prep chart</Link>
-          <PrintButton label="Print cook chart" />
+          <Link className="small" href={`?date=${date}`}>← Back to the prep sheet</Link>
+          <PrintButton label="Print" />
         </div>
-        <h1>Prep / cook chart</h1>
-        <p>{DAY[dow]} {shortDate(date)}{forecastNote}</p>
+        <h1>Prep sheet</h1>
+        <p>{day} {shortDate(date)} · lasts until {coverLabel}</p>
         <table className="print-table">
-          <thead><tr><th>Item</th><th className="num">Par</th><th className="num">On hand</th><th className="num">To prep</th><th>Use by</th><th>Done</th><th>Initials</th></tr></thead>
+          <thead><tr><th>Item</th><th className="num">Need</th><th className="num">On hand</th><th className="num">Make</th><th>Unit</th><th>Done</th></tr></thead>
           <tbody>
-            {chart.map((c, i) => (
-              <Fragment key={c.item.id}>
-                {c.item.station !== chart[i - 1]?.item.station && <tr><th colSpan={7}>{c.item.station ?? "Other"}</th></tr>}
+            {rows.map((l, i) => (
+              <Fragment key={l.id}>
+                {l.group !== rows[i - 1]?.group && <tr><th colSpan={6}>{l.group}</th></tr>}
                 <tr>
-                  <td>{c.item.name}</td>
-                  <td className="num">{Number(c.par)} {c.item.unit}</td>
-                  <td className="num">{c.onHand !== null ? Number(c.onHand) : ""}</td>
-                  <td className="num"><strong>{c.onHand !== null ? Number(prepNeeded(c.par, c.onHand).toFixed(2)) : ""}</strong></td>
-                  <td>{c.item.shelfLifeDays !== null ? shortDate(addDays(date, c.item.shelfLifeDays)) : ""}</td>
-                  <td>{c.done ? "✓" : "☐"}</td>
-                  <td>{c.initials ?? ""}</td>
+                  <td>{l.name}</td>
+                  <td className="num">{Number(Number(l.need).toFixed(2))}</td>
+                  <td className="num">{l.onHand !== null ? Number(Number(l.onHand).toFixed(2)) : ""}</td>
+                  <td className="num"><strong>{l.toMake !== null ? Number(Number(l.toMake).toFixed(2)) : ""}</strong></td>
+                  <td>{l.unit}</td>
+                  <td>{l.made ? "✓" : "☐"}</td>
                 </tr>
               </Fragment>
             ))}
@@ -70,45 +102,69 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
       <p className="small"><Link href={base}>← Kitchen</Link></p>
       <div className="spread">
         <div>
-          <h1>Prep chart</h1>
-          <p className="muted">{DAY[dow]} {shortDate(date)} · {doneCount} of {chart.length} done{forecastNote}</p>
+          <h1>Prep sheet</h1>
+          <p className="muted">{day} {shortDate(date)} · prep to last until {coverLabel}{forecastNote}</p>
         </div>
         <div className="row">
           <Link className="btn small secondary" href={`?date=${addDays(date, -1)}`}>← Day before</Link>
           {date !== today && <Link className="btn small secondary" href="?">Today</Link>}
           {date < tomorrow && <Link className="btn small secondary" href={`?date=${addDays(date, 1)}`}>Next day →</Link>}
-          {chart.length > 0 && <Link className="btn small secondary" href={`?date=${date}&print=1`}>Printable cook chart</Link>}
+          {found && <Link className="btn small secondary" href={`?date=${date}&print=1`}>Print</Link>}
+          {manage && <Link className="btn small secondary" href={`${base}/prep/items`}>Choose items</Link>}
         </div>
       </div>
 
-      {chart.length === 0 ? (
-        <div className="notice info">{manage ? "Add the items you prep below, with a par for each day. The chart works out how much to prep from what's on hand." : "A manager needs to add prep items first."}</div>
+      {!found ? (
+        <div className="card stack">
+          <p>
+            Create the prep sheet for <strong>{day} {shortDate(date)}</strong>. It lists every item with how much you need to last until {coverLabel}, from the product mix of the last 6 {day}s and {nextDay}s and the recipes.
+          </p>
+          {canPrep ? (
+            date >= today ? (
+              <ActionForm action={createPrepSheetAction.bind(null, locationId, date)} submitLabel="Create prep sheet" className="stack">
+                <span className="small muted">Then enter what you have on hand and press Continue.</span>
+              </ActionForm>
+            ) : (
+              <p className="small muted">No prep sheet was made for this day.</p>
+            )
+          ) : (
+            <p className="small muted">You can see prep sheets once one is created.</p>
+          )}
+        </div>
+      ) : showResults ? (
+        <>
+          <div className="notice info">
+            {toMakeCount ? `${toMakeCount} item${toMakeCount === 1 ? "" : "s"} to make` : "You have enough of everything you counted"} · {counted.length} of {lines.length} items counted
+            {found.sheet.initials ? ` by ${found.sheet.initials}` : ""}. Items left blank were skipped.
+          </div>
+          <div className="row">
+            {canPrep && <Link className="btn small secondary" href={`?date=${date}&edit=1`}>Change counts</Link>}
+          </div>
+          {counted.length ? <ResultsForm action={savePrepMadeAction.bind(null, locationId, date)} lines={counted} /> : <p className="muted">Nothing was counted.</p>}
+        </>
+      ) : canPrep ? (
+        <>
+          <p className="small muted">
+            Need is how much you should have to last until {coverLabel}. Enter what you have on hand for the items you prep, then press Continue to see what to make. Leave the rest blank. {history}.
+          </p>
+          <CountForm key={`${date}-${found.sheet.status}`} action={savePrepCountsAction.bind(null, locationId, date)} lines={lines} coverLabel={coverLabel} />
+        </>
       ) : (
-        <PrepChartForm
-          key={date}
-          action={savePrepChartAction.bind(null, locationId, date)}
-          readOnly={!can(ctx, "kitchen:prep")}
-          rows={chart.map((c) => ({ id: c.item.id, name: c.item.name, unit: c.item.unit, station: c.item.station, shelfLifeDays: c.item.shelfLifeDays, par: c.par, onHand: c.onHand, prepped: c.prepped, done: c.done, initials: c.initials }))}
-        />
+        <p className="muted">The prep sheet hasn&apos;t been counted yet.</p>
       )}
-      <p className="small muted">To prep = par for the day minus on hand. Leave on hand blank to prep the full par.</p>
+
+      {found && canPrep && date >= today && (
+        <ActionForm action={createPrepSheetAction.bind(null, locationId, date)} submitLabel="Refresh estimates" className="row">
+          <span className="small muted">Recalculates every need from the latest sales and settings. Counts you entered are kept.</span>
+        </ActionForm>
+      )}
 
       {manage && (
         <>
-          <h2>Prep items and pars</h2>
-          <PrepItemForm action={savePrepItemAction.bind(null, locationId, null)} stations={stations} />
-          {allItems.length > 0 && (
-            <div className="card stack">
-              {allItems.map((i) => (
-                <Editable
-                  key={i.id}
-                  summary={<span>{i.name} <span className="small muted">· {i.station ?? "no station"} · par {i.pars.map((p) => Number(p)).join("/")} {i.unit}</span> {!i.active && <span className="pill">Inactive</span>}</span>}
-                >
-                  <PrepItemForm action={savePrepItemAction.bind(null, locationId, i.id)} initial={i} stations={stations} />
-                </Editable>
-              ))}
-            </div>
-          )}
+          <h2>Estimate settings</h2>
+          <PrepSettingsForm action={savePrepSettingsAction.bind(null, locationId)} initial={settings.prep} />
+          <p className="small muted"><Link href={`${base}/prep/items`}>Choose which items are on the prep sheet</Link>.</p>
+          <p className="small muted">Items come from your recipes: food ingredients, prep recipes (not builds that make one portion to order) and items sold as is, such as cookies. Item sales must be imported by day for the estimates to work.</p>
         </>
       )}
     </div>

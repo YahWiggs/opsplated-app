@@ -1,102 +1,131 @@
 "use client";
 import { useState } from "react";
-import { prepNeeded } from "@/domain/ops";
 import type { KitchenResult } from "../actions";
 import { ActionForm } from "../ui";
 
 type Action = (p: KitchenResult, f: FormData) => Promise<KitchenResult>;
-const DAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const n = (v: string | null) => (v === null ? "" : String(Number(v)));
+const fmt = (v: string | null) => (v === null ? "" : String(Number(Number(v).toFixed(2))));
 
-export interface ChartRow {
+export interface SheetLine {
   id: string;
   name: string;
+  group: string;
   unit: string;
-  station: string | null;
-  shelfLifeDays: number | null;
-  par: string;
+  whole: boolean;
+  need: string;
+  basis: string | null;
   onHand: string | null;
-  prepped: string | null;
-  done: boolean;
-  initials: string | null;
+  toMake: string | null;
+  made: boolean;
 }
 
-function Row({ r, readOnly }: { r: ChartRow; readOnly: boolean }) {
-  const [onHand, setOnHand] = useState(n(r.onHand));
-  const [done, setDone] = useState(r.done);
-  const valid = onHand.trim() !== "" && !Number.isNaN(Number(onHand));
-  const need = prepNeeded(r.par, valid ? onHand : null);
+function groups<T extends { group: string }>(lines: T[]) {
+  const out: { group: string; lines: T[] }[] = [];
+  for (const l of lines) {
+    const last = out[out.length - 1];
+    if (last?.group === l.group) last.lines.push(l);
+    else out.push({ group: l.group, lines: [l] });
+  }
+  return out;
+}
+
+function CountRow({ l, hidden }: { l: SheetLine; hidden: boolean }) {
+  const [v, setV] = useState(fmt(l.onHand));
+  const n = v.trim() === "" || Number.isNaN(Number(v)) ? null : Number(v);
+  const short = n !== null && n < Number(l.need);
   return (
-    <tr className={done ? undefined : need.gt(0) ? "flag-warn" : undefined}>
+    <tr className={short ? "flag-warn" : undefined} hidden={hidden}>
       <td>
-        <strong style={done ? { textDecoration: "line-through" } : undefined}>{r.name}</strong>
-        {r.shelfLifeDays !== null && <div className="small muted">Good for {r.shelfLifeDays} day{r.shelfLifeDays === 1 ? "" : "s"}</div>}
-        <input type="hidden" name="prepItemId" value={r.id} />
+        <strong>{l.name}</strong>
+        {l.basis && <div className="small muted">{l.basis}</div>}
+        <input type="hidden" name="lineId" value={l.id} />
       </td>
-      <td className="num">{Number(r.par)} {r.unit}</td>
-      <td style={{ width: 110 }}><input className="cell num" name="onHand" inputMode="decimal" value={onHand} onChange={(e) => setOnHand(e.target.value)} aria-label={`${r.name} on hand`} disabled={readOnly} /></td>
-      <td className="num"><strong>{Number(need.toFixed(2))}</strong> {r.unit}</td>
-      <td style={{ width: 110 }}><input className="cell num" name="prepped" inputMode="decimal" defaultValue={n(r.prepped)} aria-label={`${r.name} prepped`} placeholder={need.toFixed(2).replace(/\.?0+$/, "")} disabled={readOnly} /></td>
-      <td>
-        <label className="check"><input type="checkbox" name="done" value={r.id} checked={done} onChange={(e) => setDone(e.target.checked)} disabled={readOnly} /> Done</label>
-        {r.done && r.initials && <span className="small muted">{r.initials}</span>}
+      <td className="num">{fmt(l.need)}</td>
+      <td style={{ width: 110 }}>
+        <input className="cell num" name="onHand" inputMode="decimal" value={v} onChange={(e) => setV(e.target.value)} aria-label={`${l.name} on hand`} />
       </td>
+      <td className="small">{l.unit}</td>
     </tr>
   );
 }
 
-export function PrepChartForm({ action, rows, readOnly }: { action: Action; rows: ChartRow[]; readOnly: boolean }) {
-  const stations = [...new Set(rows.map((r) => r.station ?? ""))];
-  const table = (
-    <div className="tablewrap">
-      <table>
-        <thead><tr><th>Item</th><th className="num">Par</th><th className="num">On hand</th><th className="num">To prep</th><th className="num">Prepped</th><th>Done</th></tr></thead>
-        {stations.map((s) => (
-          <tbody key={s}>
-            {stations.length > 1 && <tr><th colSpan={6} style={{ position: "static" }}>{s || "No station"}</th></tr>}
-            {rows.filter((r) => (r.station ?? "") === s).map((r) => <Row key={r.id} r={r} readOnly={readOnly} />)}
-          </tbody>
-        ))}
-      </table>
-    </div>
-  );
-  if (readOnly) return table;
+/** Step 1: every item with its need; enter what you have. Blank rows are skipped. */
+export function CountForm({ action, lines, coverLabel }: { action: Action; lines: SheetLine[]; coverLabel: string }) {
+  const [filter, setFilter] = useState("");
+  const q = filter.trim().toLowerCase();
   return (
-    <ActionForm action={action} submitLabel="Save prep chart" className="stack">
-      {table}
+    <ActionForm action={action} submitLabel="Continue" className="stack">
+      <input type="search" placeholder="Find an item" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Find an item" style={{ maxWidth: 320 }} />
+      <div className="tablewrap">
+        <table>
+          <thead><tr><th>Item</th><th className="num">Need by {coverLabel}</th><th className="num">On hand</th><th>Unit</th></tr></thead>
+          {groups(lines).map((g) => (
+            <tbody key={g.group}>
+              <tr><th colSpan={4} style={{ position: "static" }}>{g.group}</th></tr>
+              {g.lines.map((l) => <CountRow key={l.id} l={l} hidden={!!q && !l.name.toLowerCase().includes(q)} />)}
+            </tbody>
+          ))}
+        </table>
+      </div>
       <label className="field" style={{ maxWidth: 160 }}>Your initials<input name="initials" maxLength={8} autoComplete="off" /></label>
     </ActionForm>
   );
 }
 
-export interface PrepItemValues {
-  name: string;
-  unit: string;
-  station: string | null;
-  shelfLifeDays: number | null;
-  pars: string[];
-  active: boolean;
+/** Step 2: what to make, for the items that were counted. */
+export function ResultsForm({ action, lines }: { action: Action; lines: SheetLine[] }) {
+  return (
+    <ActionForm action={action} submitLabel="Save" className="stack">
+      <div className="tablewrap">
+        <table>
+          <thead><tr><th>Item</th><th className="num">Need</th><th className="num">On hand</th><th className="num">Make</th><th>Made</th></tr></thead>
+          {groups(lines).map((g) => (
+            <tbody key={g.group}>
+              <tr><th colSpan={5} style={{ position: "static" }}>{g.group}</th></tr>
+              {g.lines.map((l) => {
+                const make = Number(l.toMake ?? 0);
+                return (
+                  <tr key={l.id} className={make > 0 && !l.made ? "flag-warn" : undefined}>
+                    <td><strong style={l.made ? { textDecoration: "line-through" } : undefined}>{l.name}</strong></td>
+                    <td className="num">{fmt(l.need)} {l.unit}</td>
+                    <td className="num">{fmt(l.onHand)} {l.unit}</td>
+                    <td className="num"><strong>{make > 0 ? `${fmt(l.toMake)} ${l.unit}` : "Enough"}</strong></td>
+                    <td>{make > 0 && <label className="check"><input type="checkbox" name="made" value={l.id} defaultChecked={l.made} /> Made</label>}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          ))}
+        </table>
+      </div>
+    </ActionForm>
+  );
 }
 
-export function PrepItemForm({ action, initial, stations }: { action: Action; initial?: PrepItemValues; stations: string[] }) {
+export interface PrepSettingsValues {
+  countAt: string;
+  coverUntil: string;
+  coverShare: number;
+  cushionPct: number;
+}
+
+export function PrepSettingsForm({ action, initial }: { action: (p: KitchenResult, f: FormData) => Promise<KitchenResult>; initial: PrepSettingsValues }) {
   return (
-    <ActionForm action={action} submitLabel={initial ? "Save" : "Add prep item"} resetOnSuccess={!initial} className={initial ? "stack" : "card stack"}>
+    <ActionForm action={action} submitLabel="Save estimate settings" className="card stack">
       <div className="grid2">
-        <label className="field">Item<input name="name" defaultValue={initial?.name} placeholder="Diced onions" required /></label>
-        <label className="field">Unit<input name="unit" defaultValue={initial?.unit} placeholder="qt, pan, each…" required /></label>
-        <label className="field">Station<input name="station" list="prep-stations" defaultValue={initial?.station ?? ""} placeholder="Optional" /></label>
-        <datalist id="prep-stations">{stations.map((s) => <option key={s} value={s} />)}</datalist>
-        <label className="field">Shelf life (days)<input name="shelfLifeDays" inputMode="numeric" defaultValue={initial?.shelfLifeDays ?? ""} placeholder="Optional" /></label>
+        <label className="field">
+          When you count and prep
+          <select name="countAt" defaultValue={initial.countAt}>
+            <option value="open">Morning, before open</option>
+            <option value="after_lunch">After lunch</option>
+            <option value="close">At close</option>
+          </select>
+        </label>
+        <label className="field">Prep has to last until (next day)<input type="time" name="coverUntil" defaultValue={initial.coverUntil} required /></label>
+        <label className="field">Share of a day&apos;s sales done by then (%)<input className="num" name="coverShare" inputMode="numeric" defaultValue={initial.coverShare} required /></label>
+        <label className="field">Extra cushion (%)<input className="num" name="cushionPct" inputMode="numeric" defaultValue={initial.cushionPct} required /></label>
       </div>
-      <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
-        <legend className="small" style={{ fontWeight: 700 }}>Par by day <span className="muted" style={{ fontWeight: 400 }}>(a blank day copies the day before, so Sunday alone sets every day)</span></legend>
-        <div className="row" style={{ gap: 6 }}>
-          {DAY.map((d, i) => (
-            <label key={d} className="field" style={{ width: 70 }}>{d}<input className="cell num" name="par" inputMode="decimal" defaultValue={initial ? n(initial.pars[i]) : ""} required={i === 0} /></label>
-          ))}
-        </div>
-      </fieldset>
-      {initial && <label className="check"><input type="checkbox" name="active" defaultChecked={initial.active} /> Active (shown on the chart)</label>}
+      <p className="small muted">Morning covers all of today plus tomorrow until the cover time. After lunch covers the rest of today plus tomorrow until then. At close covers only tomorrow until then.</p>
     </ActionForm>
   );
 }

@@ -7,7 +7,7 @@ import { D } from "@/domain/money";
 import { LocationContext, resolveLocationAccess } from "@/server/access";
 import { AppError } from "@/server/errors";
 import { runPendingJobs } from "@/server/jobs";
-import { approveCount, createCountSession, getCountSheet, saveCountEntries, voidCount } from "@/server/services/counts";
+import { approveCount, casePacks, createCountSession, getCountSheet, saveCountEntries, voidCount } from "@/server/services/counts";
 import { foodCostPeriods } from "@/server/services/foodCost";
 import { createIngredient, getIngredient, listVendorProducts, mapVendorProduct, stockState } from "@/server/services/inventory";
 import { approveAndPostInvoice, getInvoiceForReview, reopenInvoice, saveInvoiceReview, uploadInvoiceDocument } from "@/server/services/invoices";
@@ -245,6 +245,19 @@ describe("physical counts", () => {
     const ham = (await onHand(ing.ham))!;
     expect(ham.quantity.div(LB).toFixed(2)).toBe("74.00"); // 50 counted + 24 received
     expect(ham.verified).toBe(true);
+  });
+
+  it("counts unopened inner packs from the invoice pack size (2/6 LB = 2 packs of 6 lb)", async () => {
+    const packs = await casePacks(db, owner, [ing.ham]);
+    const ham = packs.get(ing.ham)!;
+    expect(ham.innerCount).toBe(2);
+    expect(D(ham.caseBase).div(LB).toFixed(2)).toBe("12.00");
+    const s = await createCountSession(db, owner, { type: "spot", businessDate: "2026-12-10", ingredientIds: [ing.ham] });
+    const r = await saveCountEntries(db, owner, s.id, [{ ingredientId: ing.ham, cases: "1", partialQuantity: "3", partialUnit: ham.innerName! }]);
+    expect(r.errors).toEqual([]);
+    const sheet = await getCountSheet(db, owner, s.id);
+    expect(D(sheet.lines[0].line.quantityBase!).div(LB).toFixed(2)).toBe("30.00"); // 12 + 3 × 6
+    await voidCount(db, owner, s.id, "Test of pack counting");
   });
 
   it("spot counts never become inventory boundaries", async () => {

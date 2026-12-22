@@ -20,6 +20,31 @@ Set every variable in `.env.example`. `BETTER_AUTH_URL` must be the public URL. 
 3. Migrations are additive. Review any generated SQL before applying it to production; never apply a destructive migration without a backup and sign-off.
 4. Promote the same build to production, then run the migration against production.
 
+## Turning on billing
+
+Billing is off, and every account is open, until `STRIPE_SECRET_KEY` is set. Do this in Stripe's test mode first, then repeat with live keys.
+
+1. Run `npm run db:migrate`. Companies that already exist are marked free (`organization_billing.exempt`).
+2. In Stripe, turn on [Managed Payments](https://dashboard.stripe.com/settings/managed-payments). Stripe is then the merchant of record and handles sales tax. Checkout fails without it.
+3. On Stripe's [Webhooks](https://dashboard.stripe.com/webhooks) page, add a **Snapshot** event destination (not Thin) for `https://opsplated.com/api/stripe/webhook` with these events: `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`.
+4. Set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (the endpoint's signing secret) and `FOUNDER_CODE` on the deployment, then redeploy.
+
+The app creates its Stripe product, prices and customer portal settings the first time they're needed. Prices live in `src/domain/billing.ts`; changing one there creates a new Stripe price for new customers and leaves current subscribers on the old one.
+
+A failed payment keeps the account open for 14 days while Stripe retries the card. Accounts created while billing was off are asked to start a plan once it's on.
+
+To make a company free: `update organization_billing set exempt = true where organization_id = '...'` (insert the row if it has none).
+
+## Turning on password reset emails
+
+The "Forgot your password?" link is hidden until `RESEND_API_KEY` is set.
+
+1. In [Resend](https://resend.com/domains), add `opsplated.com` and copy the DNS records it shows to wherever the domain's DNS is managed. Wait until Resend shows the domain as verified.
+2. Create an [API key](https://resend.com/api-keys) with **Sending access** only.
+3. Set `RESEND_API_KEY` on the deployment, then redeploy. `EMAIL_FROM` is optional and defaults to `OpsPlated <noreply@opsplated.com>`.
+
+Links go back to the address the person asked from, which must be listed in `BETTER_AUTH_TRUSTED_ORIGINS`.
+
 ## Backups
 
 - Enable the provider's point-in-time recovery (Neon and Supabase both offer it) with at least 7 days of history.

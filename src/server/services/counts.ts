@@ -3,6 +3,7 @@ import type { Db, DbOrTx } from "@/db/client";
 import { countLines, countSessions, ingredients, locations, vendorProducts } from "@/db/schema";
 import { businessDate as toBusinessDate, closeOfBusiness } from "@/domain/calendar";
 import { totalCount, valueCount } from "@/domain/inventory/ledger";
+import { casePackFrom, CasePack, withCaseUnits } from "@/domain/inventory/casePack";
 import { toBase } from "@/domain/inventory/units";
 import { D, Decimal, parseAmount } from "@/domain/money";
 import { audit, LocationContext, requirePermission } from "../access";
@@ -23,22 +24,58 @@ async function loadLocation(db: DbOrTx, ctx: LocationContext) {
   return loc;
 }
 
-/** Base units in one case, from the ingredient's most recently mapped vendor product. */
-async function caseSizes(db: DbOrTx, ctx: LocationContext, ingredientIds: string[]) {
-  if (!ingredientIds.length) return new Map<string, string>();
+/** Latest mapped vendor product of each ingredient, with the pack text and description from its invoices. */
+async function latestPacks(db: DbOrTx, ctx: LocationContext, ingredientIds?: string[]) {
+  if (ingredientIds && !ingredientIds.length) return new Map<string, { base: string; packSize: string | null; description: string | null; purchaseUnit: string | null }>();
   const rows = await db
-    .select({ ingredientId: vendorProducts.ingredientId, base: vendorProducts.baseQuantityPerPack })
+    .select({
+      ingredientId: vendorProducts.ingredientId,
+      base: vendorProducts.baseQuantityPerPack,
+      description: vendorProducts.description,
+      purchaseUnit: vendorProducts.purchaseUnit,
+      packSize: sql<string | null>`(select il.pack_size from invoice_lines il where il.vendor_product_id = "vendor_products"."id" and il.pack_size is not null order by il.created_at desc limit 1)`,
+    })
     .from(vendorProducts)
     .where(
       and(
         eq(vendorProducts.organizationId, ctx.organizationId),
-        inArray(vendorProducts.ingredientId, ingredientIds),
+        ingredientIds ? inArray(vendorProducts.ingredientId, ingredientIds) : sql`${vendorProducts.ingredientId} is not null`,
         sql`${vendorProducts.baseQuantityPerPack} is not null`,
       ),
     )
     .orderBy(desc(vendorProducts.updatedAt));
-  const out = new Map<string, string>();
-  for (const r of rows) if (r.ingredientId && r.base && !out.has(r.ingredientId)) out.set(r.ingredientId, r.base);
+  const out = new Map<string, { base: string; packSize: string | null; description: string | null; purchaseUnit: string | null }>();
+  for (const r of rows)
+    if (r.ingredientId && r.base && !out.has(r.ingredientId))
+      out.set(r.ingredientId, { base: r.base, packSize: r.packSize, description: r.description, purchaseUnit: r.purchaseUnit });
+  return out;
+}
+
+/** Base units in one case, from the ingredient's most recently mapped vendor product. */
+async function caseSizes(db: DbOrTx, ctx: LocationContext, ingredientIds: string[]) {
+  const packs = await latestPacks(db, ctx, ingredientIds);
+  return new Map([...packs].map(([id, p]) => [id, p.base]));
+}
+
+/**
+ * What is in a case of each ingredient (case size, and inner bags or cans when the
+ * invoice pack says so, e.g. "4/5 LB"). With caseSizeBase, the case size a count line
+ * was started with wins, and inner packs are only shown when they divide that same case.
+ */
+export async function casePacks(db: DbOrTx, ctx: LocationContext, ingredientIds?: string[], caseSizeBase?: Map<string, string | null>) {
+  const packs = await latestPacks(db, ctx, ingredientIds);
+  const out = new Map<string, CasePack>();
+  const ids = ingredientIds ?? [...packs.keys()];
+  for (const id of ids) {
+    const p = packs.get(id);
+    const snapshot = caseSizeBase?.get(id);
+    if (caseSizeBase && !snapshot) continue;
+    const base = snapshot ?? p?.base;
+    if (!base) continue;
+    const sameCase = p && D(p.base).eq(base);
+    const cp = casePackFrom(base, sameCase ? p.packSize : null, p?.description, p?.purchaseUnit);
+    if (cp) out.set(id, cp);
+  }
   return out;
 }
 
@@ -177,6 +214,7 @@ export async function saveCountEntries(db: Db, ctx: LocationContext, sessionId: 
     const existing = await tx.select().from(countLines).where(and(eq(countLines.sessionId, session.id), inArray(countLines.ingredientId, ids)));
     const lineBy = new Map(existing.map((l) => [l.ingredientId, l]));
     const sizes = await caseSizes(tx, ctx, ids.filter((id) => !lineBy.has(id)));
+    const packs = await casePacks(tx, ctx, ids, new Map(ids.map((id) => [id, lineBy.get(id)?.caseSizeBase ?? sizes.get(id) ?? null])));
     const errors: { ingredientId: string; error: string }[] = [];
     let saved = 0;
     for (const e of entries) {
@@ -202,7 +240,7 @@ export async function saveCountEntries(db: Db, ctx: LocationContext, sessionId: 
       const line = lineBy.get(ing.id);
       const caseSizeBase = line?.caseSizeBase ?? sizes.get(ing.id) ?? null;
       const partialUnit = e.partialUnit?.trim() || ing.displayUnit || ing.baseUnit;
-      const total = totalCount({ cases, caseSizeBase, partialQuantity: partial, partialUnit, tare }, unitsOf(ing));
+      const total = totalCount({ cases, caseSizeBase, partialQuantity: partial, partialUnit, tare }, withCaseUnits(unitsOf(ing), packs.get(ing.id) ?? null));
       if (total.status === "error") {
         errors.push({ ingredientId: ing.id, error: total.error });
         continue;

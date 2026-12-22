@@ -4,6 +4,9 @@ import { z } from "zod";
 import type { DbOrTx } from "@/db/client";
 import {
   budgetItems,
+  ingredients,
+  menuItems,
+  recipes,
   employeeRequests,
   kitchenSettings,
   locations,
@@ -21,7 +24,9 @@ import { businessDate, dayOfWeek, startOfWeek } from "@/domain/calendar";
 import { parseAmount } from "@/domain/money";
 import { DEFAULT_TEMP_CHECKS, MAX_TEMP_CHECKS, parseCheckpointLine, TEMP_DEFAULTS, TempCheck, tempInRange } from "@/domain/ops";
 import { addDays } from "@/domain/sales/sales";
-import { audit, LocationContext, requirePermission } from "../access";
+import { CountAt, CoverSettings, estimatePrep, HISTORY_WEEKS, PrepEstimate, sourceConversion } from "@/domain/inventory/prepEstimate";
+import { loadRecipeBook, salesNodeUsage } from "./recipes";
+import { audit, can, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
 
 /**
@@ -71,13 +76,23 @@ export async function getKitchenSettings(db: DbOrTx, ctx: LocationContext) {
     lateAfterMinutes: row?.lateAfterMinutes ?? 60,
     hidden: new Set(row?.hiddenFeatures ?? []),
     muted: new Set(row?.mutedAlerts ?? []),
+    prep: {
+      countAt: (row?.prepCountAt ?? "open") as CountAt,
+      coverUntil: row?.prepCoverUntil ?? "14:00",
+      coverShare: row?.prepCoverShare ?? 60,
+      cushionPct: row?.prepCushionPct ?? 10,
+      hidden: new Set(row?.prepHidden ?? []),
+    },
   };
 }
 
 export async function upsertKitchenSettings(
   db: DbOrTx,
   ctx: LocationContext,
-  values: Partial<Pick<typeof kitchenSettings.$inferInsert, "tempChecks" | "lateAfterMinutes" | "hiddenFeatures" | "mutedAlerts">>,
+  values: Partial<Pick<
+      typeof kitchenSettings.$inferInsert,
+      "tempChecks" | "lateAfterMinutes" | "hiddenFeatures" | "mutedAlerts" | "prepCountAt" | "prepCoverUntil" | "prepCoverShare" | "prepCushionPct" | "prepHidden"
+    >>,
 ) {
   requirePermission(ctx, "ops:manage");
   await db
@@ -300,16 +315,6 @@ export async function rosterId(db: DbOrTx, ctx: LocationContext, name: string): 
 // Schedule
 // ---------------------------------------------------------------------------
 
-const shiftSchema = z.object({
-  employeeName: z.string().trim().min(1, "Enter a name").max(80),
-  position: optText(60),
-  shiftDate: DATE,
-  startTime: TIME,
-  endTime: TIME,
-  breakMinutes: z.coerce.number().int().min(0).max(240),
-  notes: optText(300),
-});
-
 export async function shiftsForWeek(db: DbOrTx, ctx: LocationContext, weekStart: string) {
   return db
     .select()
@@ -318,61 +323,12 @@ export async function shiftsForWeek(db: DbOrTx, ctx: LocationContext, weekStart:
     .orderBy(asc(scheduleShifts.shiftDate), asc(scheduleShifts.startTime), asc(scheduleShifts.employeeName));
 }
 
-export async function saveShift(db: DbOrTx, ctx: LocationContext, id: string | null, input: Record<string, unknown>) {
-  requirePermission(ctx, "ops:manage");
-  const v = parse(shiftSchema, input);
-  if (v.startTime === v.endTime) throw new AppError("bad_request", "Start and end are the same time.");
-  const staffMemberId = await rosterId(db, ctx, v.employeeName);
-  if (id) {
-    await owned(db, scheduleShifts, id, ctx, "Shift");
-    await db.update(scheduleShifts).set({ ...v, staffMemberId, updatedAt: new Date() }).where(eq(scheduleShifts.id, id));
-    return id;
-  }
-  const [row] = await db
-    .insert(scheduleShifts)
-    .values({ ...v, staffMemberId, organizationId: ctx.organizationId, locationId: ctx.locationId, createdBy: ctx.userId })
-    .returning({ id: scheduleShifts.id });
-  return row.id;
-}
-
-export async function deleteShift(db: DbOrTx, ctx: LocationContext, id: string) {
-  requirePermission(ctx, "ops:manage");
-  await owned(db, scheduleShifts, id, ctx, "Shift");
-  await db.delete(scheduleShifts).where(eq(scheduleShifts.id, id));
-}
-
-/** Copy last week's shifts into this week. Refuses when this week already has shifts. */
-export async function copyPreviousWeek(db: DbOrTx, ctx: LocationContext, weekStart: string) {
-  requirePermission(ctx, "ops:manage");
-  parse(DATE, weekStart);
-  const existing = await shiftsForWeek(db, ctx, weekStart);
-  if (existing.length > 0) throw new AppError("conflict", "This week already has shifts. Delete them first or add shifts one by one.");
-  const prev = await shiftsForWeek(db, ctx, addDays(weekStart, -7));
-  if (prev.length === 0) throw new AppError("bad_request", "Last week has no shifts to copy.");
-  await db.insert(scheduleShifts).values(
-    prev.map((s) => ({
-      organizationId: ctx.organizationId,
-      locationId: ctx.locationId,
-      employeeName: s.employeeName,
-      staffMemberId: s.staffMemberId,
-      position: s.position,
-      shiftDate: addDays(s.shiftDate, 7),
-      startTime: s.startTime,
-      endTime: s.endTime,
-      breakMinutes: s.breakMinutes,
-      notes: s.notes,
-      createdBy: ctx.userId,
-    })),
-  );
-  return prev.length;
-}
-
 /** Active roster names plus names used on recent schedules and requests, for the name picker. */
 export async function knownStaffNames(db: DbOrTx, ctx: LocationContext) {
   const rows = await db.execute<{ name: string }>(sql`
     select name from staff_members where location_id = ${ctx.locationId} and active
     union
-    select distinct employee_name as name from schedule_shifts where location_id = ${ctx.locationId} and shift_date >= current_date - 120
+    select distinct employee_name as name from schedule_shifts where location_id = ${ctx.locationId} and employee_name is not null and shift_date >= current_date - 120
     union
     select distinct employee_name from employee_requests where location_id = ${ctx.locationId} and created_at >= now() - interval '120 days'
     order by 1`);
@@ -434,12 +390,17 @@ const REQUEST_KINDS = ["time_off", "shift_swap", "availability", "other"] as con
 
 export async function submitRequest(db: DbOrTx, ctx: LocationContext, input: Record<string, unknown>) {
   requirePermission(ctx, "kitchen:requests");
+  const optTime = z.preprocess((x) => (x === "" || x === undefined ? null : x), TIME.nullable());
   const v = parse(
     z.object({
       employeeName: z.string().trim().min(1, "Enter a name").max(80),
       kind: z.enum(REQUEST_KINDS),
       startDate: optDate,
       endDate: optDate,
+      fromTime: optTime,
+      toTime: optTime,
+      shiftId: z.preprocess((x) => (x === "" || x === undefined ? null : x), z.string().uuid().nullable()),
+      coverName: optText(80),
       details: optText(1000),
     }),
     input,
@@ -447,15 +408,55 @@ export async function submitRequest(db: DbOrTx, ctx: LocationContext, input: Rec
   if (v.kind === "time_off" && !v.startDate) throw new AppError("bad_request", "Time off needs a start date.");
   const endDate = v.endDate ?? v.startDate;
   if (v.startDate && endDate && endDate < v.startDate) throw new AppError("bad_request", "The end date is before the start date.");
-  if (v.kind !== "time_off" && !v.details) throw new AppError("bad_request", "Add a few words about the request.");
+  if (!!v.fromTime !== !!v.toTime) throw new AppError("bad_request", "Give both a from and a to time, or leave both blank for the whole day.");
+  if (v.fromTime && endDate !== v.startDate) throw new AppError("bad_request", "Part-day time off is for one day. Use whole days for longer.");
+  let shift: typeof scheduleShifts.$inferSelect | null = null;
+  if (v.kind === "shift_swap" && v.shiftId) shift = await owned(db, scheduleShifts, v.shiftId, ctx, "Shift");
+  if (v.kind !== "time_off" && !shift && !v.details) throw new AppError("bad_request", "Add a few words about the request.");
+  if (v.kind === "time_off" && !can(ctx, "ops:manage")) {
+    const blocked = await db.execute<{ note_date: string; title: string }>(sql`
+      select note_date::text, title from schedule_day_notes
+      where location_id = ${ctx.locationId} and kind = 'blackout' and note_date between ${v.startDate} and ${endDate}
+      order by note_date limit 1`);
+    const b = blocked.rows[0];
+    if (b) throw new AppError("bad_request", `${b.note_date} is blocked for time off (${b.title}). Talk to a manager.`);
+  }
   const staffMemberId = await rosterId(db, ctx, v.employeeName);
-  await db.insert(employeeRequests).values({ ...v, endDate, staffMemberId, organizationId: ctx.organizationId, locationId: ctx.locationId, submittedBy: ctx.userId });
+  await db.insert(employeeRequests).values({
+    ...v,
+    startDate: shift ? shift.shiftDate : v.startDate,
+    endDate: shift ? shift.shiftDate : endDate,
+    fromTime: v.kind === "time_off" ? v.fromTime : null,
+    toTime: v.kind === "time_off" ? v.toTime : null,
+    staffMemberId,
+    organizationId: ctx.organizationId,
+    locationId: ctx.locationId,
+    submittedBy: ctx.userId,
+  });
 }
 
+/**
+ * Approve or deny. Approving a shift swap hands the shift to the cover (or makes it an open
+ * shift when nobody is named); approving a pick-up of an open shift gives it to the asker.
+ */
 export async function decideRequest(db: DbOrTx, ctx: LocationContext, id: string, decision: "approved" | "denied", response: string | null) {
   requirePermission(ctx, "ops:manage");
   const row = await owned(db, employeeRequests, id, ctx, "Request");
   if (row.status !== "pending") throw new AppError("invalid_state", "This request was already answered.");
+  if (decision === "approved" && row.kind === "shift_swap" && row.shiftId) {
+    const [shift] = await db.select().from(scheduleShifts).where(and(eq(scheduleShifts.id, row.shiftId), eq(scheduleShifts.locationId, ctx.locationId)));
+    if (!shift) throw new AppError("invalid_state", "That shift was deleted. Deny the request instead.");
+    const to = row.coverName?.trim() || null;
+    await db
+      .update(scheduleShifts)
+      .set({ employeeName: to, staffMemberId: to ? await rosterId(db, ctx, to) : null, updatedAt: new Date() })
+      .where(eq(scheduleShifts.id, shift.id));
+    await db.execute(sql`
+      insert into schedule_weeks (organization_id, location_id, week_start, changed_at)
+      select ${ctx.organizationId}, ${ctx.locationId}, week_start, now() from schedule_weeks
+      where location_id = ${ctx.locationId} and week_start <= ${shift.shiftDate} and week_start > ${shift.shiftDate}::date - 7
+      on conflict (location_id, week_start) do update set changed_at = now()`);
+  }
   await db
     .update(employeeRequests)
     .set({ status: decision, response: response?.trim() || null, decidedBy: ctx.userId, decidedAt: new Date(), updatedAt: new Date() })
@@ -510,7 +511,43 @@ export async function listPrepItems(db: DbOrTx, ctx: LocationContext, includeIna
   return includeInactive ? rows : rows.filter((r) => r.active);
 }
 
-export async function savePrepItem(db: DbOrTx, ctx: LocationContext, id: string | null, input: Record<string, unknown> & { pars: unknown[] }) {
+/**
+ * Parse what a prep item is estimated from: "i:<id>" (ingredient), "r:<id>" (prep recipe),
+ * "m:<id>" (menu item) or blank for fixed pars, plus how much of it one prep unit holds.
+ */
+async function prepSource(db: DbOrTx, ctx: LocationContext, raw: unknown, perUnitQty: unknown, perUnitUnit: unknown, prepUnit: string) {
+  const none = { ingredientId: null, recipeId: null, menuItemId: null, perUnitQuantity: null, perUnitUnit: null };
+  if (raw === undefined || raw === null || raw === "") return none;
+  const m = typeof raw === "string" ? /^([irm]):([0-9a-f-]{36})$/i.exec(raw) : null;
+  if (!m) throw new AppError("bad_request", "Pick what this item is estimated from.");
+  const [, kind, sourceId] = m;
+  const table = kind === "i" ? ingredients : kind === "r" ? recipes : menuItems;
+  const [found] = await db.select({ id: table.id }).from(table).where(and(eq(table.id, sourceId), eq(table.organizationId, ctx.organizationId)));
+  if (!found) throw new AppError("not_found", "That ingredient, recipe or menu item was not found.");
+  const qty = amount(perUnitQty, "the amount in one prep unit", { min: 0 });
+  if (qty !== null && Number(qty) <= 0) throw new AppError("bad_request", "The amount in one prep unit must be more than zero.");
+  const unit = typeof perUnitUnit === "string" && perUnitUnit.trim() && kind !== "m" ? perUnitUnit.trim().slice(0, 30) : null;
+  const values = {
+    ...none,
+    ingredientId: kind === "i" ? sourceId : null,
+    recipeId: kind === "r" ? sourceId : null,
+    menuItemId: kind === "m" ? sourceId : null,
+    perUnitQuantity: qty,
+    perUnitUnit: unit,
+  };
+  const book = await loadRecipeBook(db, ctx);
+  const { today } = await locationToday(db, ctx);
+  const conv = sourceConversion({ ...values, unit: prepUnit }, book, today);
+  if (conv && !conv.ok) throw new AppError("bad_request", conv.error);
+  return values;
+}
+
+export async function savePrepItem(
+  db: DbOrTx,
+  ctx: LocationContext,
+  id: string | null,
+  input: Record<string, unknown> & { pars: unknown[]; source?: unknown; perUnitQuantity?: unknown; perUnitUnit?: unknown },
+) {
   requirePermission(ctx, "ops:manage");
   const v = parse(
     z.object({
@@ -527,19 +564,37 @@ export async function savePrepItem(db: DbOrTx, ctx: LocationContext, id: string 
   // A blank day uses the day before it, so entering only Sunday sets every day.
   const pars: string[] = [];
   input.pars.forEach((p, i) => pars.push(amount(p, "the par", { min: 0 }) ?? (i === 0 ? first : pars[i - 1])));
+  const source = await prepSource(db, ctx, input.source, input.perUnitQuantity, input.perUnitUnit, v.unit);
   if (id) {
     await owned(db, prepItems, id, ctx, "Prep item");
-    await db.update(prepItems).set({ ...v, pars, updatedAt: new Date() }).where(eq(prepItems.id, id));
+    await db.update(prepItems).set({ ...v, ...source, pars, updatedAt: new Date() }).where(eq(prepItems.id, id));
     return id;
   }
   const [row] = await db
     .insert(prepItems)
-    .values({ ...v, pars, organizationId: ctx.organizationId, locationId: ctx.locationId, sortOrder: 0 })
+    .values({ ...v, ...source, pars, organizationId: ctx.organizationId, locationId: ctx.locationId, sortOrder: 0 })
     .returning({ id: prepItems.id });
   return row.id;
 }
 
-/** The prep chart for a date: every active item with that weekday's par and any saved progress. */
+/**
+ * Estimates for linked prep items prepped on `date`, from per-day item sales of the
+ * past six weeks. Items that are not linked get no entry.
+ */
+export async function prepEstimates(db: DbOrTx, ctx: LocationContext, date: string, items: (typeof prepItems.$inferSelect)[], settings: CoverSettings) {
+  const out = new Map<string, PrepEstimate>();
+  const linked = items.filter((i) => i.ingredientId || i.recipeId || i.menuItemId);
+  if (!linked.length) return out;
+  const { usage, book } = await salesNodeUsage(db, ctx, addDays(date, -7 * HISTORY_WEEKS), addDays(date, -1));
+  for (const item of linked) out.set(item.id, estimatePrep(sourceConversion(item, book, date), date, usage, settings));
+  return out;
+}
+
+/**
+ * The prep chart for a date: every active item with the amount to have ready and any saved
+ * progress. Linked items with sales history use the estimate; the rest use that weekday's par.
+ * Past days keep the amount saved with them.
+ */
 export async function prepChart(db: DbOrTx, ctx: LocationContext, date: string) {
   const items = await listPrepItems(db, ctx);
   const entries = items.length
@@ -548,11 +603,39 @@ export async function prepChart(db: DbOrTx, ctx: LocationContext, date: string) 
         .from(prepEntries)
         .where(and(eq(prepEntries.locationId, ctx.locationId), eq(prepEntries.businessDate, date), inArray(prepEntries.prepItemId, items.map((i) => i.id))))
     : [];
+  const { today } = await locationToday(db, ctx);
+  const { prep } = await getKitchenSettings(db, ctx);
+  const estimates = date >= today ? await prepEstimates(db, ctx, date, items, prep) : new Map<string, PrepEstimate>();
   const dow = dayOfWeek(date);
   return items.map((item) => {
     const e = entries.find((x) => x.prepItemId === item.id);
-    return { item, par: e?.par ?? item.pars[dow], onHand: e?.onHand ?? null, prepped: e?.prepped ?? null, done: e?.done ?? false, initials: e?.initials ?? null };
+    const estimate = estimates.get(item.id) ?? null;
+    const par = estimate?.need ? estimate.need.toFixed(6) : (e?.par ?? item.pars[dow]);
+    return {
+      item,
+      par,
+      parSource: (estimate?.need ? "estimate" : e ? "saved" : "par") as "estimate" | "saved" | "par",
+      estimate,
+      onHand: e?.onHand ?? null,
+      prepped: e?.prepped ?? null,
+      done: e?.done ?? false,
+      initials: e?.initials ?? null,
+    };
   });
+}
+
+/** Save how prep estimates are worked out for this location. */
+export async function savePrepSettings(db: DbOrTx, ctx: LocationContext, input: Record<string, unknown>) {
+  const v = parse(
+    z.object({
+      countAt: z.enum(["open", "after_lunch", "close"]),
+      coverUntil: TIME,
+      coverShare: z.coerce.number({ message: "Enter a percent" }).int("Use a whole percent").min(0).max(100),
+      cushionPct: z.coerce.number({ message: "Enter a percent" }).int("Use a whole percent").min(0).max(100),
+    }),
+    input,
+  );
+  await upsertKitchenSettings(db, ctx, { prepCountAt: v.countAt, prepCoverUntil: v.coverUntil, prepCoverShare: v.coverShare, prepCushionPct: v.cushionPct });
 }
 
 export interface PrepLineInput {
@@ -573,10 +656,10 @@ export async function savePrepChart(db: DbOrTx, ctx: LocationContext, date: stri
     const prepped = amount(l.prepped, `prepped for ${row.item.name}`, { min: 0 });
     const changed = onHand !== row.onHand || prepped !== row.prepped || l.done !== row.done;
     if (!changed) continue;
-    const values = { onHand, prepped, done: l.done, initials: l.done ? initials?.trim().slice(0, 8) || row.initials : row.initials, updatedBy: ctx.userId, updatedAt: new Date() };
+    const values = { par: row.par, onHand, prepped, done: l.done, initials: l.done ? initials?.trim().slice(0, 8) || row.initials : row.initials, updatedBy: ctx.userId, updatedAt: new Date() };
     await db
       .insert(prepEntries)
-      .values({ organizationId: ctx.organizationId, locationId: ctx.locationId, prepItemId: row.item.id, businessDate: date, par: row.par, ...values })
+      .values({ organizationId: ctx.organizationId, locationId: ctx.locationId, prepItemId: row.item.id, businessDate: date, ...values })
       .onConflictDoUpdate({ target: [prepEntries.prepItemId, prepEntries.businessDate], set: values });
   }
 }
@@ -667,4 +750,20 @@ export async function nonFoodSpendYtd(db: DbOrTx, ctx: LocationContext, today: s
     .groupBy(purchasePostings.category, vendors.name)
     .orderBy(desc(sql`sum(${purchasePostings.amount})`));
   return rows.filter((r) => Number(r.amount) !== 0);
+}
+
+/** What a manager can link a prep item to: ingredients, prep recipes and menu items, by name. */
+export async function prepSourceOptions(db: DbOrTx, ctx: LocationContext) {
+  requirePermission(ctx, "ops:manage");
+  const org = ctx.organizationId;
+  const [ings, recs, items] = await Promise.all([
+    db.select({ id: ingredients.id, name: ingredients.name, baseUnit: ingredients.baseUnit }).from(ingredients).where(and(eq(ingredients.organizationId, org), eq(ingredients.active, true))).orderBy(asc(ingredients.name)),
+    db.select({ id: recipes.id, name: recipes.name }).from(recipes).where(and(eq(recipes.organizationId, org), eq(recipes.active, true), eq(recipes.kind, "prep"))).orderBy(asc(recipes.name)),
+    db.select({ id: menuItems.id, name: menuItems.name }).from(menuItems).where(and(eq(menuItems.organizationId, org), eq(menuItems.active, true))).orderBy(asc(menuItems.name)),
+  ]);
+  return {
+    ingredients: ings.map((i) => ({ value: `i:${i.id}`, label: i.name, unit: i.baseUnit as string })),
+    recipes: recs.map((r) => ({ value: `r:${r.id}`, label: r.name, unit: "" })),
+    menuItems: items.map((m) => ({ value: `m:${m.id}`, label: m.name, unit: "sold" })),
+  };
 }

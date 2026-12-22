@@ -1,9 +1,7 @@
 "use server";
 import {
-  copyPreviousWeek,
   decideRequest,
   deleteBudgetItem,
-  deleteShift,
   deleteWaste,
   logReadings,
   addCheckpoints,
@@ -11,13 +9,12 @@ import {
   moveCheckpoint,
   saveBudgetItem,
   saveCheckpoint,
-  savePrepChart,
-  savePrepItem,
-  saveShift,
+  savePrepSettings,
   submitRequest,
   getKitchenSettings,
   withdrawRequest,
 } from "@/server/services/ops";
+import { createPrepSheet, savePrepCounts, savePrepSheetItems, setPrepMade } from "@/server/services/prepSheets";
 import { run, str } from "./run";
 
 export type { KitchenResult } from "./run";
@@ -63,41 +60,6 @@ export async function moveCheckpointAction(locationId: string, id: string, direc
   return run(locationId, async ({ db, ctx }) => {
     await moveCheckpoint(db, ctx, id, direction);
     return "Moved.";
-  });
-}
-
-// Schedule -------------------------------------------------------------------
-
-function shiftFrom(f: FormData) {
-  return {
-    employeeName: str(f, "employeeName"),
-    position: str(f, "position"),
-    shiftDate: str(f, "shiftDate"),
-    startTime: str(f, "startTime"),
-    endTime: str(f, "endTime"),
-    breakMinutes: str(f, "breakMinutes") || "0",
-    notes: str(f, "notes"),
-  };
-}
-
-export async function saveShiftAction(locationId: string, id: string | null, _p: unknown, f: FormData) {
-  return run(locationId, async ({ db, ctx }) => {
-    await saveShift(db, ctx, id, shiftFrom(f));
-    return id ? "Shift saved." : `Added a shift for ${str(f, "employeeName").trim()}.`;
-  });
-}
-
-export async function deleteShiftAction(locationId: string, id: string) {
-  return run(locationId, async ({ db, ctx }) => {
-    await deleteShift(db, ctx, id);
-    return "Shift deleted.";
-  });
-}
-
-export async function copyWeekAction(locationId: string, weekStart: string) {
-  return run(locationId, async ({ db, ctx }) => {
-    const n = await copyPreviousWeek(db, ctx, weekStart);
-    return `Copied ${n} shift${n === 1 ? "" : "s"} from last week.`;
   });
 }
 
@@ -148,36 +110,42 @@ export async function withdrawRequestAction(locationId: string, id: string) {
   });
 }
 
-// Prep chart -----------------------------------------------------------------
+// Prep sheet -----------------------------------------------------------------
 
-export async function savePrepItemAction(locationId: string, id: string | null, _p: unknown, f: FormData) {
+export async function savePrepSettingsAction(locationId: string, _p: unknown, f: FormData) {
   return run(locationId, async ({ db, ctx }) => {
-    await savePrepItem(db, ctx, id, {
-      name: str(f, "name"),
-      unit: str(f, "unit"),
-      station: str(f, "station"),
-      shelfLifeDays: str(f, "shelfLifeDays"),
-      active: id ? f.get("active") === "on" : true,
-      pars: f.getAll("par").map(String),
-    });
-    return id ? "Saved." : `Added ${str(f, "name").trim()}.`;
+    await savePrepSettings(db, ctx, { countAt: str(f, "countAt"), coverUntil: str(f, "coverUntil"), coverShare: str(f, "coverShare"), cushionPct: str(f, "cushionPct") });
+    return "Estimate settings saved.";
   });
 }
 
-export async function savePrepChartAction(locationId: string, date: string, _p: unknown, f: FormData) {
+export async function createPrepSheetAction(locationId: string, date: string) {
   return run(locationId, async ({ db, ctx }) => {
-    const ids = f.getAll("prepItemId").map(String);
+    await createPrepSheet(db, ctx, date);
+    return "Prep sheet ready. Enter what you have on hand.";
+  });
+}
+
+export async function savePrepCountsAction(locationId: string, date: string, _p: unknown, f: FormData) {
+  return run(locationId, async ({ db, ctx }) => {
+    const ids = f.getAll("lineId").map(String);
     const onHand = f.getAll("onHand").map(String);
-    const prepped = f.getAll("prepped").map(String);
-    const done = new Set(f.getAll("done").map(String));
-    await savePrepChart(
-      db,
-      ctx,
-      date,
-      ids.map((prepItemId, i) => ({ prepItemId, onHand: onHand[i] ?? "", prepped: prepped[i] ?? "", done: done.has(prepItemId) })),
-      str(f, "initials"),
-    );
-    return "Prep chart saved.";
+    await savePrepCounts(db, ctx, date, ids.map((lineId, i) => ({ lineId, onHand: onHand[i] ?? "" })), str(f, "initials"));
+    return "Counts saved.";
+  });
+}
+
+export async function savePrepSheetItemsAction(locationId: string, _p: unknown, f: FormData) {
+  return run(locationId, async ({ db, ctx }) => {
+    const n = await savePrepSheetItems(db, ctx, f.getAll("listed").map(String), f.getAll("shown").map(String));
+    return `Saved. ${n} item${n === 1 ? "" : "s"} on the prep sheet. Refresh today's sheet to apply.`;
+  });
+}
+
+export async function savePrepMadeAction(locationId: string, date: string, _p: unknown, f: FormData) {
+  return run(locationId, async ({ db, ctx }) => {
+    await setPrepMade(db, ctx, date, f.getAll("made").map(String));
+    return "Saved.";
   });
 }
 

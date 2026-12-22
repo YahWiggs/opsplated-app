@@ -15,6 +15,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { locations, organizations } from "./app";
 import { user } from "./auth";
+import { ingredients, menuItems, recipes } from "./inventory";
 
 /**
  * Kitchen operations: temp logs, schedule, waste, employee requests, prep chart and
@@ -102,8 +103,8 @@ export const scheduleShifts = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: org(),
     locationId: loc(),
-    /** Staff are named here so people without an OpsPlated login can be scheduled. */
-    employeeName: text("employee_name").notNull(),
+    /** Staff are named here so people without an OpsPlated login can be scheduled. Null is an open shift anyone can pick up. */
+    employeeName: text("employee_name"),
     /** Matching staff_members roster entry, filled when the name matches the roster. */
     staffMemberId: uuid("staff_member_id"),
     position: text("position"),
@@ -118,6 +119,100 @@ export const scheduleShifts = pgTable(
     updatedAt: updated(),
   },
   (t) => [index("schedule_shifts_loc_date_idx").on(t.locationId, t.shiftDate)],
+);
+
+/** A schedule week's state: when it was posted for the team, and when it last changed. */
+/** A manager's own sales estimate for a day, used instead of the forecast (closed for a holiday, a big catering, a local event). */
+export const salesEstimates = pgTable(
+  "sales_estimates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    estimateDate: date("estimate_date").notNull(),
+    amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+    updatedBy: text("updated_by").references(() => user.id),
+    updatedAt: updated(),
+  },
+  (t) => [uniqueIndex("sales_estimates_loc_date_uq").on(t.locationId, t.estimateDate)],
+);
+
+export const scheduleWeeks = pgTable(
+  "schedule_weeks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    weekStart: date("week_start").notNull(),
+    publishedAt: ts("published_at"),
+    publishedBy: text("published_by").references(() => user.id),
+    /** Last time a shift in the week was added, changed or removed. */
+    changedAt: ts("changed_at"),
+    /** A note shown at the top of the week for everyone ("Inventory Sunday night, all hands"). */
+    note: text("note"),
+    updatedAt: updated(),
+  },
+  (t) => [uniqueIndex("schedule_weeks_loc_week_uq").on(t.locationId, t.weekStart)],
+);
+
+export const DAY_NOTE_KINDS = ["note", "alert", "catering", "event", "delivery", "holiday", "blackout"] as const;
+export type DayNoteKind = (typeof DAY_NOTE_KINDS)[number];
+
+/** Notes pinned to a day on the schedule: alerts, caterings, events, trucks, holidays and time-off blackouts. */
+export const scheduleDayNotes = pgTable(
+  "schedule_day_notes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    noteDate: date("note_date").notNull(),
+    kind: text("kind").$type<DayNoteKind>().notNull().default("note"),
+    title: text("title").notNull(),
+    details: text("details"),
+    /** Optional HH:MM, e.g. when a catering is due out. */
+    atTime: text("at_time"),
+    /** Catering head count or order size, when it matters for staffing. */
+    headcount: integer("headcount"),
+    createdBy: text("created_by").references(() => user.id),
+    createdAt: created(),
+    updatedAt: updated(),
+  },
+  (t) => [index("schedule_day_notes_loc_date_idx").on(t.locationId, t.noteDate)],
+);
+
+export interface SchedulePosition {
+  name: string;
+  /** Hex color for the shift chips. */
+  color: string;
+}
+
+export interface ShiftPreset {
+  label: string;
+  start: string;
+  end: string;
+  breakMinutes: number;
+  position: string | null;
+}
+
+/** Per-location schedule setup: positions and their colors, one-click shift times, labor target. */
+export const scheduleSettings = pgTable(
+  "schedule_settings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    positions: jsonb("positions").$type<SchedulePosition[]>(),
+    presets: jsonb("presets").$type<ShiftPreset[]>(),
+    /** Target labor cost as a percent of sales. */
+    laborTargetPct: numeric("labor_target_pct", { precision: 5, scale: 2 }),
+    /** Weekly hours after which overtime (1.5x) starts. */
+    overtimeAfter: numeric("overtime_after", { precision: 5, scale: 2 }).notNull().default("40"),
+    /** Hours shown on the day view's coverage chart. */
+    dayStart: text("day_start").notNull().default("06:00"),
+    dayEnd: text("day_end").notNull().default("23:00"),
+    updatedAt: updated(),
+  },
+  (t) => [uniqueIndex("schedule_settings_loc_uq").on(t.locationId)],
 );
 
 // ---------------------------------------------------------------------------
@@ -160,6 +255,12 @@ export const employeeRequests = pgTable(
     startDate: date("start_date"),
     endDate: date("end_date"),
     details: text("details"),
+    /** Time off for part of a day: both set. Null means the whole day. */
+    fromTime: text("from_time"),
+    toTime: text("to_time"),
+    /** Shift swap / give-away: the shift, and who takes it (null = post it as an open shift). */
+    shiftId: uuid("shift_id"),
+    coverName: text("cover_name"),
     status: employeeRequestStatusEnum("status").notNull().default("pending"),
     response: text("response"),
     submittedBy: text("submitted_by").references(() => user.id),
@@ -187,6 +288,17 @@ export const prepItems = pgTable(
     /** Par level per day, Sunday first (7 values). */
     pars: qty("pars").array().notNull(),
     shelfLifeDays: smallint("shelf_life_days"),
+    /**
+     * What sales use up this item, for estimating how much to prep. At most one is set:
+     * an ingredient (bread, sliced meat), a prep recipe (chicken salad) or a menu item
+     * sold as is (cookies, Cinnabons). None set means the fixed pars are used.
+     */
+    ingredientId: uuid("ingredient_id").references(() => ingredients.id, { onDelete: "set null" }),
+    recipeId: uuid("recipe_id").references(() => recipes.id, { onDelete: "set null" }),
+    menuItemId: uuid("menu_item_id").references(() => menuItems.id, { onDelete: "set null" }),
+    /** One prep unit holds this much of the linked source, e.g. 1 pan = 3 lb, or 1 tray = 12 sold. */
+    perUnitQuantity: qty("per_unit_quantity"),
+    perUnitUnit: text("per_unit_unit"),
     sortOrder: integer("sort_order").notNull().default(0),
     active: boolean("active").notNull().default(true),
     createdAt: created(),
@@ -214,6 +326,58 @@ export const prepEntries = pgTable(
     updatedAt: updated(),
   },
   (t) => [uniqueIndex("prep_entries_item_date_uq").on(t.prepItemId, t.businessDate)],
+);
+
+/**
+ * A day's prep sheet: created for a date, it lists every ingredient, prep recipe and
+ * sold-as-is item with the amount needed to last until the cover time the next day.
+ * Staff enter what's on hand and the sheet works out what to make.
+ */
+export const prepSheets = pgTable(
+  "prep_sheets",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    businessDate: date("business_date").notNull(),
+    /** counting until counts are saved, then counted. */
+    status: text("status").notNull().default("counting"),
+    /** Settings the estimate was made with: countAt, coverUntil, coverShare, cushionPct. */
+    settings: jsonb("settings").$type<{ countAt: string; coverUntil: string; coverShare: number; cushionPct: number }>().notNull(),
+    /** How many same-weekday days of item sales the estimate used, for the day and the next day. */
+    todayDays: smallint("today_days").notNull().default(0),
+    tomorrowDays: smallint("tomorrow_days").notNull().default(0),
+    createdBy: text("created_by").references(() => user.id),
+    createdAt: created(),
+    countedBy: text("counted_by").references(() => user.id),
+    countedAt: ts("counted_at"),
+    initials: text("initials"),
+  },
+  (t) => [uniqueIndex("prep_sheets_loc_date_uq").on(t.locationId, t.businessDate)],
+);
+
+export const prepSheetLines = pgTable(
+  "prep_sheet_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    sheetId: uuid("sheet_id").notNull().references(() => prepSheets.id, { onDelete: "cascade" }),
+    /** "i:<ingredientId>", "r:<recipeId>" or "m:<menuItemId>". */
+    nodeKey: text("node_key").notNull(),
+    name: text("name").notNull(),
+    groupName: text("group_name").notNull(),
+    unit: text("unit").notNull(),
+    whole: boolean("whole").notNull().default(false),
+    need: qty("need").notNull(),
+    todayAvg: qty("today_avg"),
+    tomorrowAvg: qty("tomorrow_avg"),
+    onHand: qty("on_hand"),
+    toMake: qty("to_make"),
+    made: boolean("made").notNull().default(false),
+    sortOrder: integer("sort_order").notNull().default(0),
+  },
+  (t) => [uniqueIndex("prep_sheet_lines_sheet_node_uq").on(t.sheetId, t.nodeKey)],
 );
 
 // ---------------------------------------------------------------------------
@@ -269,6 +433,16 @@ export const kitchenSettings = pgTable(
     hiddenFeatures: text("hidden_features").array().notNull().default([]),
     /** Notification kinds turned off. Everything is on unless listed here. */
     mutedAlerts: text("muted_alerts").array().notNull().default([]),
+    /** When the prep count is taken: open (morning), after_lunch or close. */
+    prepCountAt: text("prep_count_at").notNull().default("open"),
+    /** The time prep has to last until the next day (label for the estimate). */
+    prepCoverUntil: text("prep_cover_until").notNull().default("14:00"),
+    /** Percent of a day's sales done by prepCoverUntil. */
+    prepCoverShare: smallint("prep_cover_share").notNull().default(60),
+    /** Extra percent added on top of the estimate. */
+    prepCushionPct: smallint("prep_cushion_pct").notNull().default(10),
+    /** Prep sheet items a manager took off the sheet (node keys such as "i:<id>"). Everything else shows. */
+    prepHidden: text("prep_hidden").array().notNull().default([]),
     updatedAt: updated(),
   },
   (t) => [uniqueIndex("kitchen_settings_loc_uq").on(t.locationId)],

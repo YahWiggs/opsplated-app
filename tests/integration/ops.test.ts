@@ -5,9 +5,7 @@ import { LocationContext, resolveLocationAccess } from "@/server/access";
 import { AppError } from "@/server/errors";
 import {
   approvedTimeOff,
-  copyPreviousWeek,
   decideRequest,
-  deleteShift,
   listBudgetItems,
   listCheckpoints,
   listRequests,
@@ -22,12 +20,12 @@ import {
   saveCheckpoint,
   savePrepChart,
   savePrepItem,
-  saveShift,
   shiftsForWeek,
   submitRequest,
   wasteBetween,
   withdrawRequest,
 } from "@/server/services/ops";
+import { copyWeek as copyPreviousWeek, deleteScheduleShift as deleteShift, saveScheduleShift as saveShift } from "@/server/services/schedule";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
 import { addDays } from "@/domain/sales/sales";
 import { createUser, freshDb } from "./setup";

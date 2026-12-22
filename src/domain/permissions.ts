@@ -116,7 +116,7 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
     title: "Kitchen",
     items: [
       { key: "kitchen:temps", label: "Temp logs: see them and take temps" },
-      { key: "kitchen:prep", label: "Prep chart: see it and mark prep done" },
+      { key: "kitchen:prep", label: "Prep sheet: create it, enter counts and mark prep made" },
       { key: "kitchen:checklists", label: "Checklists: see them and tick off tasks" },
       { key: "kitchen:schedule", label: "Schedule: see it and set their availability" },
       { key: "kitchen:requests", label: "Send time-off and shift-swap requests" },
