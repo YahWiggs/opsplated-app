@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { can } from "@/server/access";
+import { getStaffingNeeds, pastWeeks } from "@/server/services/autofill";
 import { locationToday } from "@/server/services/ops";
 import { canSeeSchedule, scheduleWeekData } from "@/server/services/schedule";
 import { isPickUp, requestsWaiting } from "@/server/services/shiftSwaps";
@@ -93,6 +94,7 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
     hours: n2(shiftHours(s.startTime, s.endTime, s.breakMinutes))!,
     color: colorOf(s.position),
     warnings: manage ? shiftWarnings(s, { weekShifts: shifts, staff, availability: avail, timeOff, weekday: dayOfWeek(s.shiftDate), overtimeAfter: settings.overtimeAfter }) : [],
+    auto: manage && s.autoFilled,
     upcoming: s.shiftDate >= today,
     swapPending: (() => {
       const r = data.swaps.find((x) => x.shiftId === s.id || x.tradeShiftId === s.id);
@@ -163,6 +165,7 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
     weekNote: data.week?.note ?? null,
     myName: roster.find((r) => sameName(r.name, user.name))?.name ?? user.name,
     rosterNames: roster.map((r) => r.name),
+    autoFill: manage && dates[6] >= today ? { hasNeeds: (await getStaffingNeeds(db, ctx)).some((n) => n.counts.some((c) => c > 0)), weeks: await pastWeeks(db, ctx, weekStart) } : null,
   };
   return <WeekBoard data={board} />;
 }

@@ -14,6 +14,7 @@ export default async function ScheduleLayout({ children, params }: LayoutProps<"
     see && { href: "/day", label: "Day" },
     { href: "/requests", label: "Requests", count: waiting.asked + waiting.toApprove },
     (manage || can(ctx, "labor:read")) && { href: "/employees", label: "Employees" },
+    manage && { href: "/staffing", label: "Staffing" },
     manage && { href: "/settings", label: "Setup" },
   ].filter((t): t is { href: string; label: string; count?: number } => !!t);
   return (

@@ -14,6 +14,8 @@ export interface BoardShift {
   warnings: { tone: "bad" | "warn"; text: string }[];
   /** A pending swap or pick-up request on this shift. */
   swapPending: string | null;
+  /** Placed by auto-fill and not changed since. */
+  auto: boolean;
   /** Still ahead, so it can be swapped. */
   upcoming: boolean;
 }
@@ -94,4 +96,6 @@ export interface BoardData {
   weekNote: string | null;
   myName: string;
   rosterNames: string[];
+  /** Null when auto-fill isn't on offer: the week is over, or this login can't write the schedule. */
+  autoFill: { hasNeeds: boolean; weeks: { weekStart: string; shifts: number }[] } | null;
 }

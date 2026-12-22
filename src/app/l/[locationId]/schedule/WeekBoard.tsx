@@ -3,7 +3,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition, type DragEvent } from "react";
 import { DAY_NOTE_LABEL, shortRange } from "@/domain/schedule";
+import type { AutoFillReport, AutoFillSource } from "@/server/services/autofill";
+import { AutoFillModal, AutoFillSummary } from "./AutoFill";
 import {
+  autoFillWeekAction,
   clearWeekAction,
   copyWeekAction,
   deleteDayNoteAction,
@@ -15,6 +18,7 @@ import {
   saveShiftAction,
   saveWeekNoteAction,
   setSalesEstimateAction,
+  undoAutoFillAction,
   type ScheduleResult,
 } from "./actions";
 import type { BoardData, BoardNote, BoardShift } from "./boardTypes";
@@ -40,6 +44,8 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
   const [weekNote, setWeekNote] = useState(d.weekNote ?? "");
   const [salesEdit, setSalesEdit] = useState<{ date: string; value: string } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [filling, setFilling] = useState(false);
+  const [draft, setDraft] = useState<{ week: string; report: AutoFillReport } | null>(null);
 
   const act = (fn: () => Promise<ScheduleResult>, after?: () => void) =>
     start(async () => {
@@ -47,6 +53,16 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
       setToast(r);
       if (r?.ok) after?.();
     });
+
+  const autoFill = (source: AutoFillSource) =>
+    start(async () => {
+      const r = await autoFillWeekAction(d.locationId, d.weekStart, source);
+      setFilling(false);
+      const report = r?.ok && "report" in r ? r.report : undefined;
+      setToast(report ? null : r);
+      setDraft(report ? { week: d.weekStart, report } : null);
+    });
+  const autoCount = d.shifts.filter((s) => s.auto).length;
 
   const shiftsFor = (name: string | null, date: string) =>
     d.shifts.filter((s) => (name === null ? !s.employeeName : s.employeeName?.toLowerCase() === name.toLowerCase()) && s.shiftDate === date && (!filter || (s.position ?? "").toLowerCase() === filter.toLowerCase()));
@@ -126,6 +142,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
           >
             <span className="chip-time">{shortRange(s.startTime, s.endTime)}</span>
             {(s.position || s.breakMinutes > 0) && <span className="chip-pos">{[s.position, s.breakMinutes > 0 ? `${s.breakMinutes}m break` : null].filter(Boolean).join(" · ")}</span>}
+            {s.auto && <span className="chip-auto no-print">auto-filled</span>}
             {s.notes && <span className="chip-note">💬 {s.notes}</span>}
             {s.warnings.map((w, i) => <span key={i} className={`chip-flag ${w.tone}`}>⚠ {w.text}</span>)}
             {s.swapPending && <span className="chip-flag warn">⇄ {s.swapPending}</span>}
@@ -186,6 +203,8 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
             </button>
           )}
           {d.published && <button type="button" className="btn small secondary" disabled={pending} onClick={() => act(() => publishWeekAction(d.locationId, d.weekStart, false))}>Take down</button>}
+          {d.autoFill && <button type="button" className={`btn small${d.shifts.length ? " secondary" : ""}`} disabled={pending} onClick={() => setFilling(true)}>Auto-fill</button>}
+          {autoCount > 0 && !d.published && <button type="button" className="btn small secondary" disabled={pending} onClick={() => act(() => undoAutoFillAction(d.locationId, d.weekStart), () => setDraft(null))} title="Removes the shifts auto-fill added. Shifts you entered or changed stay.">Undo auto-fill ({autoCount})</button>}
           {d.shifts.length === 0 && <button type="button" className="btn small secondary" disabled={pending} onClick={() => act(() => copyWeekAction(d.locationId, d.weekStart))}>Copy last week</button>}
           <button type="button" className="btn small secondary" onClick={() => newShift("", d.days[0].date, null)}>+ Open shift</button>
           <button type="button" className="btn small secondary" onClick={() => setNote({ id: null, noteDate: d.days.find((x) => x.isToday)?.date ?? d.days[0].date, kind: "note", title: "", details: "", atTime: "", headcount: "" })}>+ Day note</button>
@@ -204,6 +223,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
       )}
 
       {toast && <p className={`notice ${toast.ok ? "ok" : "bad"} no-print`} role="status">{toast.message}</p>}
+      {draft && draft.week === d.weekStart && <AutoFillSummary report={draft.report} data={d} onClose={() => setDraft(null)} />}
 
       {editingWeekNote ? (
         <div className="card stack no-print" style={{ gap: 8 }}>
@@ -435,6 +455,15 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
         </>
       )}
 
+      {filling && (
+        <AutoFillModal
+          data={d}
+          pending={pending}
+          onClose={() => setFilling(false)}
+          onRun={autoFill}
+          onTakeDown={() => act(() => publishWeekAction(d.locationId, d.weekStart, false))}
+        />
+      )}
       {shift && (
         <ShiftModal
           draft={shift}
