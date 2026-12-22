@@ -127,7 +127,9 @@ function withRule(n: SheetNode, rule: RuleRow | undefined, book: Awaited<ReturnT
       : { ...n };
   const dayShare = rule.coverUntil ? D(rule.coverShare ?? 100).div(100) : null;
   const max = rule.maxNeed ? D(rule.maxNeed) : null;
-  if (dayShare || max || fixed) out.rule = { dayShare, max, fixed };
+  const min = rule.minNeed ? D(rule.minNeed) : null;
+  const minWeekend = rule.minNeedWeekend ? D(rule.minNeedWeekend) : null;
+  if (dayShare || max || fixed || min || minWeekend) out.rule = { dayShare, max, fixed, min, minWeekend };
   return out;
 }
 
@@ -143,6 +145,8 @@ export interface PrepRuleView {
   packUnit: string | null;
   packLabel: string | null;
   maxNeed: string | null;
+  minNeed: string | null;
+  minNeedWeekend: string | null;
   fixedNeed: string | null;
   shelfLifeHours: number | null;
   /** A pack is set but can't be converted to the item's unit. */
@@ -173,6 +177,8 @@ export async function prepItemRuleList(db: DbOrTx, ctx: LocationContext): Promis
       packUnit: r?.packUnit ?? null,
       packLabel: r?.packLabel ?? null,
       maxNeed: r?.maxNeed ? D(r.maxNeed).toString() : null,
+      minNeed: r?.minNeed ? D(r.minNeed).toString() : null,
+      minNeedWeekend: r?.minNeedWeekend ? D(r.minNeedWeekend).toString() : null,
       fixedNeed: r?.fixedNeed ? D(r.fixedNeed).toString() : null,
       shelfLifeHours: r?.shelfLifeHours ?? null,
       packProblem: !!r?.packQuantity && !packPerUnit(n, r, book),
@@ -188,6 +194,9 @@ export interface PrepRuleInput {
   packUnit: string;
   packLabel: string;
   maxNeed: string;
+  /** Optional, so older forms still save. */
+  minNeed?: string;
+  minNeedWeekend?: string;
   fixedNeed: string;
   shelfLifeHours: string;
 }
@@ -205,6 +214,7 @@ export async function prepRuleNotes(db: DbOrTx, ctx: LocationContext) {
   for (const [k, r] of rules) {
     const parts = [
       r.fixedNeed ? "Same amount every day" : r.coverUntil === "day" ? "Today only" : r.coverUntil ? `Until ${clock(r.coverUntil)}, then make fresh` : null,
+      r.minNeed || r.minNeedWeekend ? `at least ${[r.minNeed && `${D(r.minNeed).toString()} weekdays`, r.minNeedWeekend && `${D(r.minNeedWeekend).toString()} weekends`].filter(Boolean).join(", ")}` : null,
       r.maxNeed ? `max ${D(r.maxNeed).toString()}` : null,
       r.shelfLifeHours ? `${r.shelfLifeHours} hr shelf life` : null,
     ].filter(Boolean);
@@ -234,6 +244,9 @@ export async function savePrepItemRule(db: Db, ctx: LocationContext, nodeKey: st
   const packLabel = input.packLabel.trim().slice(0, 20) || null;
   const maxNeed = amount(input.maxNeed, "the most to have", { min: 0 });
   const fixedNeed = amount(input.fixedNeed, "the fixed amount", { min: 0 });
+  const minNeed = fixedNeed ? null : amount(input.minNeed ?? "", "the weekday minimum", { min: 0 });
+  const minNeedWeekend = fixedNeed ? null : amount(input.minNeedWeekend ?? "", "the weekend minimum", { min: 0 });
+  for (const m of [minNeed, minNeedWeekend]) if (m && maxNeed && D(m).gt(maxNeed)) throw new AppError("bad_request", "A minimum can't be more than the most to have.");
   const shelf = amount(input.shelfLifeHours, "the shelf life", { min: 0 });
   if (shelf && (!D(shelf).isInteger() || D(shelf).gt(720))) throw new AppError("bad_request", "Shelf life is whole hours, up to 720.");
   const values = {
@@ -243,6 +256,8 @@ export async function savePrepItemRule(db: Db, ctx: LocationContext, nodeKey: st
     packUnit: packQuantity ? packUnit : null,
     packLabel: packQuantity || fixedNeed ? packLabel : null,
     maxNeed,
+    minNeed,
+    minNeedWeekend,
     fixedNeed,
     shelfLifeHours: shelf ? Number(shelf) : null,
   };

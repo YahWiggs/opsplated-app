@@ -22,7 +22,7 @@ let owner: LocationContext;
 let cook: LocationContext;
 let today: string;
 const ids: Record<string, string> = {};
-const blank = { cover: "", coverShare: "", packQuantity: "", packUnit: "", packLabel: "", maxNeed: "", fixedNeed: "", shelfLifeHours: "" };
+const blank = { cover: "", coverShare: "", packQuantity: "", packUnit: "", packLabel: "", maxNeed: "", minNeed: "", minNeedWeekend: "", fixedNeed: "", shelfLifeHours: "" };
 
 async function expectAppError(p: Promise<unknown>, code: string) {
   try {
@@ -121,5 +121,15 @@ describe("prep item rules", () => {
     // 20 + 10 × 0.6 = 26 × 1.1 = 28.6 → 29.
     expect(Number(after.lines.find((l) => l.name === "Sandwich bun")!.need)).toBe(29);
     expect((await prepItemRuleList(db, owner)).find((r) => r.key === `i:${ids.bun}`)!.fixedNeed).toBeNull();
+
+    // Minimums: the sheet calls for at least the weekday or weekend minimum, or the estimate if higher.
+    const weekend = [0, 6].includes(dayOfWeek(today));
+    await expectAppError(savePrepItemRule(db, owner, `i:${ids.bun}`, { ...blank, minNeed: "40", maxNeed: "30" }), "bad_request");
+    await savePrepItemRule(db, owner, `i:${ids.bun}`, { ...blank, minNeed: "40", minNeedWeekend: "50" });
+    const bunNeed = async () => Number((await getPrepSheet(db, owner, today))!.lines.find((l) => l.name === "Sandwich bun")!.need);
+    expect(await bunNeed()).toBe(weekend ? 50 : 40);
+    expect((await prepRuleNotes(db, owner)).get(`i:${ids.bun}`)).toBe("at least 40 weekdays, 50 weekends");
+    await savePrepItemRule(db, owner, `i:${ids.bun}`, { ...blank, minNeed: "10", minNeedWeekend: "10" });
+    expect(await bunNeed()).toBe(29);
   });
 });
