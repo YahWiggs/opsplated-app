@@ -85,3 +85,12 @@ export async function getSessionUser() {
   const session = await getAuth().api.getSession({ headers: await headers() });
   return session?.user ?? null;
 }
+
+/** For public pages, which must render even if the database is unreachable. */
+export async function isSignedIn(): Promise<boolean> {
+  try {
+    return Boolean(await getSessionUser());
+  } catch {
+    return false;
+  }
+}

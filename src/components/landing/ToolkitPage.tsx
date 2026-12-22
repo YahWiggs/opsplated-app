@@ -1,12 +1,11 @@
 "use client";
 /* eslint-disable @next/next/no-img-element -- small static previews; plain <img> keeps them simple */
+import Link from "next/link";
 import { useRef } from "react";
 import { Calculators } from "./Calculators";
-import s from "./landing.module.css";
-
-export const CHECKOUT_URL = "https://5629064316175.gumroad.com/l/sgsoi";
-export const LAUNCH_PRICE = "$29.99";
-export const REGULAR_PRICE = "$49.99";
+import { SiteHeader } from "./SiteHeader";
+import { CHECKOUT_URL, LAUNCH_PRICE, REGULAR_PRICE } from "./toolkitOffer";
+import s from "./toolkit.module.css";
 
 const PREVIEWS = [
   ["home", 718, "Start Here tab with a row of six live numbers and colored cards linking to each tool", "Start Here:", "a live snapshot of your numbers, then a card for every tool."],
@@ -111,7 +110,8 @@ const FAQ: [string, string][] = [
   ["What's the difference between the Toolkit and the app?", "The Toolkit is a set of Excel files you buy once and keep. The OpsPlated app runs online, so your whole team can log in from any phone, and it reads your invoices, sales and payroll files for you."],
 ];
 
-export function ToolkitTab({ onSeeApp }: { onSeeApp: () => void }) {
+/** The Excel Toolkit sales page. The home page is about the app and links here. */
+export function ToolkitPage({ signedIn, showPricing }: { signedIn: boolean; showPricing: boolean }) {
   const gallery = useRef<HTMLDivElement>(null);
   const slide = (dir: number) => {
     const g = gallery.current;
@@ -120,8 +120,9 @@ export function ToolkitTab({ onSeeApp }: { onSeeApp: () => void }) {
   };
 
   return (
-    <>
+    <div className={s.page}>
       <div className={s.opener}>
+        <SiteHeader signedIn={signedIn} showPricing={showPricing} />
         <div className={s.wrap}>
           <header className={s.hero}>
             <h1>Your restaurant is busy. Find out where the money goes.</h1>
@@ -140,15 +141,14 @@ export function ToolkitTab({ onSeeApp }: { onSeeApp: () => void }) {
             <p className={s.fine}>One payment. Instant download. Nothing you type below leaves your device.</p>
           </header>
 
-          <button type="button" className={s.appTeaser} onClick={onSeeApp}>
-            <span className={s.newBadge}>New</span>
+          <Link className={s.appTeaser} href="/">
             <span>
               <b>OpsPlated is now an app too.</b> Your team can log temps, counts and checklists from any phone.
             </span>
             <span className={s.arrow} aria-hidden="true">
               See the app →
             </span>
-          </button>
+          </Link>
 
           <section id="tools" aria-labelledby="tools-h" className={s.toolsSection}>
             <h2 id="tools-h" className={s.h2sm}>
@@ -264,9 +264,9 @@ export function ToolkitTab({ onSeeApp }: { onSeeApp: () => void }) {
           <h2 id="app-h">Want it online instead? The OpsPlated app is here.</h2>
           <p>The same kind of tools, online and on any phone, with logins for your team. It reads your invoices, sales and payroll files, so the numbers fill in for you.</p>
           <div>
-            <button type="button" className={s.btn} onClick={onSeeApp}>
+            <Link className={s.btn} href="/">
               See the app
-            </button>
+            </Link>
           </div>
         </section>
 
@@ -306,6 +306,18 @@ export function ToolkitTab({ onSeeApp }: { onSeeApp: () => void }) {
           Get the Toolkit
         </a>
       </div>
-    </>
+
+      <footer className={s.footer}>
+        <div className={s.wrap}>
+          <p>The calculators on this page run in your browser. Nothing you type in them is sent anywhere or saved.</p>
+          <p>
+            Sample numbers are illustrative only and are not benchmarks or promises of results. OpsPlated is a management aid,
+            not legal, tax, accounting or payroll advice. Food safety, labor and scheduling rules vary by location. OpsPlated is
+            not affiliated with any restaurant brand.
+          </p>
+          <p>© OpsPlated</p>
+        </div>
+      </footer>
+    </div>
   );
 }
