@@ -190,6 +190,13 @@
       "when": 1797921611658,
       "tag": "0027_prep_rule_minimums",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1797922935030,
+      "tag": "0028_no_overtime_rate",
+      "breakpoints": true
     }
   ]
 }

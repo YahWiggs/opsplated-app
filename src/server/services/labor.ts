@@ -1,12 +1,13 @@
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import type { Db, DbOrTx } from "@/db/client";
 import { documents, laborEntries, laborReports, locations, salesPeriods, staffMembers } from "@/db/schema";
 import { checkUpload, safeFileName } from "@/domain/files";
 import { documentHash } from "@/domain/invoices/duplicates";
 import { normalizeDate } from "@/domain/invoices/tabularExtractor";
-import { KNOWN_LABOR_HEADERS, LaborEntryDraft, laborTotals, parseLaborRows } from "@/domain/labor/laborImport";
+import { KNOWN_LABOR_HEADERS, LaborEntryDraft, laborTotals, mapLaborHeaders, overtimePremium, parseLaborRows } from "@/domain/labor/laborImport";
 import { D, parseAmount, percentOf, ZERO } from "@/domain/money";
+import { overtimeRateFor } from "@/domain/schedule";
 import { daysBetweenInclusive, missingDates } from "@/domain/sales/sales";
 import { parseCsvTable, parseXlsxTable } from "@/domain/spreadsheets";
 import { audit, LocationContext, requirePermission } from "../access";
@@ -152,11 +153,16 @@ async function insertEntries(tx: DbOrTx, ctx: LocationContext, reportId: string,
 
 /**
  * Work out pay for labor rows that have hours but no pay in the file, from each person's
- * pay rate on the staff list (overtime at 1.5×). Rows whose pay came from the file are never
- * touched. Runs for the whole location, so a changed rate updates every report that uses it,
+ * pay rate on the staff list (overtime at 1.5×, or the regular rate when the location has "No
+ * overtime rate" on). Rows whose pay came from the file keep it, except that the same setting
+ * takes their extra overtime pay out, and puts it back when it is turned off. Runs for the whole location, so a changed rate updates every report that uses it,
  * then refreshes the totals of reports still in use.
  */
 export async function recalcPayFromRates(tx: DbOrTx, ctx: LocationContext) {
+  // The lock keeps a labor file from being priced on the old setting while the setting changes.
+  const [loc] = await tx.select({ noOvertimeRate: locations.noOvertimeRate }).from(locations).where(eq(locations.id, ctx.locationId)).for("share");
+  const noOvertimeRate = loc?.noOvertimeRate ?? false;
+  const overtimeRate = overtimeRateFor(noOvertimeRate);
   const staff = await tx
     .select({ id: staffMembers.id, name: staffMembers.name, rate: staffMembers.hourlyRate })
     .from(staffMembers)
@@ -170,7 +176,7 @@ export async function recalcPayFromRates(tx: DbOrTx, ctx: LocationContext) {
         .update(laborEntries)
         .set({
           hourlyRate: s.rate,
-          totalPay: sql`round(${laborEntries.regularHours} * ${s.rate}::numeric + ${laborEntries.overtimeHours} * ${s.rate}::numeric * 1.5, 2)`,
+          totalPay: sql`round(${laborEntries.regularHours} * ${s.rate}::numeric + ${laborEntries.overtimeHours} * ${s.rate}::numeric * ${overtimeRate}::numeric, 2)`,
           payFromRate: true,
         })
         .where(and(base, who));
@@ -178,10 +184,29 @@ export async function recalcPayFromRates(tx: DbOrTx, ctx: LocationContext) {
       await tx.update(laborEntries).set({ hourlyRate: null, totalPay: null, payFromRate: false }).where(and(base, who, eq(laborEntries.payFromRate, true)));
     }
   }
+  await applyOvertimePremium(tx, and(eq(laborEntries.organizationId, ctx.organizationId), eq(laborEntries.locationId, ctx.locationId), inUse, eq(laborEntries.payFromRate, false))!, noOvertimeRate);
   await tx
     .update(laborReports)
     .set({ totalPay: sql`(select coalesce(sum(${laborEntries.totalPay}), 0) from ${laborEntries} where ${laborEntries.reportId} = ${laborReports.id})` })
     .where(and(eq(laborReports.organizationId, ctx.organizationId), eq(laborReports.locationId, ctx.locationId), inArray(laborReports.status, ["needs_review", "approved"])));
+}
+
+/** Take extra overtime pay out of pay that came from a file, or put it back. Safe to run again. */
+async function applyOvertimePremium(tx: DbOrTx, fromFile: SQL, remove: boolean) {
+  if (remove) {
+    const unknown = await tx
+      .select()
+      .from(laborEntries)
+      .where(and(fromFile, isNull(laborEntries.overtimePremium), isNotNull(laborEntries.totalPay), gt(laborEntries.overtimeHours, "0")));
+    for (const e of unknown) {
+      const raw = (e.raw ?? {}) as Record<string, string>;
+      await tx.update(laborEntries).set({ overtimePremium: overtimePremium(raw, mapLaborHeaders(Object.keys(raw)), e).toString() }).where(eq(laborEntries.id, e.id));
+    }
+  }
+  await tx
+    .update(laborEntries)
+    .set({ totalPay: remove ? sql`${laborEntries.totalPay} - ${laborEntries.overtimePremium}` : sql`${laborEntries.totalPay} + ${laborEntries.overtimePremium}`, premiumRemoved: remove })
+    .where(and(fromFile, eq(laborEntries.premiumRemoved, !remove), gt(laborEntries.overtimePremium, "0")));
 }
 
 /**
@@ -296,7 +321,9 @@ export async function getLaborReport(db: DbOrTx, ctx: LocationContext, reportId:
     }));
   const sales = await salesForRange(db, ctx, report.startDate, report.endDate);
   const laborCost = D(report.totalPay).plus(report.employerTaxes);
+  const [loc] = await db.select({ noOvertimeRate: locations.noOvertimeRate }).from(locations).where(eq(locations.id, ctx.locationId));
   return {
+    noOvertimeRate: loc?.noOvertimeRate ?? false,
     report,
     entries,
     employees,
@@ -427,7 +454,7 @@ export async function deleteLaborReport(db: Db, storage: Storage, ctx: LocationC
 /** Approved labor reports with labor % against sales for the same dates, newest first. */
 export async function laborSummary(db: DbOrTx, ctx: LocationContext, opts: { limit?: number } = {}) {
   requirePermission(ctx, "labor:read");
-  const [loc] = await db.select({ target: locations.laborTargetPercent }).from(locations).where(eq(locations.id, ctx.locationId));
+  const [loc] = await db.select({ target: locations.laborTargetPercent, noOvertimeRate: locations.noOvertimeRate }).from(locations).where(eq(locations.id, ctx.locationId));
   const reports = await db
     .select()
     .from(laborReports)
@@ -457,7 +484,7 @@ export async function laborSummary(db: DbOrTx, ctx: LocationContext, opts: { lim
           : null,
     });
   }
-  return { target: loc?.target ?? null, rows };
+  return { target: loc?.target ?? null, noOvertimeRate: loc?.noOvertimeRate ?? false, rows };
 }
 
 /** Hours per staff member from approved labor rows inside [from, to], for tip splitting. */

@@ -77,6 +77,8 @@ export const locations = pgTable(
     currency: text("currency").notNull().default("USD"),
     foodTargetPercent: numeric("food_target_percent", { precision: 6, scale: 3 }),
     laborTargetPercent: numeric("labor_target_percent", { precision: 6, scale: 3 }),
+    /** Pay hours past the overtime limit at the regular rate instead of 1.5x, everywhere labor is costed. */
+    noOvertimeRate: boolean("no_overtime_rate").notNull().default(false),
     /** Spend categories counted as food purchases. */
     cogsCategories: text("cogs_categories").array().notNull().default(sql`ARRAY['food']::text[]`),
     reconcileTolerance: money("reconcile_tolerance").notNull().default("0.02"),

@@ -4,6 +4,7 @@ import type { DbOrTx } from "@/db/client";
 import {
   DAY_NOTE_KINDS,
   employeeRequests,
+  locations,
   scheduleDayNotes,
   scheduleSettings,
   scheduleShifts,
@@ -16,7 +17,7 @@ import {
 } from "@/db/schema";
 import { startOfWeek } from "@/domain/calendar";
 import { parseAmount } from "@/domain/money";
-import { DEFAULT_POSITIONS, DEFAULT_PRESETS } from "@/domain/schedule";
+import { DEFAULT_POSITIONS, DEFAULT_PRESETS, overtimeRateFor } from "@/domain/schedule";
 import { addDays } from "@/domain/sales/sales";
 import { audit, can, canAny, LocationContext, requireAnyPermission, requirePermission } from "../access";
 import { AppError } from "../errors";
@@ -38,11 +39,14 @@ export const canWriteSchedule = (ctx: LocationContext) => can(ctx, "ops:manage")
 
 export async function getScheduleSettings(db: DbOrTx, ctx: LocationContext) {
   const [row] = await db.select().from(scheduleSettings).where(eq(scheduleSettings.locationId, ctx.locationId));
+  const [loc] = await db.select({ noOvertimeRate: locations.noOvertimeRate }).from(locations).where(eq(locations.id, ctx.locationId));
   return {
     positions: (row?.positions?.length ? row.positions : DEFAULT_POSITIONS) as SchedulePosition[],
     presets: (row?.presets?.length ? row.presets : DEFAULT_PRESETS) as ShiftPreset[],
     laborTargetPct: row?.laborTargetPct ?? null,
     overtimeAfter: row?.overtimeAfter ?? "40",
+    /** 1.5, or 1 when the store settings say "No overtime rate". */
+    overtimeRate: overtimeRateFor(loc?.noOvertimeRate ?? false),
     dayStart: row?.dayStart ?? "06:00",
     dayEnd: row?.dayEnd ?? "23:00",
   };

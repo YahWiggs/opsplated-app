@@ -290,7 +290,7 @@ export function parseLaborRows(
     }
     if (totalPay === null && rate !== null) {
       totalPay = regular.times(rate).plus(overtime.times(rate).times("1.5")).plus(otherPay ?? ZERO).toDecimalPlaces(2);
-      warnings.push(overtime.gt(0) ? "Pay worked out from hours × rate, with overtime at 1.5×." : "Pay worked out from hours × rate.");
+      warnings.push(overtime.gt(0) ? "Pay worked out from hours × rate, with overtime at 1.5× (or the regular rate, if No overtime rate is on in Settings)." : "Pay worked out from hours × rate.");
     }
 
     if (rowErrors.length) {
@@ -327,6 +327,37 @@ export function parseLaborRows(
   const startDate = entries.length ? entries.reduce((m, e) => (e.startDate < m ? e.startDate : m), entries[0].startDate) : null;
   const endDate = entries.length ? entries.reduce((m, e) => (e.endDate > m ? e.endDate : m), entries[0].endDate) : null;
   return { entries, errors, warnings: fileWarnings, startDate, endDate };
+}
+
+/**
+ * How much of a row's pay from the file is extra pay for overtime: what the overtime hours were
+ * paid above the regular rate. Zero when the file doesn't show it (for example, only a total and
+ * no rate), so pay is never lowered on a guess.
+ */
+export function overtimePremium(
+  row: Record<string, string>,
+  map: ReturnType<typeof mapLaborHeaders>,
+  e: { regularHours: Decimal.Value; overtimeHours: Decimal.Value; hourlyRate: Decimal.Value | null; totalPay: Decimal.Value | null },
+): Decimal {
+  const regular = D(e.regularHours);
+  const overtime = D(e.overtimeHours);
+  if (e.totalPay === null || overtime.lte(0)) return ZERO;
+  const total = D(e.totalPay);
+  const amount = (f: LaborField) => (map[f] ? parseAmount((row[map[f]!] ?? "").trim()) : null);
+  const near = (a: Decimal, b: Decimal) => a.minus(b).abs().lte("0.05");
+  const regPay = amount("regular_pay");
+  const otPay = amount("overtime_pay");
+  let rate = e.hourlyRate === null ? null : D(e.hourlyRate);
+  // Someone with two jobs can have one printed rate but regular pay from both: use what they averaged.
+  if (regPay && regular.gt(0) && (rate === null || !near(regular.times(rate), regPay))) rate = regPay.div(regular);
+  if (rate === null) return ZERO;
+  let premium = ZERO;
+  if (otPay) premium = otPay.minus(overtime.times(rate));
+  else {
+    const at15 = regular.plus(overtime.times("1.5")).times(rate);
+    if (near(total, at15) || near(total, at15.plus(amount("other_pay") ?? ZERO))) premium = overtime.times(rate).times("0.5");
+  }
+  return premium.gt(0) && premium.lte(total) ? premium.toDecimalPlaces(2) : ZERO;
 }
 
 export function laborTotals(entries: Pick<LaborEntryDraft, "regularHours" | "overtimeHours" | "totalPay" | "employerTaxes">[]) {

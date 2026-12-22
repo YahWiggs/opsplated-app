@@ -247,7 +247,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
 
           <div className="cards sched-stats">
             <div className="card stat"><div className="label">Scheduled hours</div><div className="value">{hrs(d.totals.hours)}</div><div className="note">{d.shifts.length - d.totals.openShifts} shifts{d.totals.openShifts ? ` · ${d.totals.openShifts} open` : ""}</div></div>
-            {d.showPay && <div className="card stat"><div className="label">Labor cost</div><div className="value">{money(d.totals.cost)}</div><div className="note">wages incl. overtime at 1.5x</div></div>}
+            {d.showPay && <div className="card stat"><div className="label">Labor cost</div><div className="value">{money(d.totals.cost)}</div><div className="note">{d.overtimeRate === 1 ? "wages, overtime at the regular rate" : `wages incl. overtime at ${d.overtimeRate}x`}</div></div>}
             {d.totals.sales !== null && <div className="card stat"><div className="label">Sales</div><div className="value">{money(d.totals.sales)}</div><div className="note">actual, or forecast from past weeks</div></div>}
             {d.showPay && d.totals.laborPct !== null && (
               <div className="card stat"><div className="label">Labor %</div><div className={`value tone-${pctTone(d.totals.laborPct)}`}>{d.totals.laborPct.toFixed(1)}%</div><div className="note">{target !== null ? `target ${target}%` : "set a target in Setup"}</div></div>

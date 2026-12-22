@@ -59,6 +59,8 @@ export interface BoardPerson {
 }
 
 export interface BoardData {
+  /** Overtime pay as a multiple of the regular rate. */
+  overtimeRate: number;
   locationId: string;
   weekStart: string;
   prevWeek: string;

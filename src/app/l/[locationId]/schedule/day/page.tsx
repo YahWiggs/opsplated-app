@@ -46,7 +46,7 @@ export default async function DayView({ params, searchParams }: PageProps<"/l/[l
   const peak = Math.max(1, ...slots.map((s) => s.count));
   const colorOf = (p: string | null) => settings.positions.find((x) => p && x.name.toLowerCase() === p.toLowerCase())?.color ?? "#5b7083";
   const staff: StaffLike[] = data.roster.map((r) => ({ name: r.name, hourlyRate: r.hourlyRate, jobs: r.jobs, minHoursWeek: r.minHoursWeek, maxHoursWeek: r.maxHoursWeek, maxDaysWeek: r.maxDaysWeek }));
-  const cost = showPay ? costByDay(data.shifts, staff, settings.overtimeAfter).get(date)?.cost ?? null : null;
+  const cost = showPay ? costByDay(data.shifts, staff, settings.overtimeAfter, settings.overtimeRate).get(date)?.cost ?? null : null;
   const f = data.forecast.find((x) => x.date === date);
   const sales = f?.actual ?? f?.forecast?.toFixed(2) ?? null;
   const pct = laborPct(cost, sales);

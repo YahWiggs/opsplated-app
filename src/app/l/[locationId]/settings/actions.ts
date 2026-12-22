@@ -18,6 +18,7 @@ export async function saveSettingsAction(locationId: string, _prev: string | nul
       cogsCategories: form.getAll("cogsCategories"),
       feeAllocation: form.get("feeAllocation"),
       reconcileTolerance: form.get("reconcileTolerance"),
+      noOvertimeRate: form.has("noOvertimeRate"),
     });
   } catch (e) {
     if (e instanceof z.ZodError) return "Check: " + e.issues.map((i) => i.path.join(".")).join(", ");
