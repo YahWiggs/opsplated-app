@@ -61,7 +61,7 @@ export function AppNav({ locationId, locations, access: a, billing }: Props) {
         <Link href="/app" style={{ textDecoration: "none" }}><Logo size={30} /></Link>
         {switcher}
       </header>
-      <nav className="bottomnav" aria-label="Main">
+      <nav className="phonenav" aria-label="Main">
         <Link href={base} aria-current={current(base, true)}>{a.overview ? "Overview" : "Home"}</Link>
         {a.temps && <Link href={`${base}/kitchen/temps`} aria-current={current(`${base}/kitchen/temps`)}>Temps</Link>}
         {a.schedule && <Link href={`${base}/schedule`} aria-current={current(`${base}/schedule`)}>Schedule</Link>}

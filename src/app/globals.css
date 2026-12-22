@@ -75,16 +75,19 @@ input.cell.num { text-align: right; }
 .side select { background: var(--teal-deep); color: #fff; border-color: #2d3d61; }
 .side form button { background: none; border: 0; color: #b5c2dc; cursor: pointer; font: 600 14px var(--body); padding: 8px 12px; }
 .main { padding: 28px clamp(16px, 3vw, 40px) 100px; min-width: 0; }
-.bottomnav { display: none; }
+.phonenav { display: none; }
 @media (max-width: 860px) {
-  .shell { grid-template-columns: 1fr; }
+  .shell { display: block; }
   .side { display: none; }
   .main { padding: 16px 14px 96px; }
   .topbar { display: flex; }
-  .bottomnav { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: var(--teal-deep); padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px)); }
-  .bottomnav a { color: #cfd8ea; text-decoration: none; text-align: center; font: 600 13px/1.2 var(--body); padding: 8px 2px; border-radius: 6px; }
-  .bottomnav a[aria-current="page"] { color: #fff; background: rgba(245, 184, 61, .18); }
+  /* The menu sits at the top on phones: Safari's own toolbar covers the bottom edge and takes the taps there. */
+  .phonenav { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; position: sticky; top: 0; z-index: 20; background: var(--teal-deep); padding: 4px; }
+  .phonenav a { display: grid; place-items: center; min-height: 44px; color: #cfd8ea; text-decoration: none; text-align: center; font: 600 13px/1.2 var(--body); padding: 4px 2px; border-radius: 6px; }
+  .phonenav a[aria-current="page"] { color: #fff; background: rgba(245, 184, 61, .18); }
 }
+.savebar { position: sticky; bottom: 72px; background: var(--bg); padding: 8px 0; }
+@media (max-width: 860px) { .savebar { bottom: 0; padding-bottom: calc(44px + env(safe-area-inset-bottom, 0px)); } }
 .topbar { display: none; background: var(--teal); color: #fff; padding: 12px 14px; align-items: center; justify-content: space-between; gap: 10px; }
 .topbar select { max-width: 50vw; background: var(--teal-deep); color: #fff; border-color: #2d3d61; min-height: 36px; }
 
@@ -150,7 +153,7 @@ td.temp-cell.missing { color: var(--muted); font-weight: 500; }
 .round-tabs a[aria-current="page"] { background: var(--teal); color: #fff; border-color: var(--teal); }
 .round-tabs a .small { font-weight: 500; }
 @media print {
-  .side, .topbar, .bottomnav, .no-print { display: none !important; }
+  .side, .topbar, .phonenav, .no-print { display: none !important; }
   .shell { display: block; }
   .main { padding: 0; }
 }
