@@ -75,6 +75,8 @@ input.cell.num { text-align: right; }
 .side select { background: var(--teal-deep); color: #fff; border-color: #2d3d61; }
 .side form button { background: none; border: 0; color: #b5c2dc; cursor: pointer; font: 600 14px var(--body); padding: 8px 12px; }
 .main { padding: 28px clamp(16px, 3vw, 40px) 100px; min-width: 0; }
+.topbar { display: none; background: var(--teal); color: #fff; padding: 12px 14px; align-items: center; justify-content: space-between; gap: 10px; }
+.topbar select { max-width: 50vw; background: var(--teal-deep); color: #fff; border-color: #2d3d61; min-height: 36px; }
 .phonenav { display: none; }
 @media (max-width: 860px) {
   .shell { display: block; }
@@ -88,8 +90,6 @@ input.cell.num { text-align: right; }
 }
 .savebar { position: sticky; bottom: 72px; background: var(--bg); padding: 8px 0; }
 @media (max-width: 860px) { .savebar { bottom: 0; padding-bottom: calc(44px + env(safe-area-inset-bottom, 0px)); } }
-.topbar { display: none; background: var(--teal); color: #fff; padding: 12px 14px; align-items: center; justify-content: space-between; gap: 10px; }
-.topbar select { max-width: 50vw; background: var(--teal-deep); color: #fff; border-color: #2d3d61; min-height: 36px; }
 
 /* Cards and tables */
 .card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 18px; }
