@@ -25,7 +25,8 @@ const h = (d: Decimal) => `${Number(d.toFixed(2))} h`;
 function Difference({ d }: { d: Decimal | null }) {
   if (d === null) return <span className="muted">—</span>;
   const n = Number(d.toFixed(2));
-  return <span className={n > 0 ? "tone-warn" : n < 0 ? "tone-bad" : "tone-ok"}>{n > 0 ? "+" : ""}{n} h</span>;
+  // A few minutes either way isn't worth a color.
+  return <span className={n >= 0.1 ? "tone-warn" : n <= -0.1 ? "tone-bad" : ""}>{n > 0 ? "+" : ""}{n} h</span>;
 }
 
 const Flags = ({ day }: { day: HoursDay }) => (
@@ -90,7 +91,7 @@ export default async function Hours({ params, searchParams }: PageProps<"/l/[loc
     if (!canEdit || !p.staffId || day.date > today) return null;
     const save = (id: string | null) => saveTimeEntryAction.bind(null, locationId, id, p.staffId!);
     return (
-      <span className="row" style={{ gap: 6 }}>
+      <span className="row" style={{ gap: 6, marginTop: 6 }}>
         {day.entries.map((e) => (
           <EntryForm
             key={`${e.id}-${e.updatedAt.getTime()}`}
@@ -131,24 +132,23 @@ export default async function Hours({ params, searchParams }: PageProps<"/l/[loc
       {one ? (
         <>
           {everyone && <p className="small"><Link href={link(weekStart)}>← Everyone</Link></p>}
-          <div className="cards">
+          <div className="cards sched-stats">
             <div className="card stat"><div className="label">Scheduled</div><div className="value">{h(one.scheduled)}</div></div>
             <div className="card stat"><div className="label">Worked</div><div className="value">{h(one.worked)}</div></div>
             <div className="card stat"><div className="label">Difference</div><div className="value"><Difference d={one.difference} /></div><div className="note">finished days only</div></div>
           </div>
           <div className="tablewrap">
             <table>
-              <thead><tr><th>Day</th><th>Scheduled</th><th>Clocked</th><th className="num">Worked</th><th className="num">Difference</th><th>Notes</th>{canEdit && <th />}</tr></thead>
+              <thead><tr><th>Day</th><th>Scheduled</th><th>Clocked</th><th className="num">Worked</th><th className="num">Difference</th><th>Notes</th></tr></thead>
               <tbody>
                 {one.days.map((d) => (
                   <tr key={d.date}>
                     <td><strong>{DOW[dayOfWeek(d.date)]}</strong> {shortDate(d.date)}</td>
                     <td><Planned day={d} /></td>
-                    <td><Clocked day={d} timezone={timezone} /></td>
+                    <td><Clocked day={d} timezone={timezone} />{editButtons(one, d)}</td>
                     <td className="num">{d.entries.length ? h(d.worked) : ""}</td>
                     <td className="num"><Difference d={d.difference} /></td>
                     <td><Flags day={d} /></td>
-                    {canEdit && <td>{editButtons(one, d)}</td>}
                   </tr>
                 ))}
               </tbody>
@@ -164,14 +164,11 @@ export default async function Hours({ params, searchParams }: PageProps<"/l/[loc
               {todays.length === 0 ? <div className="card muted">Nobody is scheduled or clocked in today.</div> : (
                 <div className="tablewrap">
                   <table>
-                    <thead><tr><th>Name</th><th>Scheduled</th><th>Clocked</th><th>Notes</th>{canEdit && <th />}</tr></thead>
+                    <thead><tr><th>Name</th>{canEdit && <th>Clock</th>}<th>Scheduled</th><th>Clocked</th><th>Notes</th></tr></thead>
                     <tbody>
                       {todays.map(({ p, day }) => (
                         <tr key={p.staffId ?? p.name}>
                           <td>{p.staffId ? <Link href={link(weekStart, p.staffId)}><strong>{p.name}</strong></Link> : <strong>{p.name}</strong>}</td>
-                          <td><Planned day={day} /></td>
-                          <td><Clocked day={day} timezone={timezone} /></td>
-                          <td><Flags day={day} /></td>
                           {canEdit && (
                             <td>
                               {p.staffId && p.active ? (
@@ -179,6 +176,9 @@ export default async function Hours({ params, searchParams }: PageProps<"/l/[loc
                               ) : <span className="small muted">{p.staffId ? "Inactive" : "Not on the employee list"}</span>}
                             </td>
                           )}
+                          <td><Planned day={day} /></td>
+                          <td><Clocked day={day} timezone={timezone} /></td>
+                          <td><Flags day={day} /></td>
                         </tr>
                       ))}
                     </tbody>
@@ -187,7 +187,7 @@ export default async function Hours({ params, searchParams }: PageProps<"/l/[loc
               )}
               {canEdit && (
                 <details className="card">
-                  <summary>Clock in someone who isn&apos;t listed</summary>
+                  <summary style={{ color: "inherit" }}>Clock in someone who isn&apos;t listed</summary>
                   <ActionForm action={clockInSomeoneAction.bind(null, locationId)} submitLabel="Clock in" className="stack" resetOnSuccess>
                     <label className="field">Employee
                       <select name="staffId" required defaultValue="">

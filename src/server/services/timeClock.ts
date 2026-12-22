@@ -234,8 +234,8 @@ export interface HoursPerson {
   active: boolean;
   scheduled: Decimal;
   worked: Decimal;
-  /** Over finished days only, so a week in progress doesn't look short. */
-  difference: Decimal;
+  /** Over finished days only, so a week in progress doesn't look short. Null when no day is finished. */
+  difference: Decimal | null;
   toFix: number;
   days: HoursDay[];
 }
@@ -271,7 +271,7 @@ export async function hoursWeek(db: DbOrTx, ctx: LocationContext, weekStart: str
       };
     });
     const total = (f: (d: HoursDay) => Decimal | null) => days.reduce((t, d) => t.plus(f(d) ?? 0), ZERO);
-    return { ...p, days, scheduled: total((d) => d.scheduled), worked: total((d) => d.worked), difference: total((d) => d.difference), toFix: days.filter((d) => d.needsFix).length };
+    return { ...p, days, scheduled: total((d) => d.scheduled), worked: total((d) => d.worked), difference: days.some((d) => d.difference) ? total((d) => d.difference) : null, toFix: days.filter((d) => d.needsFix).length };
   });
   return { since, me, timezone: loc.timezone, today: businessDate(now, loc.timezone, loc.businessDayCutoff), people: out };
 }

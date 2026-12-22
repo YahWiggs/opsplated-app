@@ -114,7 +114,7 @@ describe("missed clock-outs", () => {
     const [m] = await missedClockOuts(db, owner, now);
     expect(m).toMatchObject({ name: "Casey Crew", workDate: "2026-12-08" });
     let p = await person(owner, "Casey Crew", now);
-    expect([p.toFix, p.worked.toNumber()]).toEqual([1, 4]);
+    expect([p.toFix, p.worked.toNumber(), p.difference]).toEqual([1, 4, null]);
 
     await expectAppError(saveTimeEntry(db, casey, m.id, typed(caseyId, "2026-12-08", "08:00", "16:00"), now), "forbidden");
     await expectAppError(saveTimeEntry(db, owner, m.id, typed(caseyId, "2026-12-08", "08:00", ""), now), "bad_request");
