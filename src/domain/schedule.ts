@@ -89,12 +89,26 @@ export function overlaps(a: { startTime: string; endTime: string }, b: { startTi
   return as < be && bs < ae;
 }
 
+/** Overtime pay as a multiple of the regular rate. */
+export const OVERTIME_RATE = 1.5;
+
+/** The multiple a location pays, given its "No overtime rate" setting. */
+export const overtimeRateFor = (noOvertimeRate: boolean) => (noOvertimeRate ? 1 : OVERTIME_RATE);
+
+/** Staff with every pay rate raised by the employer's payroll taxes, so anything costed from them includes the taxes. */
+export function withPayrollTax<T extends StaffLike>(staff: T[], payrollTaxPercent: Decimal.Value): T[] {
+  const factor = D(payrollTaxPercent).div(100).plus(1);
+  if (factor.eq(1)) return staff;
+  const up = (rate: string | null) => (rate === null || rate === "" ? rate : D(rate).times(factor).toString());
+  return staff.map((s) => ({ ...s, hourlyRate: up(s.hourlyRate), jobs: s.jobs.map((j) => ({ ...j, rate: up(j.rate) })) }));
+}
+
 export interface PersonWeek {
   name: string;
   hours: Decimal;
   regularHours: Decimal;
   overtimeHours: Decimal;
-  /** Wages with overtime at 1.5x. Null when a shift has no known rate. */
+  /** Wages including overtime. Null when a shift has no known rate. */
   cost: Decimal | null;
   days: number;
   missingRate: boolean;
@@ -102,9 +116,9 @@ export interface PersonWeek {
 
 /**
  * Hours and wages per person for one week. Overtime starts once the week's hours pass
- * `overtimeAfter`, counted in shift order, and is paid at 1.5x that shift's rate.
+ * `overtimeAfter`, counted in shift order, and is paid at `overtimeRate` times that shift's rate.
  */
-export function weekByPerson(shifts: ShiftLike[], staff: StaffLike[], overtimeAfter: Decimal.Value = 40): Map<string, PersonWeek> {
+export function weekByPerson(shifts: ShiftLike[], staff: StaffLike[], overtimeAfter: Decimal.Value = 40, overtimeRate: Decimal.Value = OVERTIME_RATE): Map<string, PersonWeek> {
   const out = new Map<string, PersonWeek>();
   const limit = D(overtimeAfter);
   const sorted = [...shifts].filter((s) => s.employeeName).sort((a, b) => (a.shiftDate + a.startTime < b.shiftDate + b.startTime ? -1 : 1));
@@ -131,7 +145,7 @@ export function weekByPerson(shifts: ShiftLike[], staff: StaffLike[], overtimeAf
       w.missingRate = true;
       w.cost = null;
     } else if (w.cost !== null) {
-      w.cost = w.cost.plus(reg.times(rate)).plus(ot.times(rate).times(1.5));
+      w.cost = w.cost.plus(reg.times(rate)).plus(ot.times(rate).times(overtimeRate));
     }
     w.days = days.get(k)!.size;
   }
@@ -139,7 +153,7 @@ export function weekByPerson(shifts: ShiftLike[], staff: StaffLike[], overtimeAf
 }
 
 /** Wages for one day's shifts, using each person's week so overtime lands on the right day. */
-export function costByDay(shifts: ShiftLike[], staff: StaffLike[], overtimeAfter: Decimal.Value = 40): Map<string, { cost: Decimal; missing: number }> {
+export function costByDay(shifts: ShiftLike[], staff: StaffLike[], overtimeAfter: Decimal.Value = 40, overtimeRate: Decimal.Value = OVERTIME_RATE): Map<string, { cost: Decimal; missing: number }> {
   const out = new Map<string, { cost: Decimal; missing: number }>();
   const limit = D(overtimeAfter);
   const used = new Map<string, Decimal>();
@@ -153,7 +167,7 @@ export function costByDay(shifts: ShiftLike[], staff: StaffLike[], overtimeAfter
     used.set(k, before.plus(reg));
     const rate = rateFor(staff.find((p) => key(p.name) === k), s.position);
     if (rate === null) d.missing += 1;
-    else d.cost = d.cost.plus(reg.times(rate)).plus(h.minus(reg).times(rate).times(1.5));
+    else d.cost = d.cost.plus(reg.times(rate)).plus(h.minus(reg).times(rate).times(overtimeRate));
     out.set(s.shiftDate, d);
   }
   return out;

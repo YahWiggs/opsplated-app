@@ -17,9 +17,8 @@ function range(a: string, b: string) {
 export default async function LaborReport({ params }: PageProps<"/l/[locationId]/labor/[reportId]">) {
   const { locationId, reportId } = await params;
   const { ctx, db } = await requireLocationCtx(locationId, "labor:read");
-  const { report, entries, employees, conflicts, sales, laborPercent } = await getLaborReport(db, ctx, reportId);
+  const { report, entries, employees, conflicts, sales, laborPercent, noOvertimeRate, taxes, laborCost } = await getLaborReport(db, ctx, reportId);
   const warnings = report.warnings ?? [];
-  const cost = Number(report.totalPay) + Number(report.employerTaxes);
   const canManage = can(ctx, "labor:manage");
   const editRates = canManage && (report.status === "needs_review" || report.status === "approved");
   const noRate = employees.filter((e) => e.missingPay > 0);
@@ -41,7 +40,7 @@ export default async function LaborReport({ params }: PageProps<"/l/[locationId]
       </div>
 
       <div className="cards">
-        <div className="card stat"><div className="label">Labor cost</div><div className="value">{usd(String(cost))}</div><div className="note">{usd(report.totalPay)} wages{Number(report.employerTaxes) > 0 && ` + ${usd(report.employerTaxes)} employer taxes`}</div></div>
+        <div className="card stat"><div className="label">Labor cost</div><div className="value">{usd(laborCost)}</div><div className="note">{usd(report.totalPay)} wages{Number(taxes) > 0 && ` + ${usd(taxes)} employer taxes`}</div></div>
         <div className="card stat"><div className="label">Hours</div><div className="value">{Number(report.totalHours).toFixed(2)}</div><div className="note">{employees.length} people</div></div>
         <div className="card stat">
           <div className="label">Labor % of net sales</div>
@@ -66,7 +65,7 @@ export default async function LaborReport({ params }: PageProps<"/l/[locationId]
       {noRate.length > 0 && (
         <div className="notice warn">
           <b>{noRate.length === 1 ? `${noRate[0].name} has` : `${noRate.length} people have`} no pay rate, so their hours add no labor cost yet.</b>{" "}
-          {editRates ? "Enter an hourly rate below. Pay is worked out as hours × rate, with overtime at 1.5×, and the rate is saved on the staff list for next time." : "A manager can add their pay rates."}
+          {editRates ? `Enter an hourly rate below. Pay is worked out as hours × rate, with overtime at ${noOvertimeRate ? "the regular rate" : "1.5×"}, and the rate is saved on the staff list for next time.` : "A manager can add their pay rates."}
         </div>
       )}
 

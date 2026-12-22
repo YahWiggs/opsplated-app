@@ -7,6 +7,7 @@ import { D, Decimal, ZERO } from "@/domain/money";
 import { allocateSales, averageCheck, overlapDays } from "@/domain/sales/allocate";
 import { addDays, daysBetweenInclusive } from "@/domain/sales/sales";
 import { LocationContext, requirePermission } from "../access";
+import { closedDays } from "./closures";
 import { ESTIMATE_WARNING, PENDING_STATUSES, SerializedMetric } from "./reports";
 import { resolvePosNames } from "./recipes";
 
@@ -102,6 +103,8 @@ export async function overviewKpis(db: DbOrTx, ctx: LocationContext, opts: { now
     .where(and(eq(invoices.locationId, ctx.locationId), eq(invoices.organizationId, ctx.organizationId), inArray(invoices.status, [...PENDING_STATUSES])))
     .groupBy(invoices.deliveryDate);
 
+  const closed = [...(await closedDays(db, ctx, from, yesterday)).keys()];
+
   const foodPurchases = (s: string, e: string) =>
     postings.filter((p) => p.date >= s && p.date <= e && categories.includes(p.category)).reduce((t, p) => t.plus(p.amount), ZERO);
   const pendingIn = (s: string, e: string) => pending.filter((p) => p.date && p.date >= s && p.date <= e).reduce((t, p) => t + p.n, 0);
@@ -109,7 +112,7 @@ export async function overviewKpis(db: DbOrTx, ctx: LocationContext, opts: { now
   function windowKpis(s: string, e: string): WindowKpis {
     const a = allocateSales(periods, s, e);
     const days = daysBetweenInclusive(s, e);
-    const missing = days - a.coveredDays.size;
+    const missing = days - a.coveredDays.size - closed.filter((d) => d >= s && d <= e && !a.coveredDays.has(d)).length;
     const purchases = foodPurchases(s, e);
     const pendingInvoices = pendingIn(s, e);
     let ratio = purchasingRatio({

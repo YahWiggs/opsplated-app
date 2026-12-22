@@ -1,4 +1,5 @@
 import { dayOfWeek } from "../calendar";
+import type { PrepDays } from "../closures";
 import { D, Decimal, DecimalInput, ZERO } from "../money";
 import { addDays } from "../sales/sales";
 import { amountInYieldUnits, ItemSaleRow, MenuItemDef, ModifierDef, RecipeBook, versionOn } from "./recipes";
@@ -152,6 +153,14 @@ export function coverShares(s: CoverSettings): { today: Decimal; tomorrow: Decim
   return { today, tomorrow: share };
 }
 
+const everyDayOpen = (prepDate: string): PrepDays => ({ open: true, next: addDays(prepDate, 1) });
+
+/** Drop the share of any day the store is closed. `next` says whether the next day still counts. */
+function onOpenDays(s: { today: Decimal; tomorrow: Decimal }, days: PrepDays) {
+  const next = days.open && days.next !== null;
+  return { today: days.open ? s.today : ZERO, tomorrow: next ? s.tomorrow : ZERO, next };
+}
+
 /** The past dates (newest first) with the same weekday as `target`, within the history window before `prepDate`. */
 export function sameWeekdays(target: string, prepDate: string, weeks = HISTORY_WEEKS): string[] {
   const dow = dayOfWeek(target);
@@ -187,16 +196,16 @@ function dayAverage(key: string, perUnit: Decimal, dates: string[], usage: Map<s
  * same weekday (for the prep day and for the next day), weighted by the share of each day
  * the prep covers, plus the cushion. Rounded up to 0.1, or to a whole number for pieces.
  */
-export function estimatePrep(conv: SourceConversion, prepDate: string, usage: Map<string, NodeUsage>, settings: CoverSettings): PrepEstimate {
+export function estimatePrep(conv: SourceConversion, prepDate: string, usage: Map<string, NodeUsage>, settings: CoverSettings, days: PrepDays = everyDayOpen(prepDate)): PrepEstimate {
   const empty = { average: null, days: 0 };
   if (!conv) return { need: null, today: empty, tomorrow: empty, error: null };
   if (!conv.ok) return { need: null, today: empty, tomorrow: empty, error: conv.error };
-  const shares = coverShares(settings);
+  const shares = onOpenDays(coverShares(settings), days);
   const today = dayAverage(conv.key, conv.perUnit, sameWeekdays(prepDate, prepDate), usage);
-  const tomorrow = dayAverage(conv.key, conv.perUnit, sameWeekdays(addDays(prepDate, 1), prepDate), usage);
+  const tomorrow = days.next ? dayAverage(conv.key, conv.perUnit, sameWeekdays(days.next, prepDate), usage) : empty;
   const needToday = shares.today.gt(0);
-  if ((needToday && today.average === null) || tomorrow.average === null) return { need: null, today, tomorrow, error: null };
-  const raw = (needToday ? today.average!.times(shares.today) : ZERO).plus(tomorrow.average.times(shares.tomorrow)).times(D(100).plus(settings.cushionPct).div(100));
+  if ((needToday && today.average === null) || (shares.next && tomorrow.average === null)) return { need: null, today, tomorrow, error: null };
+  const raw = (needToday ? today.average!.times(shares.today) : ZERO).plus((tomorrow.average ?? ZERO).times(shares.tomorrow)).times(D(100).plus(settings.cushionPct).div(100));
   const need = conv.whole ? raw.ceil() : raw.times(10).ceil().div(10);
   return { need, today, tomorrow, error: null };
 }
@@ -268,11 +277,14 @@ export interface SheetLine {
  * The need for every node on a prep day, in its count unit: enough to last until the
  * cover time the next day, from the last six of the same weekdays, plus the cushion.
  * Nodes with no history get a need of zero (they stay on the sheet; a blank count skips them).
+ * When the store is closed for all of what the prep covers, every need is zero, even with a
+ * minimum or a fixed amount.
  */
-export function buildPrepSheet(nodes: SheetNode[], prepDate: string, usage: Map<string, NodeUsage>, settings: CoverSettings): { lines: SheetLine[]; todayDays: number; tomorrowDays: number } {
+export function buildPrepSheet(nodes: SheetNode[], prepDate: string, usage: Map<string, NodeUsage>, settings: CoverSettings, days: PrepDays = everyDayOpen(prepDate)): { lines: SheetLine[]; todayDays: number; tomorrowDays: number } {
   const shares = coverShares(settings);
+  const nothingToCover = !days.open || (settings.countAt === "close" && days.next === null);
   const todayDates = sameWeekdays(prepDate, prepDate).filter((d) => usage.has(d));
-  const tomorrowDates = sameWeekdays(addDays(prepDate, 1), prepDate).filter((d) => usage.has(d));
+  const tomorrowDates = days.next ? sameWeekdays(days.next, prepDate).filter((d) => usage.has(d)) : [];
   const avg = (key: string, dates: string[], perUnit: Decimal) =>
     dates.length ? dates.reduce((s, d) => s.plus(usage.get(d)!.get(key) ?? ZERO), ZERO).div(dates.length).div(perUnit) : null;
   const cushion = D(100).plus(settings.cushionPct).div(100);
@@ -281,13 +293,13 @@ export function buildPrepSheet(nodes: SheetNode[], prepDate: string, usage: Map<
   const lines = nodes.map((n) => {
     const t = avg(n.key, todayDates, n.perUnit);
     const m = avg(n.key, tomorrowDates, n.perUnit);
-    const sh = n.rule?.dayShare ? dayOnlyShares(settings, n.rule.dayShare) : shares;
+    const sh = onOpenDays(n.rule?.dayShare ? dayOnlyShares(settings, n.rule.dayShare) : shares, days);
     const raw = (sh.today.gt(0) ? (t ?? ZERO).times(sh.today) : ZERO).plus((m ?? ZERO).times(sh.tomorrow)).times(cushion);
     const rounded = n.whole ? raw.ceil() : raw.times(10).ceil().div(10);
     const min = weekend ? (n.rule?.minWeekend ?? n.rule?.min) : n.rule?.min;
     const floored = min ? Decimal.max(rounded, min) : rounded;
     const capped = n.rule?.max ? Decimal.min(floored, n.rule.max) : floored;
-    const need = n.rule?.fixed ?? capped;
+    const need = nothingToCover ? ZERO : (n.rule?.fixed ?? capped);
     return { key: n.key, name: n.name, group: n.group, unit: n.unit, need, todayAvg: t, tomorrowAvg: m };
   });
   return { lines, todayDays: todayDates.length, tomorrowDays: tomorrowDates.length };

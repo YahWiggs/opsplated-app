@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { displayName, laborTotals, mapLaborHeaders, parseClock, parseLaborRows } from "@/domain/labor/laborImport";
+import { displayName, laborTotals, mapLaborHeaders, overtimePremium, parseClock, parseLaborRows } from "@/domain/labor/laborImport";
 import { splitTips, TipSplitError } from "@/domain/labor/tips";
 
 // All names and amounts are SYNTHETIC.
@@ -134,5 +134,22 @@ describe("splitTips", () => {
     expect(() => splitTips("10.005", "even", [{ staffId: "a" }])).toThrow(TipSplitError);
     expect(() => splitTips("10", "even", [])).toThrow(TipSplitError);
     expect(() => splitTips("10", "even", [{ staffId: "a" }, { staffId: "a" }])).toThrow(TipSplitError);
+  });
+});
+
+describe("overtimePremium", () => {
+  const premium = (row: Record<string, string>, regularHours: string, overtimeHours: string, hourlyRate: string | null, totalPay: string | null) =>
+    overtimePremium(row, mapLaborHeaders(Object.keys(row)), { regularHours, overtimeHours, hourlyRate, totalPay }).toString();
+
+  it("is what overtime hours were paid above the regular rate", () => {
+    expect(premium({ "Regular Pay": "400", "Overtime Pay": "75" }, "40", "5", "10", "475")).toBe("25");
+    expect(premium({ "Regular Pay": "400", "Overtime Pay": "75" }, "40", "5", null, "475")).toBe("25");
+    expect(premium({ "Hourly Rate": "10", "Total Pay": "475" }, "40", "5", "10", "475")).toBe("25");
+  });
+
+  it("is zero without overtime, when overtime was already paid at the regular rate, or when the file does not say", () => {
+    expect(premium({ "Total Pay": "400" }, "40", "0", "10", "400")).toBe("0");
+    expect(premium({ "Total Pay": "450" }, "40", "5", "10", "450")).toBe("0");
+    expect(premium({ "Total Pay": "475" }, "40", "5", null, "475")).toBe("0");
   });
 });

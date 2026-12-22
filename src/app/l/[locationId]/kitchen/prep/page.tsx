@@ -4,6 +4,9 @@ import { Fragment } from "react";
 import { can } from "@/server/access";
 import { getKitchenSettings, locationToday } from "@/server/services/ops";
 import { getPrepSheet, prepRuleNotes } from "@/server/services/prepSheets";
+import { closedReason } from "@/domain/closures";
+import { dayOfWeek } from "@/domain/calendar";
+import { prepDaysFor } from "@/server/services/closures";
 import { salesForecast } from "@/server/services/kitchen";
 import { requireLocationCtx } from "@/server/session";
 import { shortDate, usd } from "@/lib/format";
@@ -27,7 +30,7 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
   const { locationId } = await params;
   const sp = await searchParams;
   const { ctx, db } = await requireLocationCtx(locationId, ["kitchen:prep", "ops:manage"]);
-  const { today } = await locationToday(db, ctx);
+  const { loc, today } = await locationToday(db, ctx);
   const tomorrow = addDays(today, 1);
   const date = typeof sp.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(sp.date) && sp.date <= tomorrow ? sp.date : today;
   const editing = sp.edit === "1";
@@ -37,15 +40,18 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
   const [found, settings, [forecast], notes] = await Promise.all([getPrepSheet(db, ctx, date), getKitchenSettings(db, ctx), salesForecast(db, ctx, date, 1), prepRuleNotes(db, ctx)]);
   const dow = new Date(`${date}T12:00:00Z`).getUTCDay();
   const day = DAY[dow];
-  const nextDay = DAY[(dow + 1) % 7];
+  // A sheet keeps the days it was worked out for; sheets from before closed days existed cover the next day.
+  const days = found ? (found.sheet.settings.days ?? { open: true, next: addDays(date, 1) }) : await prepDaysFor(db, ctx, date);
+  const nextDay = DAY[dayOfWeek(days.next ?? addDays(date, 1))];
   const base = `/l/${locationId}/kitchen`;
   const prepSettings = found?.sheet.settings ?? settings.prep;
-  const coverLabel = `${clock(prepSettings.coverUntil)} ${nextDay}`;
+  const coverLabel = days.next ? `${clock(prepSettings.coverUntil)} ${nextDay}` : "you close";
+  const closedText = days.open ? null : `Closed today${closedReason(loc, date) ? ` (${closedReason(loc, date)})` : ""}, so no prep is needed. If you're opening, set a sales estimate for ${day} on the schedule${found ? ", then press Refresh estimates" : ""}.`;
 
   const lines: SheetLine[] = (found?.lines ?? []).map((l) => {
     const t = one(l.todayAvg);
     const m = one(l.tomorrowAvg);
-    const parts = [prepSettings.countAt !== "close" && t && t !== "0" ? `${t} on ${day}s` : null, m && m !== "0" ? `${m} on ${nextDay}s` : null].filter(Boolean);
+    const parts = [days.open && prepSettings.countAt !== "close" && t && t !== "0" ? `${t} on ${day}s` : null, m && m !== "0" ? `${m} on ${nextDay}s` : null].filter(Boolean);
     return {
       id: l.id,
       name: l.name,
@@ -123,6 +129,8 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
           Pick your <Link href={`${base}/prep/items`}>everyday items</Link> once, and every new prep sheet starts with just those. Until then it lists everything.
         </div>
       )}
+
+      {closedText && <div className="notice info">{closedText}</div>}
 
       {!found ? (
         <div className="card stack">
