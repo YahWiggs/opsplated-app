@@ -30,7 +30,7 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
   const showPay = can(ctx, "labor:read");
   const dates = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
 
-  const staff: StaffLike[] = roster.map((r) => ({ name: r.name, hourlyRate: r.hourlyRate, jobs: r.jobs, minHoursWeek: r.minHoursWeek, maxHoursWeek: r.maxHoursWeek, maxDaysWeek: r.maxDaysWeek }));
+  const staff: StaffLike[] = roster.map((r) => ({ name: r.name, hourlyRate: r.hourlyRate, weeklySalary: r.weeklySalary, hireDate: r.hireDate, jobs: r.jobs, minHoursWeek: r.minHoursWeek, maxHoursWeek: r.maxHoursWeek, maxDaysWeek: r.maxDaysWeek }));
   const colorOf = (position: string | null) => settings.positions.find((p) => position && p.name.toLowerCase() === position.toLowerCase())?.color ?? "#5b7083";
   const avail = data.availability.map((a) => ({ employeeName: a.employeeName, weekday: a.weekday, unavailable: a.unavailable, fromTime: a.fromTime, toTime: a.toTime }));
   const timeOff = data.timeOff.map((t) => ({ employeeName: t.employeeName, startDate: t.startDate, endDate: t.endDate, fromTime: t.fromTime, toTime: t.toTime, status: t.status }));
@@ -72,6 +72,7 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
       hours: n2(w?.hours ?? D(0))!,
       overtime: n2(w?.overtimeHours ?? D(0))!,
       cost: showPay ? n2(w ? w.cost : D(0)) : null,
+      salaried: showPay && !!r?.weeklySalary,
       minHours: r?.minHoursWeek ? Number(r.minHoursWeek) : null,
       maxHours: r?.maxHoursWeek ? Number(r.maxHoursWeek) : null,
       warnings: manage ? personWarnings(name, shifts, staff, settings.overtimeAfter) : [],

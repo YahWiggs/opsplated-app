@@ -122,6 +122,9 @@ export async function saveStaffAction(locationId: string, id: string | null, _p:
       maxHoursWeek: str(f, "maxHoursWeek"),
       maxDaysWeek: str(f, "maxDaysWeek"),
       notes: str(f, "notes"),
+      payType: f.has("payType") ? str(f, "payType") : undefined,
+      salaryAmount: str(f, "salaryAmount"),
+      salaryPeriod: str(f, "salaryPeriod"),
       hourlyRate: f.has("hourlyRate") ? str(f, "hourlyRate") : undefined,
       jobs: positions.map((position, i) => ({ position, rate: rates[i] ?? "" })),
     });

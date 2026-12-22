@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { costByDay, coverage, laborPct, overlaps, personWarnings, rateFor, shiftWarnings, timeOffHits, weekByPerson, type ShiftLike, type StaffLike } from "../schedule";
+import { costByDay, coverage, laborPct, overlaps, personWarnings, rateFor, shiftWarnings, timeOffHits, weekByPerson, weeklySalary, withPayrollTax, type ShiftLike, type StaffLike } from "../schedule";
 
-const amy: StaffLike = { name: "Amy", hourlyRate: "12", jobs: [{ position: "Baker", rate: "15" }], minHoursWeek: null, maxHoursWeek: "30", maxDaysWeek: 5 };
+const amy: StaffLike = { name: "Amy", hourlyRate: "12", weeklySalary: null, hireDate: null, jobs: [{ position: "Baker", rate: "15" }], minHoursWeek: null, maxHoursWeek: "30", maxDaysWeek: 5 };
 const shift = (id: string, date: string, start: string, end: string, extra: Partial<ShiftLike> = {}): ShiftLike => ({
   id,
   employeeName: "Amy",
@@ -50,6 +50,43 @@ describe("weekByPerson", () => {
     const byDay = costByDay(shifts, [amy]);
     expect(byDay.get("2026-12-21")!.cost.toString()).toBe("108");
     expect(byDay.get("2026-12-25")!.cost.toString()).toBe(String(4 * 12 + 5 * 18));
+  });
+});
+
+describe("salaried staff", () => {
+  const pat: StaffLike = { ...amy, name: "Pat", hourlyRate: "30", weeklySalary: "1000" };
+  const patShift = (date: string, end: string) => shift(`p${date}`, date, "08:00", end, { employeeName: "Pat", position: "Baker" });
+  const total = (m: ReturnType<typeof costByDay>) => [...m.values()].reduce((t, d) => t + Number(d.cost), 0);
+
+  it("turns a yearly or weekly salary into a weekly one", () => {
+    expect(weeklySalary("52000", "year")!.toString()).toBe("1000");
+    expect(weeklySalary("900", "week")!.toString()).toBe("900");
+    expect(weeklySalary(null, "year")).toBeNull();
+  });
+  it("costs the same for short, normal and overtime weeks", () => {
+    for (const days of [1, 5, 6]) {
+      const shifts = Array.from({ length: days }, (_, i) => patShift(`2026-12-2${i + 1}`, "18:00"));
+      const w = weekByPerson(shifts, [pat]).get("pat")!;
+      expect(w.hours.toString()).toBe(String(days * 10));
+      expect(w.cost!.toString()).toBe("1000");
+      expect(total(costByDay(shifts, [pat]))).toBeCloseTo(1000, 8);
+    }
+  });
+  it("shares the salary across days by hours", () => {
+    const byDay = costByDay([patShift("2026-12-21", "18:00"), patShift("2026-12-22", "14:00"), patShift("2026-12-23", "12:00")], [pat]);
+    expect([...byDay.values()].map((d) => d.cost.toString())).toEqual(["500", "300", "200"]);
+  });
+  it("still counts a salary with no shifts that week, once the week has a schedule", () => {
+    const shifts = [shift("1", "2026-12-21", "08:00", "18:00"), shift("2", "2026-12-22", "08:00", "18:00")];
+    expect(weekByPerson(shifts, [amy, pat]).get("pat")!.cost!.toString()).toBe("1000");
+    expect([...costByDay(shifts, [amy, pat]).values()].map((d) => d.cost.toString())).toEqual(["620", "620"]);
+    expect(costByDay([], [pat]).size).toBe(0);
+    expect(weekByPerson([], [pat]).size).toBe(0);
+    expect(total(costByDay(shifts, [amy, { ...pat, hireDate: "2027-01-04" }]))).toBe(240);
+  });
+  it("adds payroll tax to the salary", () => {
+    const shifts = [patShift("2026-12-21", "18:00")];
+    expect(total(costByDay(shifts, withPayrollTax([pat], 10)))).toBeCloseTo(1100, 8);
   });
 });
 
