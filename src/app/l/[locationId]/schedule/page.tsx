@@ -126,7 +126,7 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
   const totalSales = days.some((d) => d.sales !== null) ? days.reduce((t, d) => t + (d.sales ?? 0), 0) : null;
   const board: BoardData = {
     overtimeRate: settings.overtimeRate,
-    payrollTaxPercent: Number(settings.payrollTaxPercent),
+    payrollTaxPercent: showPay ? Number(settings.payrollTaxPercent) : 0,
     locationId,
     weekStart,
     prevWeek: addDays(weekStart, -7),
