@@ -18,7 +18,6 @@ let close: () => Promise<void>;
 let source: LocationContext;
 let store: LocationContext;
 let templateId: string;
-const DAY = 24 * 60 * 60 * 1000;
 
 const INGREDIENTS = `ingredient,category,base_unit,density_g_per_ml,each_weight_g,custom_units,item_number,pack
 Test bread,food,each,,,,TB-1,12 CT
