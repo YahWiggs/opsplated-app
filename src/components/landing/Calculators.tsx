@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import s from "./landing.module.css";
+import s from "./toolkit.module.css";
 
 const money0 = (v: number) => (v < 0 ? "-" : "") + "$" + Math.abs(v).toLocaleString("en-US", { maximumFractionDigits: 0 });
 const money2 = (v: number) =>

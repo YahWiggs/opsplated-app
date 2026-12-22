@@ -1,4 +1,4 @@
-/* Public home page: the Excel Toolkit sales page and the app tab. Uses the color tokens from globals.css. */
+/* The Excel Toolkit sales page. Uses the color tokens from globals.css. */
 .page { font-size: 17px; line-height: 1.55; background: var(--bg); }
 .page h1 { font-size: clamp(44px, 8vw, 84px); letter-spacing: -.01em; line-height: 1; text-wrap: balance; }
 .page h2 { font-size: clamp(34px, 5vw, 54px); line-height: 1; text-wrap: balance; }
@@ -11,42 +11,17 @@
 .btn { display: inline-flex; align-items: center; justify-content: center; background: var(--orange); color: var(--teal-deep); font: 700 18px/1 var(--body); padding: 16px 26px; border-radius: 6px; text-decoration: none; border: 0; cursor: pointer; text-align: center; }
 .btn:hover { background: #ffc95c; }
 .sm { font-size: 15px; padding: 11px 18px; }
-.ghost { background: transparent; color: #fff; box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .55); }
-.ghost:hover { background: rgba(255, 255, 255, .08); }
-.secondary { background: #fff; color: var(--teal); box-shadow: inset 0 0 0 1.5px var(--line); }
-.secondary:hover { background: #fff; box-shadow: inset 0 0 0 1.5px var(--teal); }
 .blockBtn { display: flex; width: 100%; margin-top: 16px; }
 .linkish { color: #dbe3f3; font-weight: 600; text-underline-offset: 4px; }
-.inlineLink { background: none; border: 0; padding: 0; font: inherit; color: #dbe3f3; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
-
-/* top bar and tabs */
-.topbar { background: var(--teal); color: #fff; border-bottom: 1px solid rgba(255, 255, 255, .08); }
-.bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 16px 0 12px; }
-.brand { font: 700 30px/1 var(--display); letter-spacing: .01em; display: flex; align-items: center; gap: 10px; color: #fff; text-decoration: none; }
-.brand b { font: inherit; }
-.brand span { color: var(--orange); }
-.logo { flex: none; border-radius: 50%; box-shadow: 0 0 0 2px rgba(245, 184, 61, .35); }
-.barActions { display: flex; align-items: center; gap: 18px; }
-.loginLink { color: #fff; font-weight: 700; text-decoration: none; padding: 8px 4px; }
-.loginLink:hover { text-decoration: underline; text-underline-offset: 4px; }
-
-.tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; max-width: 640px; padding-top: 6px; }
-.tab { display: grid; gap: 2px; text-align: left; background: transparent; color: #cfd8ea; border: 0; border-bottom: 4px solid transparent; padding: 12px 6px 12px; cursor: pointer; font-family: var(--body); }
-.tab:hover { color: #fff; }
-.tab[aria-selected="true"] { color: #fff; border-bottom-color: var(--orange); }
-.tabTitle { font: 700 24px/1.05 var(--display); display: flex; align-items: center; gap: 8px; }
-.tabSub { font-size: 13.5px; color: #a7b4cf; }
-.newBadge { font: 700 12px/1 var(--body); font-style: normal; text-transform: uppercase; letter-spacing: .06em; background: var(--orange); color: var(--teal-deep); padding: 4px 7px; border-radius: 4px; }
 
 /* dark opener */
 .opener { background: var(--teal); color: #fff; padding-bottom: 84px; }
 .hero { padding: 40px 0 40px; display: grid; gap: 22px; max-width: 900px; }
-.kicker { font: 700 15px/1 var(--body); text-transform: uppercase; letter-spacing: .1em; color: var(--orange); }
 .sub { font-size: 20px; color: #cfd8ea; max-width: 58ch; }
 .cta { display: flex; flex-wrap: wrap; gap: 12px 22px; align-items: center; margin-top: 6px; }
 .fine { font-size: 15px; color: #a7b4cf; }
 
-.appTeaser { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; background: rgba(245, 184, 61, .1); color: #fff; border: 1.5px solid rgba(245, 184, 61, .45); border-radius: 8px; padding: 14px 18px; font: 500 16px/1.4 var(--body); cursor: pointer; margin-bottom: 52px; }
+.appTeaser { display: flex; text-decoration: none; align-items: center; gap: 14px; width: 100%; text-align: left; background: rgba(245, 184, 61, .1); color: #fff; border: 1.5px solid rgba(245, 184, 61, .45); border-radius: 8px; padding: 14px 18px; font: 500 16px/1.4 var(--body); cursor: pointer; margin-bottom: 52px; }
 .appTeaser:hover { background: rgba(245, 184, 61, .18); }
 .appTeaser b { font-weight: 700; }
 .arrow { margin-left: auto; white-space: nowrap; font-weight: 700; color: var(--orange); }
@@ -149,31 +124,12 @@
 .faq summary { cursor: pointer; color: var(--ink); font-weight: 700; font-size: 18px; }
 .faq p { color: var(--muted); margin-top: 8px; max-width: 66ch; }
 
-/* app tab */
-.steps { list-style: none; margin: 0; padding: 0; counter-reset: s; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 24px; }
-.steps li { counter-increment: s; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 22px; }
-.steps li::before { content: counter(s); display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; background: var(--orange); color: var(--teal-deep); font: 700 22px/1 var(--display); margin-bottom: 12px; }
-.steps b { font-size: 18px; }
-.steps p { color: var(--muted); margin-top: 6px; }
-.compare { margin-top: 84px; }
-.compare h2 { margin-bottom: 24px; }
-.cmpGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 24px; }
-.cmpGrid > div { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 26px; display: grid; gap: 14px; align-content: start; justify-items: start; }
-.cmpGrid > div:last-child { border: 2px solid var(--orange); }
-.cmpGrid ul { margin: 0; padding-left: 20px; color: var(--muted); }
-.cmpGrid li { padding: 3px 0; }
-
 .footer { margin-top: 90px; padding: 30px 0 120px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13.5px; }
 .footer p + p { margin-top: 8px; }
 
 .sticky { display: none; }
 @media (max-width: 760px) {
   .page { font-size: 16px; }
-  .brand { font-size: 24px; gap: 8px; }
-  .logo { width: 36px; height: 36px; }
-  .barActions { gap: 12px; }
-  .tabTitle { font-size: 20px; }
-  .tabSub { font-size: 12px; }
   .appTeaser { flex-wrap: wrap; }
   .arrow { margin-left: 0; }
   .checkwrap { grid-template-columns: 1fr; gap: 34px; }
@@ -183,7 +139,5 @@
   .sticky b { font: 700 30px/1 var(--display); }
   .sticky small { display: block; font-size: 12px; color: #b5c2dc; }
 }
-@media (max-width: 420px) { .hideXs { display: none; } }
 @media (prefers-reduced-motion: reduce) { .stamp { animation: none; } }
 
-.price b { font: 700 44px/1 var(--display); color: var(--teal); }
