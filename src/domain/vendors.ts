@@ -15,7 +15,8 @@ export interface StandardVendor {
 }
 
 export const STANDARD_VENDORS: readonly StandardVendor[] = [
-  { name: "BJ's Wholesale Club", pattern: /^(bj s|bjs)( |$)|\bbj s wholesale\b|\bbjs wholesale\b/ },
+  // "BJ's" alone (or with a store number) or BJ's Wholesale; not "BJ's Restaurant & Brewhouse".
+  { name: "BJ's Wholesale Club", pattern: /^(bj s|bjs)( club)?( \d+)?$|\b(bj s|bjs) wholesale\b/ },
   { name: "Sam's Club", pattern: /\b(sam s|sams) ?club\b|\bsamsclub\b/ },
   { name: "Restaurant Depot", pattern: /\brestaurant ?depot\b/ },
   { name: "FoodServiceDirect", pattern: /\bfood ?service ?direct\b|\bfoodservicedirect\b/ },

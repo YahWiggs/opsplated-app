@@ -41,6 +41,8 @@ describe("matchStandardVendor", () => {
     ["JETRO / RESTAURANT DEPOT", "Restaurant Depot"],
     ["FoodServiceDirect.com", "FoodServiceDirect"],
     ["Food Service Direct Inc", "FoodServiceDirect"],
+    ["BJS 0123", "BJ's Wholesale Club"],
+    ["BJ's Restaurant & Brewhouse", null],
     ["Performance Foodservice Atlanta", null],
     ["C.H. Robinson", null],
     ["Sam's Seafood", null],

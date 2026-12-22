@@ -283,7 +283,7 @@ export default async function Overview({ params }: PageProps<"/l/[locationId]">)
         </section>
         <section className="card stack">
           <h3>Spend by vendor</h3>
-          {dash.vendorSpend.length === 0 ? <p className="muted">No approved invoices yet.</p> : (
+          {dash.vendorSpend.every((v) => Number(v.amount) === 0) ? <p className="muted">No approved invoices yet.</p> : (
             <table><tbody>{dash.vendorSpend.map((v) => <tr key={v.id}><td>{v.name}</td><td className="num">{usd(v.amount)}</td></tr>)}</tbody></table>
           )}
         </section>
