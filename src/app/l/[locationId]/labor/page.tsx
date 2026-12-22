@@ -19,7 +19,7 @@ export default async function Labor({ params }: PageProps<"/l/[locationId]/labor
   const { locationId } = await params;
   const { ctx, db } = await requireLocationCtx(locationId, "labor:read");
   const [summary, reports, staff] = await Promise.all([laborSummary(db, ctx), listLaborReports(db, ctx), listStaff(db, ctx)]);
-  const withRate = staff.filter((s) => s.hourlyRate !== null).length;
+  const withRate = staff.filter((s) => s.hourlyRate !== null || s.salaryAmount !== null).length;
   const canManage = can(ctx, "labor:manage");
   const target = summary.target ? Number(summary.target) : null;
   const latest = summary.rows[0];
@@ -95,16 +95,22 @@ export default async function Labor({ params }: PageProps<"/l/[locationId]/labor
       {canManage && staff.length > 0 && (
         <details className="card" open={withRate < staff.length}>
           <summary><b>Pay rates</b> <span className="muted small">({withRate} of {staff.length} set)</span></summary>
-          <p className="small muted">Some labor files, like a Labor Summary of shifts, have hours but no pay. Their wages are worked out from these rates: hours × rate, with overtime at {summary.noOvertimeRate ? "the regular rate" : "1.5×"}. Changing a rate updates every labor file that uses it. {summary.noOvertimeRate ? "Pay that comes from the file itself is kept, minus any extra overtime pay, because No overtime rate is on in Settings." : "Pay that comes from the file itself is never changed."}</p>
+          <p className="small muted">Some labor files, like a Labor Summary of shifts, have hours but no pay. Their wages are worked out from these rates: hours × rate, with overtime at {summary.noOvertimeRate ? "the regular rate" : "1.5×"}. People on salary cost their salary for the file&apos;s dates instead, whatever hours or pay the file shows. Changing a rate or salary updates every labor file that uses it. {summary.noOvertimeRate ? "Otherwise, pay that comes from the file itself is kept, minus any extra overtime pay, because No overtime rate is on in Settings." : "Otherwise, pay that comes from the file itself is never changed."}</p>
           <div className="tablewrap">
             <table>
-              <thead><tr><th>Name</th><th>Job</th><th className="num">Hourly rate</th></tr></thead>
+              <thead><tr><th>Name</th><th>Job</th><th className="num">Pay</th></tr></thead>
               <tbody>
                 {staff.map((s) => (
                   <tr key={s.id}>
                     <td>{s.name}</td>
                     <td className="muted">{s.jobTitle ?? ""}</td>
-                    <td className="num"><RateInput locationId={locationId} who={{ staffId: s.id }} rate={s.hourlyRate} label={`Hourly rate for ${s.name}`} /></td>
+                    <td className="num">
+                      {s.salaryAmount !== null ? (
+                        <Link href={`/l/${locationId}/schedule/employees/${s.id}`} title="Change their salary on their employee page">{usd(s.salaryAmount)}/{s.salaryPeriod === "year" ? "yr" : "wk"} salary</Link>
+                      ) : (
+                        <RateInput locationId={locationId} who={{ staffId: s.id }} rate={s.hourlyRate} label={`Hourly rate for ${s.name}`} />
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

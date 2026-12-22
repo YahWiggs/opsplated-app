@@ -70,7 +70,7 @@ describe("payroll tax", () => {
   });
 
   it("raises scheduled labor cost by the percent, position rates included", () => {
-    const staff = [{ name: "Amy", hourlyRate: "10", jobs: [{ position: "Baker", rate: "20" }], minHoursWeek: null, maxHoursWeek: null, maxDaysWeek: null }];
+    const staff = [{ name: "Amy", hourlyRate: "10", weeklySalary: null, hireDate: null, jobs: [{ position: "Baker", rate: "20" }], minHoursWeek: null, maxHoursWeek: null, maxDaysWeek: null }];
     const shift = (id: string, position: string | null) => ({ id, employeeName: "Amy", position, shiftDate: "2026-12-21", startTime: "08:00", endTime: "09:00", breakMinutes: 0 });
     const cost = (pct: string) => costByDay([shift("1", null), shift("2", "Baker")], withPayrollTax(staff, pct)).get("2026-12-21")!.cost.toNumber();
     expect(cost("0")).toBe(30);

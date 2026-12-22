@@ -208,6 +208,20 @@
     {
       "idx": 29,
       "version": "7",
+      "when": 1797926964155,
+      "tag": "0030_franchise_set_sync",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1797947768332,
+      "tag": "0031_staff_salary",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
       "when": 1797955445714,
       "tag": "0032_shift_swaps",
       "breakpoints": true

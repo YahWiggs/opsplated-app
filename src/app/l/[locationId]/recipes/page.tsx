@@ -5,11 +5,11 @@ import { locations } from "@/db/schema";
 import { businessDate } from "@/domain/calendar";
 import { shortDate } from "@/lib/format";
 import { can } from "@/server/access";
-import { isPlatformAdmin, listTemplates } from "@/server/services/franchiseTemplates";
+import { appliedVersions, isPlatformAdmin, listTemplates } from "@/server/services/franchiseTemplates";
 import { BOOK_SOURCE_LABEL, listRecipeBooks, searchRecipes } from "@/server/services/recipes";
 import { requireLocationCtx } from "@/server/session";
 import { Uploader } from "@/components/Uploader";
-import { ApplyFranchiseSet } from "./FranchiseSets";
+import { ApplyFranchiseSet, ShareAdditions } from "./FranchiseSets";
 
 // Adding a franchise recipe set can take a while on a cold database.
 export const maxDuration = 300;
@@ -28,10 +28,11 @@ export default async function Recipes({ params, searchParams }: PageProps<"/l/[l
   const today = businessDate(new Date(), loc.timezone, loc.businessDayCutoff);
   const manage = can(ctx, "inventory:manage");
   const admin = isPlatformAdmin(ctx.userId);
-  const [{ books, versionsWithoutBook }, found, sets] = await Promise.all([
+  const [{ books, versionsWithoutBook }, found, sets, applied] = await Promise.all([
     listRecipeBooks(db, ctx, today),
     q ? searchRecipes(db, ctx, q) : Promise.resolve(null),
     manage ? listTemplates(db) : Promise.resolve([]),
+    manage ? appliedVersions(db, ctx) : Promise.resolve(new Map<string, number>()),
   ]);
   const base = `/l/${locationId}/recipes`;
   const current = books.find((b) => b.status === "current");
@@ -111,17 +112,32 @@ export default async function Recipes({ params, searchParams }: PageProps<"/l/[l
           <h2>Franchise recipe sets</h2>
           <div className="card stack">
             <p className="small muted">
-              Start from your brand&apos;s ingredients and recipes instead of typing them in. New recipes go into a new recipe book, and adding a set never changes
+              Start from your brand&apos;s ingredients and recipes instead of typing them in. New recipes go into a recipe book, and adding a set never changes
               recipes you already have. It also links purchased products by distributor item number, so run it again after new invoices to link more products.
             </p>
             {sets.length === 0 && <span className="muted small">No recipe sets yet.</span>}
-            {sets.map((t) => (
-              <div key={t.id} className="stack">
-                <b>{t.name}</b>
-                <span className="small muted">{t.ingredientCount} ingredients · {t.recipeCount} recipes · version {t.version}</span>
-                {t.recipeCount > 0 && <ApplyFranchiseSet locationId={locationId} setKey={t.key} name={t.name} hasRecipes={books.length > 0} />}
-              </div>
-            ))}
+            {sets.map((t) => {
+              const isSource = t.sourceOrganizationId === ctx.organizationId;
+              const hasUpdates = !isSource && applied.has(t.key) && applied.get(t.key)! < t.version;
+              return (
+                <div key={t.id} className="stack">
+                  <div className="row"><b>{t.name}</b>{hasUpdates && <span className="pill warn">New items available</span>}</div>
+                  <span className="small muted">{t.ingredientCount} ingredients · {t.recipeCount} recipes · version {t.version}</span>
+                  {hasUpdates && <span className="small">Ingredients or recipes were added to this set since you last added it. Recipes you wrote or changed stay as they are.</span>}
+                  {t.recipeCount > 0 && <ApplyFranchiseSet locationId={locationId} setKey={t.key} name={t.name} hasRecipes={books.length > 0} hasUpdates={hasUpdates} />}
+                  {admin && isSource && (
+                    <>
+                      <span className="small muted">
+                        New ingredients and recipes you add here are shared with this set every week, for every store that uses it. Units, distributor item numbers and pack sizes go with them. Prices, vendor names, counts and notes do not.
+                        {t.syncedAt && ` Last checked ${shortDate(businessDate(t.syncedAt, loc.timezone, loc.businessDayCutoff))}.`}
+                      </span>
+                      {t.syncNote && <span className="small" style={{ color: "var(--bad)" }}>{t.syncNote}</span>}
+                      <ShareAdditions locationId={locationId} setKey={t.key} />
+                    </>
+                  )}
+                </div>
+              );
+            })}
             {admin && (
               <details>
                 <summary className="small">Upload or update a recipe set (platform admin)</summary>

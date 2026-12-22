@@ -7,7 +7,8 @@ import { AppError } from "@/server/errors";
 import { approveLaborReport, deleteLaborReport, getLaborReport, hoursByStaff, importLaborFile, laborSummary, listLaborReports, rejectLaborReport, rereadLaborReport, setStaffRate, tipSplitInputs } from "@/server/services/labor";
 import { createOrganizationWithLocation, updateLocationSettings } from "@/server/services/onboarding";
 import { approveSalesReport, enterSalesManually, getSalesReport, importSalesFile } from "@/server/services/sales";
-import { addStaff, listStaff } from "@/server/services/staff";
+import { saveStaffProfile } from "@/server/services/schedule";
+import { addStaff, listStaff, setStaffActive } from "@/server/services/staff";
 import { createTipPool, deleteTipPool, getTipPool, listTipPools, setTipPoolPaid, tipSummary } from "@/server/services/tips";
 import { createUser, freshDb, MemoryStorage } from "./setup";
 
@@ -236,6 +237,40 @@ describe("labor import", () => {
     await deleteLaborReport(db, storage, owner, later.id);
     expect(await snapshot()).toEqual(before);
     await deleteLaborReport(db, storage, owner, qu.id);
+  });
+
+  it("costs salaried staff their salary for the file's dates, and goes back to the file's pay when they become hourly", async () => {
+    const profile = (name: string) => ({ name, jobTitle: "", phone: "", email: "", hireDate: "", minHoursWeek: "", maxHoursWeek: "", maxDaysWeek: "", notes: "" });
+    const file = Buffer.from("Employee,Date,Regular Hours,Overtime Hours,Hourly Rate,Total Pay\nGia Manager,12/21/2026,40,10,30.00,1650.00\nGia Manager,12/22/2026,1,0,30.00,30.00\nBo Baker,12/27/2026,10,0,,\nBo Baker,12/21/2026,20,0,,\n");
+    const r = await importLaborFile(db, storage, owner, { bytes: file, name: "salaried.csv" });
+    const view = () => getLaborReport(db, owner, r.id);
+    const pay = async () => Object.fromEntries((await view()).employees.map((e) => [e.name, [e.pay, e.salaried]]));
+    await setStaffRate(db, owner, { name: "Gia Manager" }, "30");
+    await setStaffRate(db, owner, { name: "Bo Baker" }, "20");
+    expect(await pay()).toEqual({ "Gia Manager": ["1680.00", false], "Bo Baker": ["600.00", false] });
+    const before = (await view()).entries;
+    const ids = Object.fromEntries((await listStaff(db, owner)).map((s) => [s.name, s.id]));
+
+    await saveStaffProfile(db, owner, ids["Gia Manager"], { ...profile("Gia Manager"), payType: "salary", salaryAmount: "1000", salaryPeriod: "week" });
+    await saveStaffProfile(db, owner, ids["Bo Baker"], { ...profile("Bo Baker"), payType: "salary", salaryAmount: "40000", salaryPeriod: "year" });
+    // Seven days, so one week's salary each. $40,000 a year is $769.23 a week, to the cent across rows.
+    expect(await pay()).toEqual({ "Gia Manager": ["1000.00", true], "Bo Baker": ["769.23", true] });
+    expect((await view()).report.totalPay).toBe("1769.2300");
+    // The same through approval, the overtime setting and someone else's rate change.
+    await approveLaborReport(db, owner, r.id, { expectedVersion: r.version });
+    await setStaffRate(db, owner, { name: "Morgan Example" }, "12");
+    expect((await view()).report.totalPay).toBe("1769.2300");
+
+    // Salaried staff missing from a file are pointed out, not silently left out.
+    const october = (await listLaborReports(db, owner)).find((x) => x.startDate === "2026-10-05")!;
+    expect((await getLaborReport(db, owner, october.id)).salariedNotInFile).toEqual(["Bo Baker", "Gia Manager"]);
+    expect((await view()).salariedNotInFile).toEqual([]);
+
+    for (const [name, rate] of [["Gia Manager", "30"], ["Bo Baker", "20"]]) await saveStaffProfile(db, owner, ids[name], { ...profile(name), payType: "hourly", hourlyRate: rate });
+    const money = (rows: typeof before) => rows.map((e) => [e.sourceRow, e.totalPay, e.hourlyRate, e.payFromRate, e.payFromSalary, e.filePay]);
+    expect(money((await view()).entries)).toEqual(money(before));
+    await deleteLaborReport(db, storage, owner, r.id);
+    for (const name of ["Gia Manager", "Bo Baker"]) await setStaffActive(db, owner, ids[name], false);
   });
 
   it("learns pay rates from files that include them", async () => {

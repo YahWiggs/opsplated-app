@@ -55,6 +55,8 @@ export interface BoardPerson {
   hours: number;
   overtime: number;
   cost: number | null;
+  /** On salary: cost is their weekly salary, whatever their hours. */
+  salaried: boolean;
   minHours: number | null;
   maxHours: number | null;
   warnings: { tone: "bad" | "warn"; text: string }[];

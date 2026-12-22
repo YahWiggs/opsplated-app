@@ -20,6 +20,9 @@ export interface ShiftLike {
 export interface StaffLike {
   name: string;
   hourlyRate: string | null;
+  /** What a salaried person costs each week, whatever their hours. Null for hourly staff. */
+  weeklySalary: string | null;
+  hireDate: string | null;
   jobs: { position: string; rate: string | null }[];
   minHoursWeek: string | null;
   maxHoursWeek: string | null;
@@ -75,6 +78,20 @@ export function rateFor(staff: StaffLike | undefined, position: string | null): 
   return r === null || r === undefined || r === "" ? null : D(r);
 }
 
+/** A salary as a weekly amount, or null for someone paid by the hour. */
+export function weeklySalary(amount: Decimal.Value | null, period: "year" | "week"): Decimal | null {
+  if (amount === null) return null;
+  return period === "week" ? D(amount) : D(amount).div(52);
+}
+
+/** Salaried staff with no shifts in a week that has a schedule. They still get paid that week. */
+function unscheduledSalaries(assigned: ShiftLike[], staff: StaffLike[]) {
+  const last = assigned.reduce((m, s) => (s.shiftDate > m ? s.shiftDate : m), "");
+  if (!last) return [];
+  const working = new Set(assigned.map((s) => key(s.employeeName)));
+  return staff.filter((p) => p.weeklySalary !== null && !working.has(key(p.name)) && (!p.hireDate || p.hireDate <= last));
+}
+
 /** Start and end as minutes from the start of the shift's day; the end can pass 24:00. */
 export function span(start: string, end: string): [number, number] {
   const s = minutes(start);
@@ -100,7 +117,7 @@ export function withPayrollTax<T extends StaffLike>(staff: T[], payrollTaxPercen
   const factor = D(payrollTaxPercent).div(100).plus(1);
   if (factor.eq(1)) return staff;
   const up = (rate: string | null) => (rate === null || rate === "" ? rate : D(rate).times(factor).toString());
-  return staff.map((s) => ({ ...s, hourlyRate: up(s.hourlyRate), jobs: s.jobs.map((j) => ({ ...j, rate: up(j.rate) })) }));
+  return staff.map((s) => ({ ...s, hourlyRate: up(s.hourlyRate), weeklySalary: up(s.weeklySalary), jobs: s.jobs.map((j) => ({ ...j, rate: up(j.rate) })) }));
 }
 
 export interface PersonWeek {
@@ -108,7 +125,7 @@ export interface PersonWeek {
   hours: Decimal;
   regularHours: Decimal;
   overtimeHours: Decimal;
-  /** Wages including overtime. Null when a shift has no known rate. */
+  /** Wages including overtime, or their weekly salary. Null when a shift has no known rate. */
   cost: Decimal | null;
   days: number;
   missingRate: boolean;
@@ -117,6 +134,7 @@ export interface PersonWeek {
 /**
  * Hours and wages per person for one week. Overtime starts once the week's hours pass
  * `overtimeAfter`, counted in shift order, and is paid at `overtimeRate` times that shift's rate.
+ * Salaried staff cost their weekly salary whatever their hours.
  */
 export function weekByPerson(shifts: ShiftLike[], staff: StaffLike[], overtimeAfter: Decimal.Value = 40, overtimeRate: Decimal.Value = OVERTIME_RATE): Map<string, PersonWeek> {
   const out = new Map<string, PersonWeek>();
@@ -141,7 +159,9 @@ export function weekByPerson(shifts: ShiftLike[], staff: StaffLike[], overtimeAf
     w.regularHours = w.regularHours.plus(reg);
     w.overtimeHours = w.overtimeHours.plus(ot);
     const rate = rateFor(person, s.position);
-    if (rate === null) {
+    if (person && person.weeklySalary !== null) {
+      w.cost = D(person.weeklySalary);
+    } else if (rate === null) {
       w.missingRate = true;
       w.cost = null;
     } else if (w.cost !== null) {
@@ -149,15 +169,29 @@ export function weekByPerson(shifts: ShiftLike[], staff: StaffLike[], overtimeAf
     }
     w.days = days.get(k)!.size;
   }
+  for (const p of unscheduledSalaries(sorted, staff)) {
+    out.set(key(p.name), { name: p.name, hours: ZERO, regularHours: ZERO, overtimeHours: ZERO, cost: D(p.weeklySalary!), days: 0, missingRate: false });
+  }
   return out;
 }
 
-/** Wages for one day's shifts, using each person's week so overtime lands on the right day. */
+/**
+ * Wages for one day's shifts, using each person's week so overtime lands on the right day. A
+ * salary is shared across that person's shifts by hours, or evenly across the scheduled days
+ * when they have no hours. Pass a whole week, because salaries are weekly.
+ */
 export function costByDay(shifts: ShiftLike[], staff: StaffLike[], overtimeAfter: Decimal.Value = 40, overtimeRate: Decimal.Value = OVERTIME_RATE): Map<string, { cost: Decimal; missing: number }> {
   const out = new Map<string, { cost: Decimal; missing: number }>();
   const limit = D(overtimeAfter);
   const used = new Map<string, Decimal>();
   const sorted = [...shifts].filter((s) => s.employeeName).sort((a, b) => (a.shiftDate + a.startTime < b.shiftDate + b.startTime ? -1 : 1));
+  const weekHours = new Map<string, Decimal>();
+  const weekShifts = new Map<string, number>();
+  for (const s of sorted) {
+    const k = key(s.employeeName);
+    weekHours.set(k, (weekHours.get(k) ?? ZERO).plus(shiftHours(s.startTime, s.endTime, s.breakMinutes)));
+    weekShifts.set(k, (weekShifts.get(k) ?? 0) + 1);
+  }
   for (const s of sorted) {
     const k = key(s.employeeName);
     const d = out.get(s.shiftDate) ?? { cost: ZERO, missing: 0 };
@@ -165,11 +199,17 @@ export function costByDay(shifts: ShiftLike[], staff: StaffLike[], overtimeAfter
     const before = used.get(k) ?? ZERO;
     const reg = Decimal.min(h, Decimal.max(limit.minus(before), ZERO));
     used.set(k, before.plus(reg));
-    const rate = rateFor(staff.find((p) => key(p.name) === k), s.position);
-    if (rate === null) d.missing += 1;
+    const person = staff.find((p) => key(p.name) === k);
+    const rate = rateFor(person, s.position);
+    if (person && person.weeklySalary !== null) {
+      const total = weekHours.get(k)!;
+      d.cost = d.cost.plus(total.gt(0) ? D(person.weeklySalary).times(h).div(total) : D(person.weeklySalary).div(weekShifts.get(k)!));
+    } else if (rate === null) d.missing += 1;
     else d.cost = d.cost.plus(reg.times(rate)).plus(h.minus(reg).times(rate).times(overtimeRate));
     out.set(s.shiftDate, d);
   }
+  const idle = sum(unscheduledSalaries(sorted, staff).map((p) => p.weeklySalary!));
+  if (idle.gt(0)) for (const d of out.values()) d.cost = d.cost.plus(idle.div(out.size));
   return out;
 }
 

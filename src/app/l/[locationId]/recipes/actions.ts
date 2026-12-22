@@ -3,6 +3,7 @@ import { refresh } from "next/cache";
 import { isAppError } from "@/server/errors";
 import { addRecipeVersion, createMenuItem, createModifier, createRecipe, RecipeVersionInput, setMenuItemRecipe, updateRecipeBook } from "@/server/services/recipes";
 import { applyTemplate } from "@/server/services/franchiseTemplates";
+import { shareAdditionsNow } from "@/server/services/franchiseSync";
 import { requireLocationCtx } from "@/server/session";
 
 export type RecipeActionResult = { ok: true; id?: string; message?: string } | { ok: false; message: string } | null;
@@ -77,9 +78,29 @@ export async function applyFranchiseTemplateAction(locationId: string, key: stri
       `${r.recipesCreated} recipes${r.recipesSkipped ? ` (${r.recipesSkipped} already saved)` : ""}`,
       `linked ${r.productsLinked} purchased products`,
     ];
-    const book = r.bookId ? " The new recipes are in a new recipe book at the top of this page." : "";
+    const book = r.bookId ? ` The new recipes are in the “${r.bookName}” book.` : "";
     const notLinked = r.productsNotLinked.length ? ` ${r.productsNotLinked.length} products need linking by hand: ${r.productsNotLinked.slice(0, 5).map((p) => `${p.description} (${p.reason})`).join("; ")}.` : "";
-    return { ok: true, message: parts.join(", ") + "." + book + notLinked };
+    const kept = r.recipesKept ? ` Kept your own version of ${r.recipesKept} recipe${r.recipesKept === 1 ? "" : "s"}.` : "";
+    const problems = r.recipeProblems.length
+      ? ` ${r.recipeProblems.length} recipe${r.recipeProblems.length === 1 ? "" : "s"} couldn't be added: ${r.recipeProblems.slice(0, 5).map((p) => `${p.name} (${p.reason})`).join("; ")}.`
+      : "";
+    return { ok: true, message: parts.join(", ") + "." + book + kept + problems + notLinked };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+/** Platform admin, from the set's source store: add new ingredients and recipes to the set without waiting for the weekly check. */
+export async function shareAdditionsAction(locationId: string, key: string): Promise<RecipeActionResult> {
+  const { ctx, db } = await requireLocationCtx(locationId, "inventory:manage");
+  try {
+    const r = await shareAdditionsNow(db, ctx, key);
+    refresh();
+    const added = r.ingredients.length + r.recipes.length;
+    return {
+      ok: true,
+      message: (added ? `Added ${r.ingredients.length} ingredients and ${r.recipes.length} recipes to the set.` : "The set already has everything from this store.") + (r.note ? ` ${r.note}` : ""),
+    };
   } catch (e) {
     return fail(e);
   }

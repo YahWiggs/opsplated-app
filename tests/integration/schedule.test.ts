@@ -17,6 +17,7 @@ import {
   saveScheduleShift,
   saveStaffProfile,
   scheduleWeekData,
+  setRosterActive,
   shiftsBetween,
 } from "@/server/services/schedule";
 import { decideRequest, requestSwap } from "@/server/services/shiftSwaps";
@@ -98,6 +99,21 @@ describe("roster", () => {
     const shifts = await shiftsBetween(db, owner, week, addDays(week, 6));
     expect(shifts.map((s) => [s.employeeName, s.staffMemberId])).toEqual([["Amy S", id]]);
     expect(await listRoster(db, other)).toHaveLength(0);
+  });
+});
+
+describe("salary", () => {
+  it("saves a salary, keeps the hourly rate for later, and hides both from people who can't see labor", async () => {
+    const id = await saveStaffProfile(db, owner, null, { ...profile("Pat Salaried"), payType: "hourly", hourlyRate: "25" });
+    const pat = async (ctx: LocationContext) => (await listRoster(db, ctx)).find((r) => r.id === id)!;
+    await expectAppError(saveStaffProfile(db, owner, id, { ...profile("Pat Salaried"), payType: "salary", salaryAmount: "" }), "bad_request");
+    await expectAppError(saveStaffProfile(db, owner, id, { ...profile("Pat Salaried"), payType: "salary", salaryAmount: "0" }), "bad_request");
+    await saveStaffProfile(db, owner, id, { ...profile("Pat Salaried"), payType: "salary", salaryAmount: "$52,000", salaryPeriod: "year" });
+    expect(await pat(owner)).toMatchObject({ hourlyRate: "25.0000", salaryAmount: "52000.0000", salaryPeriod: "year", weeklySalary: "1000" });
+    expect(await pat(crew)).toMatchObject({ hourlyRate: null, salaryAmount: null, weeklySalary: null });
+    await saveStaffProfile(db, owner, id, { ...profile("Pat Salaried"), payType: "hourly", hourlyRate: "26" });
+    expect(await pat(owner)).toMatchObject({ hourlyRate: "26.0000", salaryAmount: null, weeklySalary: null });
+    await setRosterActive(db, owner, id, false);
   });
 });
 

@@ -1,7 +1,7 @@
 import { and, asc, count, countDistinct, desc, eq, gte, ilike, inArray, isNull, lte, sql } from "drizzle-orm";
 import Papa from "papaparse";
 import type { Db, DbOrTx } from "@/db/client";
-import { ingredients, itemSalesImports, salesPeriods, itemSalesLines, menuItems, modifierLines, modifiers, posAliases, recipeBooks, recipeLines, recipes, recipeVersions } from "@/db/schema";
+import { auditEvents, ingredients, itemSalesImports, salesPeriods, itemSalesLines, menuItems, modifierLines, modifiers, posAliases, recipeBooks, recipeLines, recipes, recipeVersions } from "@/db/schema";
 import { NodeUsage, nodeUsageByDate } from "@/domain/inventory/prepEstimate";
 import { addDays } from "@/domain/sales/sales";
 import { normalizeDate } from "@/domain/invoices/tabularExtractor";
@@ -408,13 +408,37 @@ export async function exportRecipesCsv(db: DbOrTx, ctx: LocationContext) {
   return Papa.unparse({ fields: [...RECIPE_CSV_COLUMNS], data: rows.map((r) => r.map((c) => safe(String(c)))) });
 }
 
-/** Import recipes from CSV. Each (recipe, effective_from) group becomes one version. Unknown ingredients are errors, never created silently. */
+/** Recipes someone at this company wrote or changed: hand edits, and versions from their own CSV imports. */
+async function ownRecipeIds(tx: DbOrTx, ctx: LocationContext) {
+  const edited = await tx
+    .selectDistinct({ id: auditEvents.entityId })
+    .from(auditEvents)
+    .where(and(eq(auditEvents.organizationId, ctx.organizationId), inArray(auditEvents.action, ["recipe.created", "recipe.version_added"])));
+  const imported = await tx
+    .selectDistinct({ id: recipeVersions.recipeId })
+    .from(recipeVersions)
+    .innerJoin(recipeBooks, eq(recipeBooks.id, recipeVersions.bookId))
+    .where(and(eq(recipeVersions.organizationId, ctx.organizationId), eq(recipeBooks.source, "import")));
+  return new Set([...edited, ...imported].map((r) => r.id));
+}
+
+export const MAX_RECIPE_CSV_LINES = 5000;
+
+/**
+ * Import recipes from CSV. Each (recipe, effective_from) group becomes one version. Unknown
+ * ingredients are errors, never created silently.
+ *
+ * A store's own file is all or nothing. A franchise set is not: recipes the store wrote or changed
+ * itself are kept as they are, and one that doesn't fit the store's ingredients (say, a unit it
+ * doesn't have) is reported in `problems` while the rest are added.
+ */
 export async function importRecipesCsv(db: Db, ctx: LocationContext, text: string, into: { name?: string; source?: "import" | "franchise" } = {}) {
   requirePermission(ctx, "inventory:manage");
   const parsed = Papa.parse<Record<string, string>>(text.replace(/^\uFEFF/, ""), { header: true, skipEmptyLines: true, transformHeader: (h) => h.trim().toLowerCase() });
   const missingCols = RECIPE_CSV_COLUMNS.filter((c) => c !== "usable_yield" && !parsed.meta.fields?.includes(c));
   if (missingCols.length) throw new AppError("bad_request", `Missing columns: ${missingCols.join(", ")}.`);
-  if (parsed.data.length > 5000) throw new AppError("bad_request", "Import up to 5,000 lines at a time.");
+  if (parsed.data.length > MAX_RECIPE_CSV_LINES) throw new AppError("bad_request", "Import up to 5,000 lines at a time.");
+  const franchise = into.source === "franchise";
   const groups = new Map<string, { name: string; kind: string; effectiveFrom: string; yieldQuantity: string; yieldUnit: string; lines: { type: string; item: string; quantity: string; unit: string; trim: string; row: number }[] }>();
   const errors: string[] = [];
   parsed.data.forEach((r, i) => {
@@ -435,53 +459,86 @@ export async function importRecipesCsv(db: Db, ctx: LocationContext, text: strin
     const ingBy = new Map(ings.map((i) => [i.name.toLowerCase(), i.id]));
     const existing = await tx.select().from(recipes).where(eq(recipes.organizationId, ctx.organizationId));
     const recipeBy = new Map(existing.map((r) => [r.name.toLowerCase(), r]));
+    const added = new Set<string>();
     // Create recipe identities first so prep recipes can be referenced by name in the same file.
     for (const g of groups.values()) {
       if (!recipeBy.has(g.name.toLowerCase())) {
         if (!["menu", "prep"].includes(g.kind)) throw new AppError("bad_request", `${g.name}: kind must be menu or prep.`);
         const [r] = await tx.insert(recipes).values({ organizationId: ctx.organizationId, name: g.name, kind: g.kind as "menu" | "prep" }).returning();
         recipeBy.set(g.name.toLowerCase(), r);
-        if (r.kind === "menu") await linkMenuItem(tx, ctx, r.name, r.id);
+        added.add(r.id);
       }
     }
     // Prep recipes first (in date order) so menu recipes that use them validate.
     const ordered = [...groups.values()].sort((a, b) => (a.kind === b.kind ? a.effectiveFrom.localeCompare(b.effectiveFrom) : a.kind === "prep" ? -1 : 1));
+    const own = franchise ? await ownRecipeIds(tx, ctx) : new Set<string>();
+    const nameOf = new Map([...recipeBy.values()].map((r) => [r.id, r.name]));
+    const known = new Set(nameOf.keys());
+    // Read once and kept up to date below: reading it again for every recipe moves hundreds of megabytes for a full set.
+    const book = await loadRecipeBook(tx, ctx);
+    const linked = new Set<string>();
+    const problems: { name: string; reason: string }[] = [];
     let created = 0;
     let skipped = 0;
+    let kept = 0;
     let bookId: string | null = null;
     let bookFrom: string | null = null;
     for (const g of ordered) {
       const r = recipeBy.get(g.name.toLowerCase())!;
-      const book = await loadRecipeBook(tx, ctx);
       if (book.versions.some((v) => v.recipeId === r.id && v.effectiveFrom === g.effectiveFrom)) {
         skipped++;
         continue;
       }
-      const lines: RecipeLineInput[] = g.lines.map((l) => {
-        const target = l.type === "recipe" ? recipeBy.get(l.item.toLowerCase())?.id : ingBy.get(l.item.toLowerCase());
-        if (!target) throw new AppError("bad_request", `Row ${l.row}: no ${l.type === "recipe" ? "prep recipe" : "ingredient"} called "${l.item}". Add it first.`);
-        return l.type === "recipe"
-          ? { subRecipeId: target, quantity: l.quantity, unit: l.unit, trimYield: l.trim || null }
-          : { ingredientId: target, quantity: l.quantity, unit: l.unit, trimYield: l.trim || null };
-      });
-      const known = new Set([...book.versions.map((v) => v.recipeId), ...[...recipeBy.values()].map((x) => x.id)]);
-      let def: RecipeVersionDef;
-      try {
-        def = validateVersion(book, r.id, { effectiveFrom: g.effectiveFrom, yieldQuantity: g.yieldQuantity, yieldUnit: g.yieldUnit, lines }, known);
-      } catch (e) {
-        throw new AppError("bad_request", `${g.name} (${g.effectiveFrom}): ${(e as Error).message}`);
+      if (own.has(r.id)) {
+        kept++;
+        continue;
       }
       const version = Math.max(0, ...book.versions.filter((v) => v.recipeId === r.id).map((v) => v.version)) + 1;
-      checkExplodes(book, def, version);
+      let def: RecipeVersionDef;
+      try {
+        const lines: RecipeLineInput[] = g.lines.map((l) => {
+          const target = l.type === "recipe" ? recipeBy.get(l.item.toLowerCase())?.id : ingBy.get(l.item.toLowerCase());
+          if (!target) throw new AppError("bad_request", `Row ${l.row}: no ${l.type === "recipe" ? "prep recipe" : "ingredient"} called "${l.item}". Add it first.`);
+          return l.type === "recipe"
+            ? { subRecipeId: target, quantity: l.quantity, unit: l.unit, trimYield: l.trim || null }
+            : { ingredientId: target, quantity: l.quantity, unit: l.unit, trimYield: l.trim || null };
+        });
+        def = validateVersion(book, r.id, { effectiveFrom: g.effectiveFrom, yieldQuantity: g.yieldQuantity, yieldUnit: g.yieldUnit, lines }, known);
+        checkExplodes(book, def, version);
+      } catch (e) {
+        if (!(e instanceof AppError)) throw e;
+        const reason = e.message.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, (id) => nameOf.get(id) ?? id);
+        if (!franchise) throw new AppError("bad_request", `${g.name} (${g.effectiveFrom}): ${reason}`);
+        problems.push({ name: g.name, reason });
+        continue;
+      }
       // The book is made on the first new version, so re-importing a file that adds nothing leaves no empty book.
+      // More of the same franchise set goes into the book it already has.
+      if (!bookId && franchise && into.name) {
+        const [same] = await tx
+          .select({ id: recipeBooks.id, effectiveFrom: recipeBooks.effectiveFrom })
+          .from(recipeBooks)
+          .where(and(eq(recipeBooks.organizationId, ctx.organizationId), eq(recipeBooks.source, "franchise"), eq(recipeBooks.name, into.name.trim())))
+          .limit(1);
+        if (same) [bookId, bookFrom] = [same.id, same.effectiveFrom];
+      }
       bookId ??= (await createBookRow(tx, ctx, { name: into.name?.trim() || `Recipe import ${new Date().toISOString().slice(0, 10)}`, source: into.source ?? "import", effectiveFrom: def.effectiveFrom })).id;
       if (!bookFrom || def.effectiveFrom < bookFrom) bookFrom = def.effectiveFrom;
       await insertVersion(tx, ctx, def, version, null, bookId);
+      book.versions.push({ ...def, version });
+      if (added.has(r.id) && r.kind === "menu" && !linked.has(r.id)) {
+        await linkMenuItem(tx, ctx, r.name, r.id);
+        linked.add(r.id);
+      }
       created++;
     }
     if (bookId && bookFrom) await tx.update(recipeBooks).set({ effectiveFrom: bookFrom }).where(eq(recipeBooks.id, bookId));
-    await audit(tx, ctx, "recipe.imported", "recipe", ctx.organizationId, { created, skipped, bookId });
-    return { created, skipped, bookId };
+    // Recipes that didn't fit leave nothing behind.
+    const withVersions = new Set(book.versions.map((v) => v.recipeId));
+    const empty = [...added].filter((id) => !withVersions.has(id));
+    if (empty.length) await tx.delete(recipes).where(inArray(recipes.id, empty));
+    await audit(tx, ctx, "recipe.imported", "recipe", ctx.organizationId, { created, skipped, kept, problems: problems.length, bookId });
+    return { created, skipped, kept, problems, bookId };
   });
 }
 
