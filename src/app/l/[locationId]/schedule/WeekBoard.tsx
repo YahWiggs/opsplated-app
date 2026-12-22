@@ -247,7 +247,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
 
           <div className="cards sched-stats">
             <div className="card stat"><div className="label">Scheduled hours</div><div className="value">{hrs(d.totals.hours)}</div><div className="note">{d.shifts.length - d.totals.openShifts} shifts{d.totals.openShifts ? ` · ${d.totals.openShifts} open` : ""}</div></div>
-            {d.showPay && <div className="card stat"><div className="label">Labor cost</div><div className="value">{money(d.totals.cost)}</div><div className="note">{d.overtimeRate === 1 ? "wages, overtime at the regular rate" : `wages incl. overtime at ${d.overtimeRate}x`}{d.payrollTaxPercent > 0 && `, plus ${d.payrollTaxPercent}% payroll tax`}</div></div>}
+            {d.showPay && <div className="card stat"><div className="label">Labor cost</div><div className="value">{money(d.totals.cost)}</div><div className="note">{d.overtimeRate === 1 ? "wages, overtime at the regular rate" : `wages incl. overtime at ${d.overtimeRate}x`}{d.payrollTaxPercent > 0 && `, plus ${d.payrollTaxPercent}% payroll tax`}{d.people.some((p) => p.salaried) && ", salaries included"}</div></div>}
             {d.totals.sales !== null && <div className="card stat"><div className="label">Sales</div><div className="value">{money(d.totals.sales)}</div><div className="note">actual, or forecast from past weeks</div></div>}
             {d.showPay && d.totals.laborPct !== null && (
               <div className="card stat"><div className="label">Labor %</div><div className={`value tone-${pctTone(d.totals.laborPct)}`}>{d.totals.laborPct.toFixed(1)}%</div><div className="note">{target !== null ? `target ${target}%` : "set a target in Setup"}</div></div>
@@ -338,7 +338,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
                         <b className={over ? "tone-bad" : under ? "tone-warn" : undefined}>{hrs(p.hours)} h</b>
                         {(p.minHours !== null || p.maxHours !== null) && <div className="small muted no-print" title="Hours they want">want {p.minHours ?? 0}–{p.maxHours ?? "∞"}</div>}
                         {p.warnings.map((w, i) => <div key={i} className={`small no-print tone-${w.tone}`}>⚠ {w.text}</div>)}
-                        {d.showPay && p.cost !== null && p.hours > 0 && <div className="small muted no-print">{money(p.cost)}</div>}
+                        {d.showPay && p.cost !== null && p.cost > 0 && <div className="small muted no-print">{money(p.cost)}{p.salaried && " salary"}</div>}
                         {d.showPay && p.cost === null && p.hours > 0 && <div className="small tone-warn no-print" title="Set a pay rate on Employees">no rate</div>}
                       </td>
                     </tr>

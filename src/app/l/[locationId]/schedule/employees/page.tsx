@@ -82,8 +82,8 @@ export default async function Employees({ params, searchParams }: PageProps<"/l/
                     </td>
                     {showPay && (
                       <td className="num">
-                        {r.hourlyRate ? usd(r.hourlyRate) : <span className="pill warn">not set</span>}
-                        {r.jobs.filter((j) => j.rate).map((j) => <div key={j.position} className="small muted">{j.position} {usd(j.rate)}</div>)}
+                        {r.weeklySalary ? <>{usd(r.salaryAmount)}/{r.salaryPeriod === "year" ? "yr" : "wk"}{r.salaryPeriod === "year" && <div className="small muted">{usd(r.weeklySalary)}/wk</div>}</> : r.hourlyRate ? usd(r.hourlyRate) : <span className="pill warn">not set</span>}
+                        {!r.weeklySalary && r.jobs.filter((j) => j.rate).map((j) => <div key={j.position} className="small muted">{j.position} {usd(j.rate)}</div>)}
                       </td>
                     )}
                     {manage && <td className="small">{r.phone ?? ""}</td>}

@@ -17,7 +17,7 @@ function range(a: string, b: string) {
 export default async function LaborReport({ params }: PageProps<"/l/[locationId]/labor/[reportId]">) {
   const { locationId, reportId } = await params;
   const { ctx, db } = await requireLocationCtx(locationId, "labor:read");
-  const { report, entries, employees, conflicts, sales, laborPercent, noOvertimeRate, taxes, laborCost } = await getLaborReport(db, ctx, reportId);
+  const { report, entries, employees, salariedNotInFile, conflicts, sales, laborPercent, noOvertimeRate, taxes, laborCost } = await getLaborReport(db, ctx, reportId);
   const warnings = report.warnings ?? [];
   const canManage = can(ctx, "labor:manage");
   const editRates = canManage && (report.status === "needs_review" || report.status === "approved");
@@ -69,6 +69,12 @@ export default async function LaborReport({ params }: PageProps<"/l/[locationId]
         </div>
       )}
 
+      {salariedNotInFile.length > 0 && (
+        <div className="notice info">
+          <b>{salariedNotInFile.join(", ")} {salariedNotInFile.length === 1 ? "is" : "are"} on salary but not in this file,</b> so {salariedNotInFile.length === 1 ? "that salary isn't" : "those salaries aren't"} in this labor cost.
+        </div>
+      )}
+
       <h2>By person</h2>
       <div className="tablewrap">
         <table>
@@ -82,7 +88,9 @@ export default async function LaborReport({ params }: PageProps<"/l/[locationId]
                 <td className="num">{Number(e.hours).toFixed(2)}</td>
                 <td className="num">{Number(e.overtime) ? Number(e.overtime).toFixed(2) : ""}</td>
                 <td className="num">
-                  {e.rateSource === "file" ? (
+                  {e.salaried ? (
+                    <span title="Their salary for these dates, whatever hours or pay the file shows">Salary</span>
+                  ) : e.rateSource === "file" ? (
                     <span title="Rate from the file">{usd(e.rate)}</span>
                   ) : editRates ? (
                     <RateInput locationId={locationId} who={{ name: e.name }} rate={e.rate} label={`Hourly rate for ${e.name}`} />
@@ -110,7 +118,7 @@ export default async function LaborReport({ params }: PageProps<"/l/[locationId]
                   <td>{range(e.startDate, e.endDate)}</td>
                   <td className="num">{Number(e.regularHours).toFixed(2)}</td>
                   <td className="num">{Number(e.overtimeHours) ? Number(e.overtimeHours).toFixed(2) : ""}</td>
-                  <td className="num muted">{usd(e.hourlyRate)}</td>
+                  <td className="num muted">{e.payFromSalary ? "Salary" : usd(e.hourlyRate)}</td>
                   <td className="num">{usd(e.totalPay)}</td>
                 </tr>
               ))}
