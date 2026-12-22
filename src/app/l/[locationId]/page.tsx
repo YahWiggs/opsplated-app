@@ -2,11 +2,14 @@ import Link from "next/link";
 import { can } from "@/server/access";
 import { navAccess } from "@/server/navAccess";
 import { purchasingDashboard } from "@/server/services/reports";
+import { locationToday } from "@/server/services/ops";
+import { myClock } from "@/server/services/timeClock";
 import { requireLocationCtx } from "@/server/session";
 import { pct, usd, weekLabel } from "@/lib/format";
 import { MetricCell } from "@/components/MetricCell";
 import { changeVs, overviewKpis, TopItem } from "@/server/services/overview";
 import type { SerializedMetric } from "@/server/services/reports";
+import { ClockCard } from "./schedule/hours/ClockCard";
 
 function Money({ v, ytd, cents }: { v: string | null | undefined; ytd?: boolean; cents?: boolean }) {
   if (v === null || v === undefined) return <div className="v na">—</div>;
@@ -62,6 +65,7 @@ export default async function Overview({ params }: PageProps<"/l/[locationId]">)
 
   if (!can(ctx, "reports:read")) {
     const a = navAccess(ctx);
+    const [clock, { loc }] = await Promise.all([myClock(db, ctx), locationToday(db, ctx)]);
     const links = [
       a.temps && { href: `${base}/kitchen/temps`, title: "Take temps", note: "Log today's temp checks." },
       a.kitchen && { href: `${base}/kitchen`, title: "Kitchen", note: "Prep, checklists, schedule and more." },
@@ -74,6 +78,7 @@ export default async function Overview({ params }: PageProps<"/l/[locationId]">)
     return (
       <div className="stack">
         <h1>Home</h1>
+        {clock && <ClockCard locationId={locationId} timezone={loc.timezone} clock={clock} />}
         {links.length ? (
           <div className="cards">
             {links.map((l) => (
