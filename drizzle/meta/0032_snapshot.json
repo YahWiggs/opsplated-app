@@ -1,6 +1,6 @@
 {
-  "id": "89aad071-ee17-4a96-8ba3-6325779e9a29",
-  "prevId": "ab2e9207-5f87-4561-800e-58d5cc99d5d7",
+  "id": "6e14b79e-b66f-4582-9ac6-a17d8db7e320",
+  "prevId": "0028abb1-f4ca-4fd1-a09c-661093658121",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -3656,6 +3656,24 @@
           "notNull": true,
           "default": true
         },
+        "source_organization_id": {
+          "name": "source_organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "synced_at": {
+          "name": "synced_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "sync_note": {
+          "name": "sync_note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "updated_by": {
           "name": "updated_by",
           "type": "text",
@@ -3679,6 +3697,19 @@
       },
       "indexes": {},
       "foreignKeys": {
+        "franchise_templates_source_organization_id_organizations_id_fk": {
+          "name": "franchise_templates_source_organization_id_organizations_id_fk",
+          "tableFrom": "franchise_templates",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "source_organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "franchise_templates_updated_by_user_id_fk": {
           "name": "franchise_templates_updated_by_user_id_fk",
           "tableFrom": "franchise_templates",
@@ -5522,6 +5553,19 @@
           "notNull": true,
           "default": false
         },
+        "pay_from_salary": {
+          "name": "pay_from_salary",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "file_pay": {
+          "name": "file_pay",
+          "type": "numeric(14, 4)",
+          "primaryKey": false,
+          "notNull": false
+        },
         "overtime_premium": {
           "name": "overtime_premium",
           "type": "numeric(14, 4)",
@@ -5935,6 +5979,19 @@
           "type": "numeric(14, 4)",
           "primaryKey": false,
           "notNull": false
+        },
+        "salary_amount": {
+          "name": "salary_amount",
+          "type": "numeric(14, 4)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "salary_period": {
+          "name": "salary_period",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'year'"
         },
         "jobs": {
           "name": "jobs",
