@@ -5,7 +5,6 @@ import {
   addLogEntry,
   deleteLogEntry,
   loadStarterChecklists,
-  logCalibration,
   removeChecklistTask,
   saveChecklist,
   saveEndOfDay,
@@ -46,25 +45,12 @@ export async function saveAlertsAction(locationId: string, _p: unknown, f: FormD
   });
 }
 
-// Temp log sign-off and calibration ------------------------------------------
+// Temp log sign-off ----------------------------------------------------------
 
 export async function signTempLogAction(locationId: string, date: string, _p: unknown, f: FormData) {
   return run(locationId, async ({ db, ctx }) => {
     await signTempLog(db, ctx, date, str(f, "initials"), str(f, "note"));
     return "Temp log signed off.";
-  });
-}
-
-export async function logCalibrationAction(locationId: string, _p: unknown, f: FormData) {
-  return run(locationId, async ({ db, ctx }) => {
-    const passed = await logCalibration(db, ctx, {
-      thermometer: str(f, "thermometer"),
-      method: str(f, "method"),
-      readingF: str(f, "readingF"),
-      correctiveAction: str(f, "correctiveAction"),
-      initials: str(f, "initials"),
-    });
-    return passed ? "Calibration logged: thermometer is accurate." : "Calibration logged as failed, with your corrective action.";
   });
 }
 

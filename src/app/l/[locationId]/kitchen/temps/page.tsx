@@ -3,16 +3,16 @@ import Link from "next/link";
 import { Fragment } from "react";
 import { can } from "@/server/access";
 import { getKitchenSettings, listCheckpoints, locationToday, readingsForDate, recentTempDays } from "@/server/services/ops";
-import { recentCalibrations, tempSignoff } from "@/server/services/kitchen";
+import { tempSignoff } from "@/server/services/kitchen";
 import { requireLocationCtx } from "@/server/session";
 import { shortDate } from "@/lib/format";
 import { clockLabel, nextRound, onRound } from "@/domain/ops";
 import { addDays } from "@/domain/sales/sales";
 import { addCheckpointsAction, logReadingsAction, moveCheckpointAction, saveCheckpointAction } from "../actions";
-import { logCalibrationAction, saveTempChecksAction, signTempLogAction } from "../extraActions";
+import { saveTempChecksAction, signTempLogAction } from "../extraActions";
 import { rangeLabel } from "../labels";
 import { Editable } from "../ui";
-import { BulkAddForm, CalibrationForm, CheckpointForm, Logged, MoveButtons, ReadingsForm, SignoffForm, StationList, TempChecksForm } from "./TempForms";
+import { BulkAddForm, CheckpointForm, Logged, MoveButtons, ReadingsForm, SignoffForm, StationList, TempChecksForm } from "./TempForms";
 
 export const metadata: Metadata = { title: "Temp logs" };
 
@@ -26,13 +26,12 @@ export default async function TempLogs({ params, searchParams }: PageProps<"/l/[
   const date = typeof sp.date === "string" && DATE.test(sp.date) && sp.date <= today ? sp.date : today;
   const logger = can(ctx, "kitchen:temps");
   const manager = can(ctx, "ops:manage");
-  const [checkpoints, readings, days, settings, signoff, calibrations] = await Promise.all([
+  const [checkpoints, readings, days, settings, signoff] = await Promise.all([
     listCheckpoints(db, ctx, true),
     readingsForDate(db, ctx, date),
     recentTempDays(db, ctx, addDays(today, -13)),
     getKitchenSettings(db, ctx),
     tempSignoff(db, ctx, date),
-    recentCalibrations(db, ctx, addDays(today, -29)),
   ]);
   const checks = settings.checks;
   const active = checkpoints.filter((c) => c.active);
@@ -169,32 +168,6 @@ export default async function TempLogs({ params, searchParams }: PageProps<"/l/[
       ) : manager && readings.length > 0 ? (
         <SignoffForm action={signTempLogAction.bind(null, locationId, date)} />
       ) : null}
-
-      <div className="no-print stack">
-        <h2 id="calibration">Thermometer calibration</h2>
-        {logger && <CalibrationForm action={logCalibrationAction.bind(null, locationId)} />}
-        <datalist id="thermometers">{[...new Set(calibrations.map((c) => c.thermometer))].map((t) => <option key={t} value={t} />)}</datalist>
-        {calibrations.length > 0 ? (
-          <div className="tablewrap">
-            <table>
-              <thead><tr><th>Date</th><th>Thermometer</th><th>Method</th><th className="num">Reading</th><th>Result</th><th>Corrective action</th><th>By</th></tr></thead>
-              <tbody>
-                {calibrations.map((c) => (
-                  <tr key={c.id} className={c.passed ? undefined : "flag-error"}>
-                    <td>{shortDate(c.businessDate)}</td>
-                    <td>{c.thermometer}</td>
-                    <td>{c.method === "ice" ? "Ice water" : "Boiling"}</td>
-                    <td className="num">{Number(c.readingF)}°F</td>
-                    <td>{c.passed ? <span className="pill ok">Pass</span> : <span className="pill bad">Fail</span>}</td>
-                    <td>{c.correctiveAction ?? ""}</td>
-                    <td>{c.initials}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : <p className="small muted">No calibrations in the last 30 days. Check each thermometer at least weekly.</p>}
-      </div>
 
       <div className="no-print stack">
         <h2>Last 14 days</h2>

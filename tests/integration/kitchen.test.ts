@@ -12,10 +12,8 @@ import {
   kitchenAlerts,
   listAvailability,
   loadStarterChecklists,
-  logCalibration,
   logEntries,
   orderSheet,
-  recentCalibrations,
   removeChecklistTask,
   saveAvailability,
   saveChecklist,
@@ -99,8 +97,8 @@ describe("temp checks and times", () => {
   });
 });
 
-describe("temp log sign-off and calibration", () => {
-  it("lets managers sign a day and staff log calibrations", async () => {
+describe("temp log sign-off", () => {
+  it("lets managers sign a day", async () => {
     await expectAppError(signTempLog(db, cook, today, "CK", null), "forbidden");
     await expectAppError(signTempLog(db, owner, today, "", null), "bad_request");
     await expectAppError(signTempLog(db, owner, addDays(today, 1), "OK", null), "bad_request");
@@ -108,14 +106,6 @@ describe("temp log sign-off and calibration", () => {
     await signTempLog(db, owner, today, "OK", "Reviewed again");
     expect((await tempSignoff(db, owner, today))?.note).toBe("Reviewed again");
     expect(await tempSignoff(db, other, today)).toBeNull();
-
-    expect(await logCalibration(db, cook, { thermometer: "Probe 1", method: "ice", readingF: "32.5", initials: "CK" })).toBe(true);
-    await expectAppError(logCalibration(db, cook, { thermometer: "Probe 2", method: "ice", readingF: "36", initials: "CK" }), "bad_request");
-    expect(await logCalibration(db, cook, { thermometer: "Probe 2", method: "ice", readingF: "36", initials: "CK", correctiveAction: "Recalibrated" })).toBe(false);
-    await expectAppError(logCalibration(db, cook, { thermometer: "Probe 3", method: "boiling", readingF: "212" }), "bad_request");
-    const cals = await recentCalibrations(db, owner, addDays(today, -6));
-    expect(cals.map((c) => [c.thermometer, c.passed])).toEqual([["Probe 2", false], ["Probe 1", true]]);
-    expect(await recentCalibrations(db, other, addDays(today, -6))).toHaveLength(0);
   });
 });
 
