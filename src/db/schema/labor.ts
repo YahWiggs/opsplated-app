@@ -33,7 +33,7 @@ export interface StaffJob {
   rate: string | null;
 }
 
-/** People who work at a location. Not app users: most staff never sign in. */
+/** People who work at a location. Most never sign in; `userId` links the ones who do to their login. */
 export const staffMembers = pgTable(
   "staff_members",
   {
@@ -41,6 +41,8 @@ export const staffMembers = pgTable(
     organizationId: org(),
     locationId: loc(),
     name: text("name").notNull(),
+    /** Their team login, once a manager has matched it on the employee page. */
+    userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
     jobTitle: text("job_title"),
     /** Base hourly pay. Used to work out labor cost when a labor file has hours but no pay. */
     hourlyRate: money("hourly_rate"),
@@ -59,7 +61,10 @@ export const staffMembers = pgTable(
     createdAt: created(),
     updatedAt: updated(),
   },
-  (t) => [uniqueIndex("staff_members_loc_name_uq").on(t.locationId, sql`lower(${t.name})`)],
+  (t) => [
+    uniqueIndex("staff_members_loc_name_uq").on(t.locationId, sql`lower(${t.name})`),
+    uniqueIndex("staff_members_loc_user_uq").on(t.locationId, t.userId),
+  ],
 );
 
 /** One uploaded labor file (time cards or a payroll summary) for a date range. */

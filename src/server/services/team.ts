@@ -3,7 +3,7 @@ import { and, eq, inArray, isNull, max } from "drizzle-orm";
 import { hashPassword } from "better-auth/crypto";
 import { z } from "zod";
 import type { DbOrTx } from "@/db/client";
-import { account, locations, memberships, rolePermissions, session, user } from "@/db/schema";
+import { account, checklistAssignments, locations, memberships, rolePermissions, session, staffMembers, user } from "@/db/schema";
 import { CONFIGURABLE_ROLES, normalizePermissions, Permission, Role, ROLE_LABEL, ROLES } from "@/domain/permissions";
 import { audit, can, LocationContext, listAccessibleLocations, requirePermission, roleChecklists } from "../access";
 import { AppError } from "../errors";
@@ -232,6 +232,8 @@ export async function removeTeamMember(db: DbOrTx, ctx: LocationContext, userId:
   await assertCanEdit(db, ctx, target);
   await db.transaction(async (tx) => {
     await tx.delete(memberships).where(and(eq(memberships.userId, userId), eq(memberships.organizationId, ctx.organizationId)));
+    await tx.delete(checklistAssignments).where(and(eq(checklistAssignments.userId, userId), eq(checklistAssignments.organizationId, ctx.organizationId)));
+    await tx.update(staffMembers).set({ userId: null }).where(and(eq(staffMembers.userId, userId), eq(staffMembers.organizationId, ctx.organizationId)));
     await audit(tx, ctx, "team.member_removed", "user", userId, { role: target.role });
   });
   return target;
