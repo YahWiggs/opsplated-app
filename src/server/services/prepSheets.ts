@@ -1,8 +1,8 @@
 import { and, eq, gte, inArray, isNotNull } from "drizzle-orm";
 import type { Db, DbOrTx } from "@/db/client";
-import { ingredients, menuItems, prepSheetLines, prepSheets, recipes } from "@/db/schema";
-import { buildPrepSheet, HISTORY_WEEKS, PREP_GROUPS, prepGroup, SheetLine, SheetNode, toMake } from "@/domain/inventory/prepEstimate";
-import { versionOn } from "@/domain/inventory/recipes";
+import { ingredients, menuItems, prepItemRules, prepSheetLines, prepSheets, recipes } from "@/db/schema";
+import { assumedShareBy, buildPrepSheet, HISTORY_WEEKS, PREP_GROUPS, prepGroup, SheetLine, SheetNode, toMake } from "@/domain/inventory/prepEstimate";
+import { amountInYieldUnits, versionOn } from "@/domain/inventory/recipes";
 import { defaultDisplayUnit, normalizeUnit, toBase } from "@/domain/inventory/units";
 import { D, ZERO } from "@/domain/money";
 import { addDays } from "@/domain/sales/sales";
@@ -79,9 +79,186 @@ async function candidates(db: DbOrTx, ctx: LocationContext, date: string, keep: 
   const { usage, book } = await salesNodeUsage(db, ctx, addDays(date, -7 * HISTORY_WEEKS), addDays(date, -1));
   const sold = new Set<string>(keep);
   for (const day of usage.values()) for (const k of day.keys()) if (k.startsWith("m:")) sold.add(k);
-  const nodes = await sheetNodes(db, ctx, date, sold, book);
+  const [raw, rules] = await Promise.all([sheetNodes(db, ctx, date, sold, book), loadRules(db, ctx)]);
+  const nodes = raw.map((n) => withRule(n, rules.get(n.key), book));
   nodes.sort(bySection);
-  return { nodes, usage };
+  return { nodes, usage, rules };
+}
+
+// ---------------------------------------------------------------------------
+// Item rules: cover part of a day, count in packs, cap, shelf life
+// ---------------------------------------------------------------------------
+
+type RuleRow = typeof prepItemRules.$inferSelect;
+
+async function loadRules(db: DbOrTx, ctx: LocationContext) {
+  const rows = await db.select().from(prepItemRules).where(eq(prepItemRules.locationId, ctx.locationId));
+  return new Map(rows.map((r) => [r.nodeKey, r]));
+}
+
+/** How much of a node's usage unit one pack is, or null when the pack can't be converted. */
+function packPerUnit(n: SheetNode, rule: RuleRow, book: Awaited<ReturnType<typeof salesNodeUsage>>["book"]) {
+  if (!rule.packQuantity || !rule.packUnit) return null;
+  const qty = D(rule.packQuantity);
+  const unit = normalizeUnit(rule.packUnit);
+  if (n.key.startsWith("i:")) {
+    const ing = book.ingredients.get(n.key.slice(2));
+    if (!ing) return null;
+    const r = toBase(qty, unit, ing);
+    return r.ok && r.value.gt(0) ? r.value : null;
+  }
+  if (n.key.startsWith("r:")) {
+    const r = amountInYieldUnits(qty, unit, n.unit);
+    return typeof r === "string" || r.lte(0) ? null : r.times(n.perUnit);
+  }
+  return unit === "each" ? qty.times(n.perUnit) : null;
+}
+
+/** A sheet node with the store's rule for it: counted in packs, covering part of a day, capped. */
+function withRule(n: SheetNode, rule: RuleRow | undefined, book: Awaited<ReturnType<typeof salesNodeUsage>>["book"]): SheetNode {
+  if (!rule) return n;
+  const pack = packPerUnit(n, rule, book);
+  const fixed = rule.fixedNeed ? D(rule.fixedNeed) : null;
+  // A fixed amount can name what it's counted in (bag) without a size to convert.
+  const out: SheetNode = pack
+    ? { ...n, unit: rule.packLabel?.trim() || "pack", perUnit: pack, whole: true }
+    : fixed && rule.packLabel
+      ? { ...n, unit: rule.packLabel.trim(), whole: fixed.isInteger() }
+      : { ...n };
+  const dayShare = rule.coverUntil ? D(rule.coverShare ?? 100).div(100) : null;
+  const max = rule.maxNeed ? D(rule.maxNeed) : null;
+  if (dayShare || max || fixed) out.rule = { dayShare, max, fixed };
+  return out;
+}
+
+export interface PrepRuleView {
+  key: string;
+  name: string;
+  group: string;
+  /** The unit the item is counted in before any pack. */
+  unit: string;
+  coverUntil: string | null;
+  coverShare: string | null;
+  packQuantity: string | null;
+  packUnit: string | null;
+  packLabel: string | null;
+  maxNeed: string | null;
+  fixedNeed: string | null;
+  shelfLifeHours: number | null;
+  /** A pack is set but can't be converted to the item's unit. */
+  packProblem: boolean;
+}
+
+/** For managers: every item that can be on the prep sheet, with its rule if it has one. */
+export async function prepItemRuleList(db: DbOrTx, ctx: LocationContext): Promise<PrepRuleView[]> {
+  requirePermission(ctx, "ops:manage");
+  const { today } = await locationToday(db, ctx);
+  const { prep } = await getKitchenSettings(db, ctx);
+  const { usage, book } = await salesNodeUsage(db, ctx, addDays(today, -7 * HISTORY_WEEKS), addDays(today, -1));
+  const sold = new Set<string>(prep.everyday ?? []);
+  for (const day of usage.values()) for (const k of day.keys()) if (k.startsWith("m:")) sold.add(k);
+  const rules = await loadRules(db, ctx);
+  for (const k of rules.keys()) sold.add(k);
+  const nodes = (await sheetNodes(db, ctx, today, sold, book)).sort(bySection);
+  return nodes.map((n) => {
+    const r = rules.get(n.key);
+    return {
+      key: n.key,
+      name: n.name,
+      group: n.group,
+      unit: n.unit,
+      coverUntil: r?.coverUntil ?? null,
+      coverShare: r?.coverShare ? D(r.coverShare).toString() : null,
+      packQuantity: r?.packQuantity ? D(r.packQuantity).toString() : null,
+      packUnit: r?.packUnit ?? null,
+      packLabel: r?.packLabel ?? null,
+      maxNeed: r?.maxNeed ? D(r.maxNeed).toString() : null,
+      fixedNeed: r?.fixedNeed ? D(r.fixedNeed).toString() : null,
+      shelfLifeHours: r?.shelfLifeHours ?? null,
+      packProblem: !!r?.packQuantity && !packPerUnit(n, r, book),
+    };
+  });
+}
+
+export interface PrepRuleInput {
+  /** "" follows the store setting, "day" is all of the prep day, "HH:MM" is the prep day until then. */
+  cover: string;
+  coverShare: string;
+  packQuantity: string;
+  packUnit: string;
+  packLabel: string;
+  maxNeed: string;
+  fixedNeed: string;
+  shelfLifeHours: string;
+}
+
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Short notes for the sheet on items with their own rule, like "Until 1 PM · 24 hr shelf life". */
+export async function prepRuleNotes(db: DbOrTx, ctx: LocationContext) {
+  const rules = await loadRules(db, ctx);
+  const clock = (t: string) => {
+    const [h, m] = t.split(":").map(Number);
+    return `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "AM" : "PM"}`;
+  };
+  const out = new Map<string, string>();
+  for (const [k, r] of rules) {
+    const parts = [
+      r.fixedNeed ? "Same amount every day" : r.coverUntil === "day" ? "Today only" : r.coverUntil ? `Until ${clock(r.coverUntil)}, then make fresh` : null,
+      r.maxNeed ? `max ${D(r.maxNeed).toString()}` : null,
+      r.shelfLifeHours ? `${r.shelfLifeHours} hr shelf life` : null,
+    ].filter(Boolean);
+    if (parts.length) out.set(k, parts.join(" · "));
+  }
+  return out;
+}
+
+/**
+ * Save one item's rule (an all-blank rule removes it). Sheets for today and tomorrow are
+ * refreshed so the new needs show right away.
+ */
+export async function savePrepItemRule(db: Db, ctx: LocationContext, nodeKey: string, input: PrepRuleInput) {
+  requirePermission(ctx, "ops:manage");
+  if (!NODE_KEY.test(nodeKey)) throw new AppError("bad_request", "Invalid item.");
+  const cover = input.cover.trim();
+  if (cover && cover !== "day" && !TIME.test(cover)) throw new AppError("bad_request", "Pick a time for how long the item has to last.");
+  let coverShare: string | null = null;
+  if (cover) {
+    coverShare = cover === "day" ? "100" : amount(input.coverShare || String(assumedShareBy(cover)), "the share of the day's sales", { min: 0 });
+    if (D(coverShare!).gt(100)) throw new AppError("bad_request", "The share of the day's sales can't be over 100%.");
+  }
+  const packQuantity = amount(input.packQuantity, "the pack size", { min: 0 });
+  if (packQuantity && D(packQuantity).lte(0)) throw new AppError("bad_request", "The pack size must be more than 0.");
+  const packUnit = input.packUnit.trim().slice(0, 20) || null;
+  if (packQuantity && !packUnit) throw new AppError("bad_request", "Enter the pack size's unit, like gal or lb.");
+  const packLabel = input.packLabel.trim().slice(0, 20) || null;
+  const maxNeed = amount(input.maxNeed, "the most to have", { min: 0 });
+  const fixedNeed = amount(input.fixedNeed, "the fixed amount", { min: 0 });
+  const shelf = amount(input.shelfLifeHours, "the shelf life", { min: 0 });
+  if (shelf && (!D(shelf).isInteger() || D(shelf).gt(720))) throw new AppError("bad_request", "Shelf life is whole hours, up to 720.");
+  const values = {
+    coverUntil: cover || null,
+    coverShare,
+    packQuantity: packQuantity ? packQuantity : null,
+    packUnit: packQuantity ? packUnit : null,
+    packLabel: packQuantity || fixedNeed ? packLabel : null,
+    maxNeed,
+    fixedNeed,
+    shelfLifeHours: shelf ? Number(shelf) : null,
+  };
+  const blank = Object.values(values).every((v) => v === null);
+  if (blank) {
+    await db.delete(prepItemRules).where(and(eq(prepItemRules.locationId, ctx.locationId), eq(prepItemRules.nodeKey, nodeKey)));
+  } else {
+    await db
+      .insert(prepItemRules)
+      .values({ organizationId: ctx.organizationId, locationId: ctx.locationId, nodeKey, ...values, updatedBy: ctx.userId })
+      .onConflictDoUpdate({ target: [prepItemRules.locationId, prepItemRules.nodeKey], set: { ...values, updatedBy: ctx.userId, updatedAt: new Date() } });
+  }
+  const { today } = await locationToday(db, ctx);
+  const open = await db.select({ date: prepSheets.businessDate }).from(prepSheets).where(and(eq(prepSheets.locationId, ctx.locationId), gte(prepSheets.businessDate, today)));
+  for (const s of open) await buildSheet(db, ctx, s.date);
+  return !blank;
 }
 
 type PrepSettings = Awaited<ReturnType<typeof getKitchenSettings>>["prep"];
@@ -180,11 +357,13 @@ async function buildSheet(db: Db, ctx: LocationContext, date: string) {
         built.lines.map((l, i) => {
           const was = old.get(l.key);
           const whole = wholeOf.get(l.key) ?? false;
+          // A count in another unit (lb before it was counted in bags) no longer fits.
+          const onHand = was && was.unit === l.unit ? was.onHand : null;
           return {
-            ...lineValues(ctx, sheetId, l, whole, was?.onHand ?? null),
+            ...lineValues(ctx, sheetId, l, whole, onHand),
             // Same id, so a count being typed on another phone still saves.
             ...(was ? { id: was.id } : {}),
-            made: was?.made ?? false,
+            made: onHand !== null && (was?.made ?? false),
             added: !isEveryday(prep, l.key),
             sortOrder: i,
           };

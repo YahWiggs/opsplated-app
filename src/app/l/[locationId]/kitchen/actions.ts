@@ -15,7 +15,7 @@ import {
   getKitchenSettings,
   withdrawRequest,
 } from "@/server/services/ops";
-import { addPrepSheetItems, createPrepSheet, prepSheetExtras, removePrepSheetItem, savePrepCounts, savePrepSheetItems, setPrepMade } from "@/server/services/prepSheets";
+import { addPrepSheetItems, createPrepSheet, prepSheetExtras, removePrepSheetItem, savePrepCounts, savePrepItemRule, savePrepSheetItems, setPrepMade } from "@/server/services/prepSheets";
 import { isAppError } from "@/server/errors";
 import { requireLocationCtx } from "@/server/session";
 import { KitchenResult, run, str } from "./run";
@@ -147,6 +147,22 @@ export async function savePrepSheetItemsAction(locationId: string, _p: unknown, 
   return run(locationId, async ({ db, ctx }) => {
     const n = await savePrepSheetItems(db, ctx, f.getAll("listed").map(String), f.getAll("shown").map(String));
     return `Saved. Every new prep sheet starts with ${n === 1 ? "this item" : `these ${n} items`}.`;
+  });
+}
+
+export async function savePrepItemRuleAction(locationId: string, _p: unknown, f: FormData) {
+  return run(locationId, async ({ db, ctx }) => {
+    const kept = await savePrepItemRule(db, ctx, str(f, "nodeKey"), {
+      cover: str(f, "cover"),
+      coverShare: str(f, "coverShare"),
+      packQuantity: str(f, "packQuantity"),
+      packUnit: str(f, "packUnit"),
+      packLabel: str(f, "packLabel"),
+      maxNeed: str(f, "maxNeed"),
+      fixedNeed: str(f, "fixedNeed"),
+      shelfLifeHours: str(f, "shelfLifeHours"),
+    });
+    return kept ? "Rule saved. Today's and tomorrow's sheets are updated." : "Rule removed. The item follows the store settings again.";
   });
 }
 

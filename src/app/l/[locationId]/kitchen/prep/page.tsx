@@ -3,7 +3,7 @@ import Link from "next/link";
 import { Fragment } from "react";
 import { can } from "@/server/access";
 import { getKitchenSettings, locationToday } from "@/server/services/ops";
-import { getPrepSheet } from "@/server/services/prepSheets";
+import { getPrepSheet, prepRuleNotes } from "@/server/services/prepSheets";
 import { salesForecast } from "@/server/services/kitchen";
 import { requireLocationCtx } from "@/server/session";
 import { shortDate, usd } from "@/lib/format";
@@ -34,7 +34,7 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
   const printView = sp.print === "1";
   const manage = can(ctx, "ops:manage");
   const canPrep = can(ctx, "kitchen:prep");
-  const [found, settings, [forecast]] = await Promise.all([getPrepSheet(db, ctx, date), getKitchenSettings(db, ctx), salesForecast(db, ctx, date, 1)]);
+  const [found, settings, [forecast], notes] = await Promise.all([getPrepSheet(db, ctx, date), getKitchenSettings(db, ctx), salesForecast(db, ctx, date, 1), prepRuleNotes(db, ctx)]);
   const dow = new Date(`${date}T12:00:00Z`).getUTCDay();
   const day = DAY[dow];
   const nextDay = DAY[(dow + 1) % 7];
@@ -53,7 +53,7 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
       unit: l.unit,
       whole: l.whole,
       need: l.need,
-      basis: parts.length ? `Avg use ${parts.join(", ")}` : null,
+      basis: [notes.get(l.nodeKey), parts.length ? `Avg use ${parts.join(", ")}` : null].filter(Boolean).join(" · ") || null,
       onHand: l.onHand,
       toMake: l.toMake,
       made: l.made,
@@ -114,6 +114,7 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
           {date < tomorrow && <Link className="btn small secondary" href={`?date=${addDays(date, 1)}`}>Next day →</Link>}
           {found && <Link className="btn small secondary" href={`?date=${date}&print=1`}>Print</Link>}
           {manage && <Link className="btn small secondary" href={`${base}/prep/items`}>Everyday items</Link>}
+          {manage && <Link className="btn small secondary" href={`${base}/prep/rules`}>Item rules</Link>}
         </div>
       </div>
 

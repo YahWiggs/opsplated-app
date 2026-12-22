@@ -176,6 +176,13 @@
       "when": 1797919589982,
       "tag": "0025_checklist_assignments",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797920677774,
+      "tag": "0026_prep_item_rules",
+      "breakpoints": true
     }
   ]
 }
