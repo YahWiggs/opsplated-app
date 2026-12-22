@@ -4,28 +4,18 @@ import type { ScheduleResult } from "../actions";
 import { ActionForm } from "../../kitchen/ui";
 import { REQUEST_KIND_LABEL } from "../labels";
 
-
-export interface SwappableShift {
-  id: string;
-  employeeName: string;
-  label: string;
-}
-
 export function RequestForm({
   action,
   names,
   defaultName,
-  shifts,
 }: {
   action: (p: ScheduleResult, f: FormData) => Promise<ScheduleResult>;
   names: string[];
   defaultName: string;
-  shifts: SwappableShift[];
 }) {
   const [kind, setKind] = useState("time_off");
   const [name, setName] = useState(defaultName);
   const [allDay, setAllDay] = useState(true);
-  const mine = shifts.filter((s) => s.employeeName.toLowerCase() === name.trim().toLowerCase());
   return (
     <ActionForm action={action} submitLabel="Send request" resetOnSuccess>
       <div className="grid2">
@@ -33,7 +23,7 @@ export function RequestForm({
         <datalist id="req-names">{names.map((n) => <option key={n} value={n} />)}</datalist>
         <label className="field">Type
           <select name="kind" value={kind} onChange={(e) => setKind(e.target.value)}>
-            {Object.entries(REQUEST_KIND_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            {Object.entries(REQUEST_KIND_LABEL).filter(([k]) => k !== "shift_swap").map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
         </label>
       </div>
@@ -56,24 +46,13 @@ export function RequestForm({
           </div>
         </>
       )}
-      {kind === "shift_swap" && (
-        <div className="grid2">
-          <label className="field">Which shift
-            <select name="shiftId" required={mine.length > 0} defaultValue="">
-              <option value="" disabled>{mine.length ? "Pick a shift" : "No upcoming shifts for this name"}</option>
-              {mine.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-            </select>
-          </label>
-          <label className="field">Who takes it <span className="muted small">(blank = post as open shift)</span><input name="coverName" list="req-names" autoComplete="off" /></label>
-        </div>
-      )}
       {(kind === "availability" || kind === "other") && (
         <div className="grid2">
           <label className="field">Starting <span className="muted small">(optional)</span><input type="date" name="startDate" /></label>
         </div>
       )}
       <label className="field">{kind === "time_off" ? "Reason" : "Details"}
-        <textarea name="details" rows={2} required={kind === "availability" || kind === "other"} placeholder={kind === "time_off" ? "Optional: vacation, appointment, school…" : kind === "shift_swap" ? "Optional: anything the manager should know" : "What's changing?"} />
+        <textarea name="details" rows={2} required={kind === "availability" || kind === "other"} placeholder={kind === "time_off" ? "Optional: vacation, appointment, school…" : "What's changing?"} />
       </label>
     </ActionForm>
   );

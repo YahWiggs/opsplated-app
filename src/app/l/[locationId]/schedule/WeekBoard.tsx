@@ -219,6 +219,12 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
         d.weekNote && <div className="notice info">📌 {d.weekNote}</div>
       )}
 
+      {d.askedToCover > 0 && (
+        <p className="notice warn no-print">
+          {d.askedToCover === 1 ? "A teammate asked you to take a shift." : `${d.askedToCover} teammates asked you to take a shift.`} <Link href={`/l/${d.locationId}/schedule/requests`}>Answer</Link>
+        </p>
+      )}
+
       {!d.visible ? (
         <div className="card muted">This week&apos;s schedule isn&apos;t posted yet. Check back once your manager posts it.</div>
       ) : (
@@ -236,6 +242,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
                         <span>{shortRange(s.startTime, s.endTime)} · {hrs(s.hours)} h</span>
                         {s.position && <span className="muted small">{s.position}</span>}
                         {s.notes && <span className="small">💬 {s.notes}</span>}
+                        {s.swapPending ? <span className="chip-flag warn">⇄ {s.swapPending}</span> : d.canRequest && s.upcoming && <Link className="btn small secondary myshift-swap" href={`/l/${d.locationId}/schedule/requests?swap=${s.id}`} aria-label={`Swap ${day.dow} ${day.label} shift`}>⇄ Swap</Link>}
                       </div>
                     );
                   })}

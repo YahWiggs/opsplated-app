@@ -32,6 +32,9 @@ function createAuth() {
         mustChangePassword: { type: "boolean", required: false, defaultValue: false, input: false },
       },
     },
+    // The app has no "change my name" page, and the schedule matches logins to the roster by name,
+    // so a login can't rename itself into someone else's shifts.
+    disabledPaths: ["/update-user"],
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 10,

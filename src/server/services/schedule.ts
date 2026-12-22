@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, lte, inArray, sql } from "drizzle-orm";
+import { and, asc, between, eq, gte, lte, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DbOrTx } from "@/db/client";
 import {
@@ -53,6 +53,8 @@ export async function getScheduleSettings(db: DbOrTx, ctx: LocationContext) {
     payrollTaxPercent: loc?.payrollTaxPercent ?? "0",
     dayStart: row?.dayStart ?? "06:00",
     dayEnd: row?.dayEnd ?? "23:00",
+    /** Whether a manager approves shift swaps and open-shift pick-ups. */
+    swapNeedsApproval: row?.swapNeedsApproval ?? true,
   };
 }
 
@@ -61,7 +63,7 @@ const HEX = /^#[0-9a-f]{6}$/i;
 export async function saveScheduleSettings(
   db: DbOrTx,
   ctx: LocationContext,
-  input: { positions: SchedulePosition[]; presets: { label: string; start: string; end: string; breakMinutes: string | number; position: string }[]; laborTargetPct: string; overtimeAfter: string; dayStart: string; dayEnd: string },
+  input: { positions: SchedulePosition[]; presets: { label: string; start: string; end: string; breakMinutes: string | number; position: string }[]; laborTargetPct: string; overtimeAfter: string; dayStart: string; dayEnd: string; swapNeedsApproval?: boolean },
 ) {
   requirePermission(ctx, "ops:manage");
   const positions = input.positions
@@ -90,6 +92,7 @@ export async function saveScheduleSettings(
     overtimeAfter: ot.toString(),
     dayStart: parse(TIME, input.dayStart),
     dayEnd: parse(TIME, input.dayEnd),
+    ...(input.swapNeedsApproval === undefined ? {} : { swapNeedsApproval: input.swapNeedsApproval }),
   };
   await db
     .insert(scheduleSettings)
@@ -241,6 +244,7 @@ async function saveProfile(db: DbOrTx, ctx: LocationContext, id: string | null, 
     await db.update(scheduleShifts).set({ employeeName: name, staffMemberId: id }).where(and(eq(scheduleShifts.locationId, ctx.locationId), sql`lower(${scheduleShifts.employeeName}) = lower(${was})`));
     await db.update(staffAvailability).set({ employeeName: name, staffMemberId: id }).where(and(eq(staffAvailability.locationId, ctx.locationId), sql`lower(${staffAvailability.employeeName}) = lower(${was})`));
     await db.update(employeeRequests).set({ employeeName: name }).where(and(eq(employeeRequests.locationId, ctx.locationId), sql`lower(${employeeRequests.employeeName}) = lower(${was})`));
+    await db.update(employeeRequests).set({ coverName: name }).where(and(eq(employeeRequests.locationId, ctx.locationId), sql`lower(${employeeRequests.coverName}) = lower(${was})`));
   }
   if (saved.hourlyRate !== prev.hourlyRate || saved.salaryAmount !== prev.salaryAmount || saved.salaryPeriod !== prev.salaryPeriod) await recalcPayFromRates(db, ctx);
   await audit(db, ctx, "staff.updated", "staff_member", id, { name });
@@ -257,7 +261,8 @@ export async function setRosterActive(db: DbOrTx, ctx: LocationContext, id: stri
 // Weeks and shifts
 // ---------------------------------------------------------------------------
 
-async function touchWeek(db: DbOrTx, ctx: LocationContext, date: string) {
+/** Mark the week as changed, so the board shows it differs from what was posted. */
+export async function touchWeek(db: DbOrTx, ctx: LocationContext, date: string) {
   const { loc } = await locationToday(db, ctx);
   const weekStart = startOfWeek(date, loc.weekStart);
   await db
@@ -491,8 +496,10 @@ export async function scheduleWeekData(db: DbOrTx, ctx: LocationContext, weekSta
         and(
           eq(employeeRequests.locationId, ctx.locationId),
           inArray(employeeRequests.status, ["pending", "approved"]),
-          lte(employeeRequests.startDate, end),
-          gte(sql`coalesce(${employeeRequests.endDate}, ${employeeRequests.startDate})`, weekStart),
+          or(
+            and(lte(employeeRequests.startDate, end), gte(sql`coalesce(${employeeRequests.endDate}, ${employeeRequests.startDate})`, weekStart)),
+            between(employeeRequests.tradeDate, weekStart, end),
+          ),
         ),
       ),
     getScheduleSettings(db, ctx),
