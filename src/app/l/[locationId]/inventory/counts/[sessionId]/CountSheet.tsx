@@ -200,7 +200,7 @@ export function CountSheet({ locationId, sessionId, version, type, lines, canApp
         })}
       </div>
       {message && <p className={`notice ${message.tone}`} role="status">{message.text}</p>}
-      <div className="row" style={{ position: "sticky", bottom: 72, background: "var(--bg, #f6f4ef)", padding: "8px 0" }}>
+      <div className="row savebar">
         <button className="btn" disabled={pending || dirty.size === 0} onClick={() => start(async () => { await save(); })}>
           {dirty.size ? `Save ${dirty.size} change${dirty.size === 1 ? "" : "s"}` : "All saved"}
         </button>
