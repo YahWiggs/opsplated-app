@@ -35,6 +35,16 @@ A failed payment keeps the account open for 14 days while Stripe retries the car
 
 To make a company free: `update organization_billing set exempt = true where organization_id = '...'` (insert the row if it has none).
 
+## Turning on password reset emails
+
+The "Forgot your password?" link is hidden until `RESEND_API_KEY` is set.
+
+1. In [Resend](https://resend.com/domains), add `opsplated.com` and copy the DNS records it shows to wherever the domain's DNS is managed. Wait until Resend shows the domain as verified.
+2. Create an [API key](https://resend.com/api-keys) with **Sending access** only.
+3. Set `RESEND_API_KEY` on the deployment, then redeploy. `EMAIL_FROM` is optional and defaults to `OpsPlated <noreply@opsplated.com>`.
+
+Links go back to the address the person asked from, which must be listed in `BETTER_AUTH_TRUSTED_ORIGINS`.
+
 ## Backups
 
 - Enable the provider's point-in-time recovery (Neon and Supabase both offer it) with at least 7 days of history.

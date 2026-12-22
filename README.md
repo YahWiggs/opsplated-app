@@ -4,7 +4,7 @@ Restaurant back-office SaaS: invoice processing, sales reporting, inventory coun
 
 ## What works today
 
-- **Accounts:** email/password sign-up and sign-in, optional TOTP two-factor, database-backed rate limits.
+- **Accounts:** email/password sign-up and sign-in, password reset by email, optional TOTP two-factor, database-backed rate limits.
 - **Organizations and locations:** onboarding creates an org with an owner, location settings (timezone, week start, business-day cutoff, food target, COGS categories, reconcile tolerance, fee allocation).
 - **Team logins and permissions:** the owner who signs up sees everything. On the Team page owners add logins for managers, shift leads, team members and accountants, pick their locations, and give them a temporary password (they choose their own on first sign-in). Owners set a checklist per role ("What each role can see") covering sales and reports, invoices, labor and tips, inventory, each kitchen tab, settings and team management, and can give one person their own checklist. Managers can be allowed to add people below manager, but only with access they have themselves. Menus, pages, server actions and API routes all check the same permissions; every query is scoped to the location server-side and other tenants get a 404.
 - **Billing:** Stripe subscriptions per location ($79 a month or $790 a year, 14-day trial, $49 founder price with a code). Accounts lock without a trial or paid plan, checked on every page, action and API call; their data is kept. Owners manage cards, receipts and cancellation on Stripe's hosted page. Off until `STRIPE_SECRET_KEY` is set.

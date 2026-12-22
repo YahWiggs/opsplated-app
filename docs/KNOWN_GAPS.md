@@ -3,7 +3,7 @@
 - **POS and vendor templates:** only the generic CSV/XLSX templates exist. Specific POS sales exports and broadline vendor invoice layouts need authorized sample files before templates are added.
 - **PDF and photo invoices** need `ANTHROPIC_API_KEY`. Without it they are stored and keyed in by hand on the review screen.
 - **Malware scanning:** uploads are type-sniffed and active PDF/XLSX content is rejected, but there is no antivirus scan yet.
-- **Email:** no email provider is wired up, so there is no email verification, password reset email or team invite email. Owners create team logins with a temporary password and pass it on; the person picks their own on first sign-in.
+- **Email:** only password reset emails are sent. There is no email verification or team invite email. Owners create team logins with a temporary password and pass it on; the person picks their own on first sign-in.
 - **Team logins need an email address** as the sign-in name. Username-only logins for staff without email are not built yet.
 - **Recipes for team members:** recipe pages show costs, so they need "Edit ingredients, costs and recipes" or "See sales, purchasing and food cost numbers". A cost-free recipe view for the line is not built yet.
 - **Billing:** one plan size per location. There is no screen to add a second location yet; when there is, it must also raise the Stripe subscription quantity.
