@@ -20,13 +20,34 @@ import { DraftHeader, DraftLine, reconcileInvoice } from "@/domain/invoices/reco
 import { TEMPLATES_UPDATED_AT } from "@/domain/invoices/tabularExtractor";
 import { assertTransition, ExtractedInvoice, InvoiceStatus } from "@/domain/invoices/types";
 import { D, parseAmount, ZERO } from "@/domain/money";
+import { matchStandardVendor, normalizeVendorName } from "@/domain/vendors";
 import { audit, can, LocationContext, requireAnyPermission, requirePermission } from "../access";
 import { AppError } from "../errors";
 import { postInvoiceReceipts, reverseMovements } from "./inventory";
+import { ensureStandardVendors } from "./vendors";
 import type { Storage } from "../storage";
 
-export function normalizeVendorName(name: string) {
-  return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+export { normalizeVendorName };
+export { ensureStandardVendors };
+
+/**
+ * Find the vendor a receipt name belongs to: an exact (normalized) name first, then a standard
+ * vendor whose pattern matches, so "SAM'S CLUB #6372" lands on Sam's Club.
+ */
+async function findVendorByName(db: DbOrTx, organizationId: string, rawName: string) {
+  const [exact] = await db
+    .select({ id: vendors.id })
+    .from(vendors)
+    .where(and(eq(vendors.organizationId, organizationId), eq(vendors.normalizedName, normalizeVendorName(rawName))));
+  if (exact) return exact.id;
+  const std = matchStandardVendor(rawName);
+  if (!std) return null;
+  await ensureStandardVendors(db, organizationId);
+  const [v] = await db
+    .select({ id: vendors.id })
+    .from(vendors)
+    .where(and(eq(vendors.organizationId, organizationId), eq(vendors.normalizedName, normalizeVendorName(std.name)), isNull(vendors.deletedAt)));
+  return v?.id ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -107,11 +128,7 @@ export async function applyExtraction(db: Db, invoiceId: string, extraction: Ext
 
     let vendorId: string | null = null;
     if (extraction.vendorName.value) {
-      const [v] = await tx
-        .select({ id: vendors.id })
-        .from(vendors)
-        .where(and(eq(vendors.organizationId, inv.organizationId), eq(vendors.normalizedName, normalizeVendorName(extraction.vendorName.value))));
-      vendorId = v?.id ?? null;
+      vendorId = await findVendorByName(tx, inv.organizationId, extraction.vendorName.value);
     }
 
     // Look up saved SKU mappings to pre-fill categories.
@@ -252,6 +269,7 @@ export async function getInvoiceForReview(db: DbOrTx, storage: Storage, ctx: Loc
     .select({ fromSameFile: sql<number>`count(*)::int` })
     .from(invoices)
     .where(and(eq(invoices.documentId, inv.documentId), eq(invoices.locationId, ctx.locationId), ne(invoices.status, "deleted")));
+  await ensureStandardVendors(db, ctx.organizationId);
   const vendorList = await db
     .select({ id: vendors.id, name: vendors.name })
     .from(vendors)
@@ -366,7 +384,9 @@ export async function saveInvoiceReview(db: Db, ctx: LocationContext, invoiceId:
 
     let vendorId = input.vendorId ?? null;
     if (!vendorId && input.newVendorName?.trim()) {
-      const name = input.newVendorName.trim();
+      const typed = input.newVendorName.trim();
+      // Typing "Sams club" picks the standard Sam's Club instead of making a near-duplicate.
+      const name = matchStandardVendor(typed)?.name ?? typed;
       const normalized = normalizeVendorName(name);
       await tx
         .insert(vendors)

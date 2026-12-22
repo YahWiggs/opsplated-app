@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { isAppError } from "@/server/errors";
 import { approveCount, CountEntryInput, CountType, createCountSession, saveCountEntries, voidCount } from "@/server/services/counts";
 import { createIngredient, IngredientInput, mapVendorProduct, updateIngredient } from "@/server/services/inventory";
+import { addBottledDrinks } from "@/server/services/bottledDrinks";
 import { requireLocationCtx } from "@/server/session";
 
 export type ActionResult = { ok: true; message?: string; data?: unknown } | { ok: false; message: string; details?: unknown } | null;
@@ -121,6 +122,21 @@ export async function voidCountAction(locationId: string, sessionId: string, rea
     await voidCount(db, ctx, sessionId, reason);
     refresh();
     return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+export async function addBottledDrinksAction(locationId: string, _p: ActionResult): Promise<ActionResult> {
+  const { ctx, db } = await requireLocationCtx(locationId, "inventory:manage");
+  try {
+    const r = await addBottledDrinks(db, ctx);
+    refresh();
+    const parts = [
+      r.ingredientsCreated.length ? `Added ${r.ingredientsCreated.length} drinks` : "All drinks were already on the list",
+      `${r.posNamesLinked.length} POS names now use them`,
+    ];
+    return { ok: true, message: `${parts.join("; ")}.`, data: r };
   } catch (e) {
     return fail(e);
   }

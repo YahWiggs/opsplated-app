@@ -5,6 +5,7 @@ import { auditEvents, locations, memberships, organizations } from "@/db/schema"
 import { SPEND_CATEGORIES } from "@/domain/costEngine";
 import { AppError } from "../errors";
 import { LocationContext, requirePermission } from "../access";
+import { ensureStandardVendors } from "./vendors";
 
 export const onboardingSchema = z.object({
   organizationName: z.string().trim().min(2).max(120),
@@ -40,6 +41,7 @@ export async function createOrganizationWithLocation(db: Db, userId: string, raw
       })
       .returning();
     await tx.insert(memberships).values({ userId, organizationId: org.id, locationId: null, role: "owner" });
+    await ensureStandardVendors(tx, org.id);
     await tx.insert(auditEvents).values({
       organizationId: org.id,
       locationId: loc.id,

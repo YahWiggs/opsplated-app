@@ -10,6 +10,7 @@ import { parseCsvTable, parseXlsxTable } from "@/domain/spreadsheets";
 import { audit, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
 import type { Storage } from "../storage";
+import { autoLinkBottledDrinkNames } from "./bottledDrinks";
 import { normalizeAlias, resolvePosNames } from "./recipes";
 
 /**
@@ -188,7 +189,8 @@ export async function createImport(tx: DbOrTx, ctx: LocationContext, parsed: { r
       })),
     );
   }
-  await audit(tx, ctx, "item_sales.imported", "item_sales_import", imp.id, { startDate: imp.startDate, endDate: imp.endDate, rows: parsed.rows.length });
+  const drinksLinked = await autoLinkBottledDrinkNames(tx, ctx, [...new Set(parsed.rows.map((r) => r.rawName))]);
+  await audit(tx, ctx, "item_sales.imported", "item_sales_import", imp.id, { startDate: imp.startDate, endDate: imp.endDate, rows: parsed.rows.length, drinksLinked });
   return imp;
 }
 
