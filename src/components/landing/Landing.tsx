@@ -18,7 +18,7 @@ function LogoMark({ size = 44 }: { size?: number }) {
   );
 }
 
-export function Landing({ signedIn }: { signedIn: boolean }) {
+export function Landing({ signedIn, showPricing }: { signedIn: boolean; showPricing: boolean }) {
   const [tab, setTab] = useState<Tab>("toolkit");
 
   // #app opens the app tab, so the link can be shared or bookmarked.
@@ -99,7 +99,7 @@ export function Landing({ signedIn }: { signedIn: boolean }) {
         <ToolkitTab onSeeApp={() => choose("app")} />
       </div>
       <div role="tabpanel" id="panel-app" aria-labelledby="tab-app" hidden={tab !== "app"}>
-        <AppTab signedIn={signedIn} onSeeToolkit={() => choose("toolkit")} />
+        <AppTab signedIn={signedIn} showPricing={showPricing} onSeeToolkit={() => choose("toolkit")} />
       </div>
 
       <footer className={s.footer}>

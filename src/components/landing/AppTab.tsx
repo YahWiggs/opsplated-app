@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { PLANS, planPrice, TRIAL_DAYS } from "@/domain/billing";
 import s from "./landing.module.css";
 
 const GROUPS: { title: string; color: string; items: [string, string][] }[] = [
@@ -44,7 +45,7 @@ const STEPS: [string, string][] = [
   ["Hand your team a login", "Crew log temps, counts and checklists from their phones. You see it all in one place."],
 ];
 
-export function AppTab({ signedIn, onSeeToolkit }: { signedIn: boolean; onSeeToolkit: () => void }) {
+export function AppTab({ signedIn, showPricing, onSeeToolkit }: { signedIn: boolean; showPricing: boolean; onSeeToolkit: () => void }) {
   return (
     <>
       <div className={s.opener}>
@@ -67,7 +68,7 @@ export function AppTab({ signedIn, onSeeToolkit }: { signedIn: boolean; onSeeToo
                     Log in
                   </Link>
                   <Link className={`${s.btn} ${s.ghost}`} href="/sign-up">
-                    Create an account
+                    {showPricing ? `Start ${TRIAL_DAYS}-day free trial` : "Create an account"}
                   </Link>
                 </>
               )}
@@ -121,6 +122,30 @@ export function AppTab({ signedIn, onSeeToolkit }: { signedIn: boolean; onSeeToo
             ))}
           </ol>
         </section>
+
+        {showPricing && (
+          <section className={s.block} aria-labelledby="price-h">
+            <div className={s.head}>
+              <h2 id="price-h">One price, everything included</h2>
+              <p className={s.lead}>Free for {TRIAL_DAYS} days. Every feature, with logins for your whole team. Cancel any time.</p>
+            </div>
+            <div className={s.cmpGrid}>
+              <div className={s.price}>
+                <h3>Monthly</h3>
+                <p><b>{planPrice(PLANS.monthly)}</b> a month per location</p>
+              </div>
+              <div className={s.price}>
+                <h3>Annual</h3>
+                <p><b>{planPrice(PLANS.annual)}</b> a year per location. That&apos;s two months free.</p>
+              </div>
+            </div>
+            {!signedIn && (
+              <div className={s.cta} style={{ marginTop: 24 }}>
+                <Link className={s.btn} href="/sign-up">Start {TRIAL_DAYS}-day free trial</Link>
+              </div>
+            )}
+          </section>
+        )}
 
         <section className={s.compare} aria-labelledby="cmp-h">
           <h2 id="cmp-h">Toolkit or app?</h2>
