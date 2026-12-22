@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { can } from "@/server/access";
 import { locationToday } from "@/server/services/ops";
 import { canSeeSchedule, scheduleWeekData } from "@/server/services/schedule";
+import { isPickUp, requestsWaiting } from "@/server/services/shiftSwaps";
 import { requireLocationCtx } from "@/server/session";
 import { redirect } from "next/navigation";
 import { dayOfWeek, startOfWeek } from "@/domain/calendar";
@@ -92,10 +93,13 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
     hours: n2(shiftHours(s.startTime, s.endTime, s.breakMinutes))!,
     color: colorOf(s.position),
     warnings: manage ? shiftWarnings(s, { weekShifts: shifts, staff, availability: avail, timeOff, weekday: dayOfWeek(s.shiftDate), overtimeAfter: settings.overtimeAfter }) : [],
+    upcoming: s.shiftDate >= today,
     swapPending: (() => {
-      const r = data.swaps.find((x) => x.shiftId === s.id);
+      const r = data.swaps.find((x) => x.shiftId === s.id || x.tradeShiftId === s.id);
       if (!r) return null;
-      return r.coverName && sameName(r.coverName, r.employeeName) && !s.employeeName ? `${r.employeeName} wants it` : `Swap asked${r.coverName ? ` → ${r.coverName}` : ""}`;
+      if (isPickUp(r)) return `${r.employeeName} wants it`;
+      if (r.tradeShiftId) return `Trade asked: ${r.employeeName} and ${r.coverName}`;
+      return `Swap asked${r.coverName ? ` → ${r.coverName}` : ""}`;
     })(),
   }));
 
@@ -151,6 +155,7 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
     manage,
     showPay,
     canRequest: can(ctx, "kitchen:requests"),
+    askedToCover: (await requestsWaiting(db, ctx)).asked,
     published: data.published,
     publishedAt: data.week?.publishedAt?.toISOString() ?? null,
     changedSincePublish: data.changedSincePublish,

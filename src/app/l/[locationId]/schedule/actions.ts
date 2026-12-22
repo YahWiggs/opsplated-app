@@ -1,5 +1,6 @@
 "use server";
-import { decideRequest, submitRequest, withdrawRequest } from "@/server/services/ops";
+import { submitRequest, withdrawRequest } from "@/server/services/ops";
+import { answerSwap, decideRequest, requestSwap, type SwapOutcome } from "@/server/services/shiftSwaps";
 import { deleteAvailability, saveAvailability, setSalesEstimate, type AvailabilityDayInput } from "@/server/services/kitchen";
 import {
   clearWeek,
@@ -15,6 +16,7 @@ import {
   saveWeekNote,
   setRosterActive,
 } from "@/server/services/schedule";
+import { AppError } from "@/server/errors";
 import { run, str } from "../kitchen/run";
 
 export type { KitchenResult as ScheduleResult } from "../kitchen/run";
@@ -171,20 +173,47 @@ export async function submitRequestAction(locationId: string, _p: unknown, f: Fo
       endDate: str(f, "endDate"),
       fromTime: allDay ? "" : str(f, "fromTime"),
       toTime: allDay ? "" : str(f, "toTime"),
-      shiftId: str(f, "shiftId"),
-      coverName: str(f, "coverName"),
       details: str(f, "details"),
     });
     return "Request sent. A manager will approve or deny it.";
   });
 }
 
-/** An employee asks to pick up an open shift. A manager approves it like a swap. */
-export async function pickUpShiftAction(locationId: string, shiftId: string, name: string) {
+function outcome(o: SwapOutcome, done: string): string {
+  if (o.state === "done") return done;
+  if (o.state === "asked") return `${o.cover} has been asked. ${o.thenManager ? "Once they say yes, a manager approves it." : "The schedule updates when they say yes."}`;
+  return o.reasons.length ? `Sent to a manager, because: ${o.reasons.join("; ")}.` : "Sent to a manager to approve.";
+}
+
+/** Give a shift away, trade it, or offer it to anyone. */
+export async function requestSwapAction(locationId: string, _p: unknown, f: FormData) {
   return run(locationId, async ({ db, ctx }) => {
-    await submitRequest(db, ctx, { employeeName: name, kind: "shift_swap", shiftId, coverName: name, details: "Wants to pick up this open shift." });
-    return "Asked to pick it up. A manager will confirm.";
+    const mode = str(f, "mode");
+    const cover = mode === "open" ? "" : str(f, "coverName");
+    if (mode !== "open" && !cover.trim()) throw new AppError("bad_request", "Pick who's taking the shift.");
+    if (mode === "trade" && !str(f, "tradeShiftId")) throw new AppError("bad_request", "Pick which shift you'd take in return.");
+    const o = await requestSwap(db, ctx, {
+      employeeName: str(f, "employeeName"),
+      shiftId: str(f, "shiftId"),
+      coverName: cover,
+      tradeShiftId: mode === "trade" ? str(f, "tradeShiftId") : "",
+      details: str(f, "details"),
+    });
+    return outcome(o, mode === "open" ? "Done. It's an open shift now." : mode === "trade" ? "Done. The shifts are swapped on the schedule." : `Done. ${cover} has the shift now.`);
   });
+}
+
+/** The person asked to take a shift says yes or no. */
+export async function answerSwapAction(locationId: string, id: string, yes: boolean) {
+  return run(locationId, async ({ db, ctx }) => {
+    const o = await answerSwap(db, ctx, id, yes);
+    return o.state === "declined" ? "OK, we'll let them know." : outcome(o, "Done. The schedule is updated.");
+  });
+}
+
+/** An employee asks for an open shift. */
+export async function pickUpShiftAction(locationId: string, shiftId: string, name: string) {
+  return run(locationId, async ({ db, ctx }) => outcome(await requestSwap(db, ctx, { employeeName: name, shiftId, coverName: name }), "It's yours. The schedule is updated."));
 }
 
 export async function decideRequestAction(locationId: string, id: string, decision: "approved" | "denied", response: string) {
@@ -219,6 +248,7 @@ export async function saveScheduleSettingsAction(locationId: string, _p: unknown
       overtimeAfter: str(f, "overtimeAfter"),
       dayStart: str(f, "dayStart"),
       dayEnd: str(f, "dayEnd"),
+      swapNeedsApproval: str(f, "swapNeedsApproval") !== "no",
     });
     return "Schedule settings saved.";
   });

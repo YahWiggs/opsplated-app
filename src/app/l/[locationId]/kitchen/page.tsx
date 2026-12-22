@@ -6,6 +6,7 @@ import { checklistDay, kitchenAlerts, orderSheet, salesForecast } from "@/server
 import { onlyAssigned } from "@/server/services/checklistAssignments";
 import { prepSheetProgress } from "@/server/services/prepSheets";
 import { getKitchenSettings, listBudgetItems, listCheckpoints, listRequests, locationToday, readingsForDate, shiftsForWeek, wasteBetween } from "@/server/services/ops";
+import { requestsWaiting } from "@/server/services/shiftSwaps";
 import { requireLocationCtx } from "@/server/session";
 import { usd } from "@/lib/format";
 import { budgetSummary } from "@/domain/ops";
@@ -42,7 +43,8 @@ export default async function Kitchen({ params }: PageProps<"/l/[locationId]/kit
   const toOrder = order.filter((o) => Number(o.orderQty ?? o.suggested ?? 0) > 0).length;
   const checkedToday = new Set(readings.map((r) => r.r.checkpointId));
   const outToday = readings.filter((r) => !r.r.inRange).length;
-  const pending = requests.filter((r) => r.status === "pending" && (manage || r.submittedBy === ctx.userId)).length;
+  const waiting = await requestsWaiting(db, ctx);
+  const pending = requests.filter((r) => r.status === "pending" && r.submittedBy === ctx.userId).length;
   const todayShifts = shifts.filter((s) => s.shiftDate === today);
   const b = budgetSummary(budget, today, addDays(today, 90));
   const base = `/l/${locationId}/kitchen`;
@@ -87,7 +89,7 @@ export default async function Kitchen({ params }: PageProps<"/l/[locationId]/kit
         {show("prep") && tile("prep", "Prep sheet", !prep.created ? "Create" : !prep.counted ? "Count" : `${prep.made}/${prep.toMake}`, !prep.created ? "today's prep sheet" : !prep.counted ? "enter what's on hand" : "items made today")}
         {show("checklists") && tile("checklists", "Checklists", tasksTotal ? `${tasksDone}/${tasksTotal}` : "Set up", tasksTotal ? "tasks done today" : "opening, closing, cleaning")}
         {show("schedule") && tile(`/l/${locationId}/schedule`, "Schedule", String(todayShifts.length), `on today · ${shifts.length} shifts this week`)}
-        {show("requests") && tile(`/l/${locationId}/schedule/requests`, "Employee requests", String(pending), manage ? "waiting for your answer" : "of yours pending", pending && manage ? "warn" : undefined)}
+        {show("requests") && tile(`/l/${locationId}/schedule/requests`, "Employee requests", String(waiting.asked || (manage ? waiting.toApprove : pending)), waiting.asked ? "asking you to cover a shift" : manage ? "waiting for your answer" : "of yours pending", waiting.asked || waiting.toApprove ? "warn" : undefined)}
         {show("waste") && (seeNumbers
           ? tile("waste", "Waste", usd(sum(waste.map((w) => D(w.estimatedCost ?? 0))).toFixed(2), 0), `${waste.length} entries this week`)
           : tile("waste", "Waste", String(waste.length), "entries this week"))}

@@ -276,6 +276,10 @@ details summary { cursor: pointer; color: var(--bad); }
 .kind-pick .kind.on { background: var(--teal); color: #fff; border-color: var(--teal); }
 .myweek { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
 .myshift { display: grid; gap: 2px; border-left: 4px solid var(--c, #5b7083); background: color-mix(in srgb, var(--c, #5b7083) 10%, #fff); border-radius: 6px; padding: 8px 10px; font-size: 14px; }
+.myshift-swap { justify-self: start; margin-top: 6px; min-height: 36px; }
+.tab-count { display: inline-block; margin-left: 6px; min-width: 20px; padding: 1px 6px; border-radius: 99px; background: var(--orange); color: var(--teal-deep); font: 700 12px/18px var(--body); text-align: center; }
+.swap-ends { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
+.swap-ends > div { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; display: grid; gap: 2px; }
 /* Day view */
 .timeline { display: grid; grid-template-columns: 170px 1fr; border: 1px solid var(--line); border-radius: 8px; background: #fff; overflow-x: auto; min-width: 0; }
 .timeline .tl-head, .timeline .tl-row { display: contents; }

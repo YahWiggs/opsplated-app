@@ -1,6 +1,5 @@
 "use server";
 import {
-  decideRequest,
   deleteBudgetItem,
   deleteWaste,
   logReadings,
@@ -11,9 +10,7 @@ import {
   saveBudgetItem,
   saveCheckpoint,
   savePrepSettings,
-  submitRequest,
   getKitchenSettings,
-  withdrawRequest,
 } from "@/server/services/ops";
 import { addPrepSheetItems, createPrepSheet, prepSheetExtras, removePrepSheetItem, savePrepCounts, savePrepItemRule, savePrepSheetItems, setPrepMade } from "@/server/services/prepSheets";
 import { isAppError } from "@/server/errors";
@@ -92,29 +89,6 @@ export async function deleteWasteAction(locationId: string, id: string) {
   return run(locationId, async ({ db, ctx }) => {
     await deleteWaste(db, ctx, id);
     return "Entry deleted.";
-  });
-}
-
-// Employee requests ----------------------------------------------------------
-
-export async function submitRequestAction(locationId: string, _p: unknown, f: FormData) {
-  return run(locationId, async ({ db, ctx }) => {
-    await submitRequest(db, ctx, { employeeName: str(f, "employeeName"), kind: str(f, "kind"), startDate: str(f, "startDate"), endDate: str(f, "endDate"), details: str(f, "details") });
-    return "Request sent. A manager will approve or deny it here.";
-  });
-}
-
-export async function decideRequestAction(locationId: string, id: string, decision: "approved" | "denied", response: string) {
-  return run(locationId, async ({ db, ctx }) => {
-    await decideRequest(db, ctx, id, decision, response);
-    return decision === "approved" ? "Approved." : "Denied.";
-  });
-}
-
-export async function withdrawRequestAction(locationId: string, id: string) {
-  return run(locationId, async ({ db, ctx }) => {
-    await withdrawRequest(db, ctx, id);
-    return "Withdrawn.";
   });
 }
 

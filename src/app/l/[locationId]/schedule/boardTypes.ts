@@ -14,6 +14,8 @@ export interface BoardShift {
   warnings: { tone: "bad" | "warn"; text: string }[];
   /** A pending swap or pick-up request on this shift. */
   swapPending: string | null;
+  /** Still ahead, so it can be swapped. */
+  upcoming: boolean;
 }
 
 export interface BoardNote {
@@ -83,6 +85,8 @@ export interface BoardData {
   manage: boolean;
   showPay: boolean;
   canRequest: boolean;
+  /** Teammates waiting for this person to say whether they can cover. */
+  askedToCover: number;
   published: boolean;
   publishedAt: string | null;
   changedSincePublish: boolean;
