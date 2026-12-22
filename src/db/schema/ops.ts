@@ -13,6 +13,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { PrepDays } from "@/domain/closures";
 import { locations, organizations } from "./app";
 import { user } from "./auth";
 import { ingredients, menuItems, recipes } from "./inventory";
@@ -342,8 +343,8 @@ export const prepSheets = pgTable(
     businessDate: date("business_date").notNull(),
     /** counting until counts are saved, then counted. */
     status: text("status").notNull().default("counting"),
-    /** Settings the estimate was made with: countAt, coverUntil, coverShare, cushionPct. */
-    settings: jsonb("settings").$type<{ countAt: string; coverUntil: string; coverShare: number; cushionPct: number }>().notNull(),
+    /** Settings the estimate was made with, and the days it covers (missing on sheets from before closed days existed). */
+    settings: jsonb("settings").$type<{ countAt: string; coverUntil: string; coverShare: number; cushionPct: number; days?: PrepDays }>().notNull(),
     /** How many same-weekday days of item sales the estimate used, for the day and the next day. */
     todayDays: smallint("today_days").notNull().default(0),
     tomorrowDays: smallint("tomorrow_days").notNull().default(0),

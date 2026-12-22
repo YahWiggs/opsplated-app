@@ -14,6 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { ClosedDate, WeekHours } from "@/domain/closures";
 import { user } from "./auth";
 
 /**
@@ -79,6 +80,17 @@ export const locations = pgTable(
     laborTargetPercent: numeric("labor_target_percent", { precision: 6, scale: 3 }),
     /** Pay hours past the overtime limit at the regular rate instead of 1.5x, everywhere labor is costed. */
     noOvertimeRate: boolean("no_overtime_rate").notNull().default(false),
+    /** Employer payroll taxes as a percent of wages, added to labor cost where a labor file doesn't include them. */
+    payrollTaxPercent: numeric("payroll_tax_percent", { precision: 5, scale: 2 }).notNull().default("0"),
+    /** Opening hours, Sunday to Saturday, null for a closed weekday. Null until set, which means open every day. */
+    storeHours: jsonb("store_hours").$type<WeekHours>(),
+    /** Holidays the store closes for every year (keys from HOLIDAYS). */
+    closedHolidays: text("closed_holidays").array().notNull().default(sql`'{}'::text[]`),
+    /** One-off closed days. */
+    closedDates: jsonb("closed_dates").$type<ClosedDate[]>().notNull().default([]),
+    /** Email alert kinds that are on (keys from EMAIL_ALERTS), and the logins that get them. */
+    emailAlerts: text("email_alerts").array().notNull().default(sql`'{}'::text[]`),
+    emailAlertUsers: text("email_alert_users").array().notNull().default(sql`'{}'::text[]`),
     /** Spend categories counted as food purchases. */
     cogsCategories: text("cogs_categories").array().notNull().default(sql`ARRAY['food']::text[]`),
     reconcileTolerance: money("reconcile_tolerance").notNull().default("0.02"),
@@ -114,6 +126,31 @@ export const memberships = pgTable(
     uniqueIndex("memberships_user_org_all_uq").on(t.userId, t.organizationId).where(sql`${t.locationId} is null`),
     index("memberships_user_idx").on(t.userId),
   ],
+);
+
+/** Alerts already emailed, so each goes out once, and so the daily limits can be counted. */
+export const emailAlertLog = pgTable(
+  "email_alert_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    locationId: uuid("location_id")
+      .notNull()
+      .references(() => locations.id),
+    /** What it was about on that business date, e.g. "temp:1", "checklist:<id>" or "labor". */
+    alertKey: text("alert_key").notNull(),
+    businessDate: date("business_date").notNull(),
+    /** The business date it was emailed on. Labor alerts are filed under the start of their week instead. */
+    sentOn: date("sent_on").notNull(),
+    /** Alerts sent together in one email share a batch. */
+    batchId: uuid("batch_id").notNull(),
+    /** Emails the batch used: one per person. */
+    emails: integer("emails").notNull(),
+    sentAt: ts("sent_at").notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("email_alert_log_loc_date_key_uq").on(t.locationId, t.businessDate, t.alertKey), index("email_alert_log_sent_idx").on(t.sentAt)],
 );
 
 /** An owner's checklist for a role across the organization. No row = the built-in defaults. */

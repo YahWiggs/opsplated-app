@@ -95,6 +95,14 @@ export const OVERTIME_RATE = 1.5;
 /** The multiple a location pays, given its "No overtime rate" setting. */
 export const overtimeRateFor = (noOvertimeRate: boolean) => (noOvertimeRate ? 1 : OVERTIME_RATE);
 
+/** Staff with every pay rate raised by the employer's payroll taxes, so anything costed from them includes the taxes. */
+export function withPayrollTax<T extends StaffLike>(staff: T[], payrollTaxPercent: Decimal.Value): T[] {
+  const factor = D(payrollTaxPercent).div(100).plus(1);
+  if (factor.eq(1)) return staff;
+  const up = (rate: string | null) => (rate === null || rate === "" ? rate : D(rate).times(factor).toString());
+  return staff.map((s) => ({ ...s, hourlyRate: up(s.hourlyRate), jobs: s.jobs.map((j) => ({ ...j, rate: up(j.rate) })) }));
+}
+
 export interface PersonWeek {
   name: string;
   hours: Decimal;

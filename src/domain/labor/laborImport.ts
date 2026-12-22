@@ -372,6 +372,14 @@ export function laborTotals(entries: Pick<LaborEntryDraft, "regularHours" | "ove
   return { hours, pay, taxes };
 }
 
+/**
+ * Employer payroll taxes on a period's wages: what the labor file says when it includes them,
+ * otherwise the store's payroll tax percent. Never both, so taxes aren't counted twice.
+ */
+export function employerTaxes(pay: Decimal.Value, fromFile: Decimal.Value, payrollTaxPercent: Decimal.Value): Decimal {
+  return D(fromFile).gt(0) ? D(fromFile) : D(pay).times(payrollTaxPercent).div(100).toDecimalPlaces(2);
+}
+
 export const LABOR_TEMPLATE_CSV =
   "employee,job,date,regular_hours,overtime_hours,hourly_rate,total_pay\n" +
   "Sample Person,Line Cook,2026-12-14,7.5,0,15.00,112.50\n" +

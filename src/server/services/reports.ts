@@ -7,6 +7,7 @@ import { D, Decimal, ZERO } from "@/domain/money";
 import { addDays } from "@/domain/sales/sales";
 import { AllocatablePeriod, allocateSales } from "@/domain/sales/allocate";
 import { LocationContext, requirePermission } from "../access";
+import { closedDays } from "./closures";
 import { ensureStandardVendors } from "./vendors";
 
 /**
@@ -91,6 +92,7 @@ export async function purchasingDashboard(db: DbOrTx, ctx: LocationContext, opts
     .groupBy(invoices.deliveryDate);
   const undatedPending = pending.filter((p) => p.date === null).reduce((s, p) => s + p.n, 0);
 
+  const closed = await closedDays(db, ctx, from, to);
   const totals: (PeriodTotals & { row: Omit<WeekRow, "ratio" | "rolling4" | "rolling8" | "rolling12"> })[] = weeks.map((w) => {
     const purchases = postings
       .filter((p) => p.date >= w.start && p.date <= w.end && categories.includes(p.category))
@@ -102,7 +104,7 @@ export async function purchasingDashboard(db: DbOrTx, ctx: LocationContext, opts
     // by day for this view only, and the week is marked as an estimate.
     const alloc = allocateSales(periods.map(toAllocatable), w.start, w.end);
     const missing: string[] = [];
-    for (let d = w.start; d <= lastDate; d = addDays(d, 1)) if (!alloc.coveredDays.has(d)) missing.push(d);
+    for (let d = w.start; d <= lastDate; d = addDays(d, 1)) if (!alloc.coveredDays.has(d) && !closed.has(d)) missing.push(d);
     const pendingInvoices = pending.filter((p) => p.date && p.date >= w.start && p.date <= w.end).reduce((s, p) => s + p.n, 0);
     const salesComplete = missing.length === 0 && !alloc.foodMissing && alloc.coveredDays.size > 0;
     const sales: Decimal | null = alloc.foodMissing ? null : alloc.netFoodSales.toDecimalPlaces(2);

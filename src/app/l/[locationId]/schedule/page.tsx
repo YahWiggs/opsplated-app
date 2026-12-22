@@ -7,7 +7,7 @@ import { redirect } from "next/navigation";
 import { dayOfWeek, startOfWeek } from "@/domain/calendar";
 import { D } from "@/domain/money";
 import { shiftHours } from "@/domain/ops";
-import { costByDay, laborPct, personWarnings, sameName, shiftWarnings, shortRange, timeOffHits, weekByPerson, type StaffLike } from "@/domain/schedule";
+import { costByDay, laborPct, personWarnings, sameName, shiftWarnings, shortRange, timeOffHits, weekByPerson, withPayrollTax, type StaffLike } from "@/domain/schedule";
 import { addDays } from "@/domain/sales/sales";
 import type { BoardData, BoardPerson } from "./boardTypes";
 import { WeekBoard } from "./WeekBoard";
@@ -35,8 +35,9 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
   const avail = data.availability.map((a) => ({ employeeName: a.employeeName, weekday: a.weekday, unavailable: a.unavailable, fromTime: a.fromTime, toTime: a.toTime }));
   const timeOff = data.timeOff.map((t) => ({ employeeName: t.employeeName, startDate: t.startDate, endDate: t.endDate, fromTime: t.fromTime, toTime: t.toTime, status: t.status }));
 
-  const byPerson = weekByPerson(shifts, staff, settings.overtimeAfter, settings.overtimeRate);
-  const byDay = costByDay(shifts, staff, settings.overtimeAfter, settings.overtimeRate);
+  const costed = withPayrollTax(staff, settings.payrollTaxPercent);
+  const byPerson = weekByPerson(shifts, costed, settings.overtimeAfter, settings.overtimeRate);
+  const byDay = costByDay(shifts, costed, settings.overtimeAfter, settings.overtimeRate);
 
   // Rows: everyone on the roster (by position, then name), then anyone scheduled who isn't on it.
   const posOrder = (p: string | null) => {
@@ -115,6 +116,7 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
       sales,
       salesIsForecast: !f?.actual && !!f?.forecast,
       salesIsSet: !f?.actual && !!f?.managerSet,
+      closed: f?.closed ?? null,
       salesComputed: f?.computed ? Number(f.computed.toFixed(2)) : null,
       laborPct: n2(laborPct(cost, sales)),
     };
@@ -124,6 +126,7 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
   const totalSales = days.some((d) => d.sales !== null) ? days.reduce((t, d) => t + (d.sales ?? 0), 0) : null;
   const board: BoardData = {
     overtimeRate: settings.overtimeRate,
+    payrollTaxPercent: Number(settings.payrollTaxPercent),
     locationId,
     weekStart,
     prevWeek: addDays(weekStart, -7),
