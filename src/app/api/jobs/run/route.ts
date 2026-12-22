@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { getDb } from "@/db/client";
 import { runPendingJobs } from "@/server/jobs";
 import { runEmailAlerts } from "@/server/services/emailAlerts";
+import { syncDueTemplates } from "@/server/services/franchiseSync";
 import { getStorage } from "@/server/storage";
 
 export const maxDuration = 300;
@@ -14,6 +15,7 @@ export async function GET(req: Request) {
     return new Response("Unauthorized", { status: 401 });
   }
   const processed = await runPendingJobs(getDb(), getStorage(), 50);
+  const setsSynced = await syncDueTemplates(getDb());
   const alerts = await runEmailAlerts(getDb(), new URL(req.url).origin);
-  return Response.json({ processed, alerts });
+  return Response.json({ processed, setsSynced, alerts });
 }

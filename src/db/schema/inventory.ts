@@ -385,6 +385,8 @@ export interface FranchiseTemplateIngredient {
   itemNumber: string | null;
   /** Pack notation for that item, e.g. "4/5 LB", used when linking. */
   pack: string | null;
+  /** The source store's ingredient this came from, so renaming it there doesn't add it to the set twice. */
+  sourceId?: string;
 }
 
 /**
@@ -403,6 +405,12 @@ export const franchiseTemplates = pgTable("franchise_templates", {
   recipeCount: integer("recipe_count"),
   version: integer("version").notNull().default(1),
   active: boolean("active").notNull().default(true),
+  /** The company whose new ingredients and recipes are added to this set every week. Null = only changed by upload. */
+  sourceOrganizationId: uuid("source_organization_id").references(() => organizations.id),
+  /** Last weekly check, whether or not it found anything new. */
+  syncedAt: ts("synced_at"),
+  /** What the last check could not add, for the platform admin. */
+  syncNote: text("sync_note"),
   updatedBy: text("updated_by").references(() => user.id),
   createdAt: created(),
   updatedAt: updated(),

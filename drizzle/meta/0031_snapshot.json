@@ -1,6 +1,6 @@
 {
-  "id": "ab2e9207-5f87-4561-800e-58d5cc99d5d7",
-  "prevId": "e1b8320b-d7bb-4f35-b8b1-d018853e4367",
+  "id": "0028abb1-f4ca-4fd1-a09c-661093658121",
+  "prevId": "4b64a9d7-61df-4cb4-8240-185242bfd4d2",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -3656,6 +3656,24 @@
           "notNull": true,
           "default": true
         },
+        "source_organization_id": {
+          "name": "source_organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "synced_at": {
+          "name": "synced_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "sync_note": {
+          "name": "sync_note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "updated_by": {
           "name": "updated_by",
           "type": "text",
@@ -3679,6 +3697,19 @@
       },
       "indexes": {},
       "foreignKeys": {
+        "franchise_templates_source_organization_id_organizations_id_fk": {
+          "name": "franchise_templates_source_organization_id_organizations_id_fk",
+          "tableFrom": "franchise_templates",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "source_organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "franchise_templates_updated_by_user_id_fk": {
           "name": "franchise_templates_updated_by_user_id_fk",
           "tableFrom": "franchise_templates",
