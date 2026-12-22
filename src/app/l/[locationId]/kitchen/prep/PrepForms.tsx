@@ -1,7 +1,7 @@
 "use client";
-import { useState } from "react";
-import type { KitchenResult } from "../actions";
-import { ActionForm } from "../ui";
+import { useState, useTransition } from "react";
+import type { ExtraItem, KitchenResult } from "../actions";
+import { ActionButton, ActionForm } from "../ui";
 
 type Action = (p: KitchenResult, f: FormData) => Promise<KitchenResult>;
 const fmt = (v: string | null) => (v === null ? "" : String(Number(Number(v).toFixed(2))));
@@ -17,6 +17,8 @@ export interface SheetLine {
   onHand: string | null;
   toMake: string | null;
   made: boolean;
+  /** Only on this day's sheet, not an everyday item. */
+  added: boolean;
 }
 
 function groups<T extends { group: string }>(lines: T[]) {
@@ -29,7 +31,9 @@ function groups<T extends { group: string }>(lines: T[]) {
   return out;
 }
 
-function CountRow({ l, hidden }: { l: SheetLine; hidden: boolean }) {
+type Remove = (lineId: string) => Promise<KitchenResult>;
+
+function CountRow({ l, hidden, remove }: { l: SheetLine; hidden: boolean; remove: Remove }) {
   const [v, setV] = useState(fmt(l.onHand));
   const n = v.trim() === "" || Number.isNaN(Number(v)) ? null : Number(v);
   const short = n !== null && n < Number(l.need);
@@ -37,6 +41,12 @@ function CountRow({ l, hidden }: { l: SheetLine; hidden: boolean }) {
     <tr className={short ? "flag-warn" : undefined} hidden={hidden}>
       <td>
         <strong>{l.name}</strong>
+        {l.added && (
+          <div className="row" style={{ gap: 6 }}>
+            <span className="pill">Just this day</span>
+            <ActionButton run={() => remove(l.id)} label="Remove" />
+          </div>
+        )}
         {l.basis && <div className="small muted">{l.basis}</div>}
         <input type="hidden" name="lineId" value={l.id} />
       </td>
@@ -50,25 +60,98 @@ function CountRow({ l, hidden }: { l: SheetLine; hidden: boolean }) {
 }
 
 /** Step 1: every item with its need; enter what you have. Blank rows are skipped. */
-export function CountForm({ action, lines, coverLabel }: { action: Action; lines: SheetLine[]; coverLabel: string }) {
+export function CountForm({ action, remove, lines, coverLabel }: { action: Action; remove: Remove; lines: SheetLine[]; coverLabel: string }) {
   const [filter, setFilter] = useState("");
   const q = filter.trim().toLowerCase();
   return (
     <ActionForm action={action} submitLabel="Continue" className="stack">
-      <input type="search" placeholder="Find an item" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Find an item" style={{ maxWidth: 320 }} />
+      {lines.length > 8 && <input type="search" placeholder="Find an item" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Find an item" style={{ maxWidth: 320 }} />}
       <div className="tablewrap">
         <table>
           <thead><tr><th>Item</th><th className="num">Need by {coverLabel}</th><th className="num">On hand</th><th>Unit</th></tr></thead>
           {groups(lines).map((g) => (
             <tbody key={g.group}>
               <tr><th colSpan={4} style={{ position: "static" }}>{g.group}</th></tr>
-              {g.lines.map((l) => <CountRow key={l.id} l={l} hidden={!!q && !l.name.toLowerCase().includes(q)} />)}
+              {g.lines.map((l) => <CountRow key={l.id} l={l} hidden={!!q && !l.name.toLowerCase().includes(q)} remove={remove} />)}
             </tbody>
           ))}
         </table>
       </div>
       <label className="field" style={{ maxWidth: 160 }}>Your initials<input name="initials" maxLength={8} autoComplete="off" /></label>
     </ActionForm>
+  );
+}
+
+/** Add items to this day's sheet only. Opens on demand and keeps any counts being typed. */
+export function AddItems({ load, add }: { load: () => Promise<{ items: ExtraItem[] } | { error: string }>; add: (keys: string[]) => Promise<KitchenResult> }) {
+  const [items, setItems] = useState<ExtraItem[] | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [filter, setFilter] = useState("");
+  const [res, setRes] = useState<KitchenResult>(null);
+  const [pending, start] = useTransition();
+  const close = () => {
+    setItems(null);
+    setPicked(new Set());
+    setFilter("");
+  };
+  const open = () =>
+    start(async () => {
+      setRes(null);
+      const r = await load();
+      if ("error" in r) setRes({ ok: false, message: r.error });
+      else setItems(r.items);
+    });
+  const save = () =>
+    start(async () => {
+      const r = await add([...picked]);
+      setRes(r);
+      if (r?.ok) close();
+    });
+  const toggle = (key: string) =>
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  const q = filter.trim().toLowerCase();
+  const shown = (items ?? []).filter((i) => !q || i.name.toLowerCase().includes(q));
+  const message = res && <p className={`notice ${res.ok ? "ok" : "bad"}`} role="status">{res.message}</p>;
+  if (!items)
+    return (
+      <div className="stack">
+        {message}
+        <button type="button" className="btn secondary" disabled={pending} onClick={open} style={{ justifySelf: "start" }}>{pending ? "Loading…" : "+ Add items for this day"}</button>
+      </div>
+    );
+  return (
+    <div className="card stack">
+      <div className="spread">
+        <h2 style={{ margin: 0 }}>Add items for this day</h2>
+        <button type="button" className="btn small secondary" onClick={close}>Close</button>
+      </div>
+      <p className="small muted">These go on this day&apos;s sheet only. The everyday sheet stays the same.</p>
+      <input type="search" placeholder="Find an item" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Find an item to add" style={{ maxWidth: 320 }} />
+      <div style={{ maxHeight: 320, overflowY: "auto" }} className="stack">
+        {groups(shown).map((g) => (
+          <div key={g.group}>
+            <strong className="small">{g.group}</strong>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: "6px 16px" }}>
+              {g.lines.map((i) => (
+                <label key={i.key} style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 32, cursor: "pointer" }}>
+                  <input type="checkbox" style={{ width: "auto", minHeight: 0, flex: "none" }} checked={picked.has(i.key)} onChange={() => toggle(i.key)} />
+                  <span>{i.name} <span className="small muted">({i.unit})</span></span>
+                </label>
+              ))}
+            </div>
+          </div>
+        ))}
+        {!shown.length && <p className="small muted">{q ? "No match." : "Everything is already on this sheet."}</p>}
+      </div>
+      {message}
+      <button type="button" className="btn" disabled={pending || !picked.size} onClick={save} style={{ justifySelf: "start" }}>
+        {pending ? "Adding…" : picked.size ? `Add ${picked.size} item${picked.size === 1 ? "" : "s"}` : "Add items"}
+      </button>
+    </div>
   );
 }
 

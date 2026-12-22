@@ -15,8 +15,10 @@ import {
   getKitchenSettings,
   withdrawRequest,
 } from "@/server/services/ops";
-import { createPrepSheet, savePrepCounts, savePrepSheetItems, setPrepMade } from "@/server/services/prepSheets";
-import { run, str } from "./run";
+import { addPrepSheetItems, createPrepSheet, prepSheetExtras, removePrepSheetItem, savePrepCounts, savePrepSheetItems, setPrepMade } from "@/server/services/prepSheets";
+import { isAppError } from "@/server/errors";
+import { requireLocationCtx } from "@/server/session";
+import { KitchenResult, run, str } from "./run";
 
 export type { KitchenResult } from "./run";
 
@@ -144,7 +146,39 @@ export async function savePrepCountsAction(locationId: string, date: string, _p:
 export async function savePrepSheetItemsAction(locationId: string, _p: unknown, f: FormData) {
   return run(locationId, async ({ db, ctx }) => {
     const n = await savePrepSheetItems(db, ctx, f.getAll("listed").map(String), f.getAll("shown").map(String));
-    return `Saved. ${n} item${n === 1 ? "" : "s"} on the prep sheet. Refresh today's sheet to apply.`;
+    return `Saved. Every new prep sheet starts with ${n === 1 ? "this item" : `these ${n} items`}.`;
+  });
+}
+
+export interface ExtraItem {
+  key: string;
+  name: string;
+  group: string;
+  unit: string;
+}
+
+/** Loaded when "Add items" is opened, since working out the list reads six weeks of sales. */
+export async function prepExtrasAction(locationId: string, date: string): Promise<{ items: ExtraItem[] } | { error: string }> {
+  const { ctx, db } = await requireLocationCtx(locationId);
+  try {
+    return { items: await prepSheetExtras(db, ctx, date) };
+  } catch (e) {
+    if (isAppError(e)) return { error: e.message };
+    throw e;
+  }
+}
+
+export async function addPrepItemsAction(locationId: string, date: string, keys: string[]): Promise<KitchenResult> {
+  return run(locationId, async ({ db, ctx }) => {
+    const n = await addPrepSheetItems(db, ctx, date, keys);
+    return `Added ${n} item${n === 1 ? "" : "s"} to this day's sheet.`;
+  });
+}
+
+export async function removePrepItemAction(locationId: string, date: string, lineId: string): Promise<KitchenResult> {
+  return run(locationId, async ({ db, ctx }) => {
+    await removePrepSheetItem(db, ctx, date, lineId);
+    return "Removed.";
   });
 }
 

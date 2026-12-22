@@ -8,9 +8,9 @@ import { salesForecast } from "@/server/services/kitchen";
 import { requireLocationCtx } from "@/server/session";
 import { shortDate, usd } from "@/lib/format";
 import { addDays } from "@/domain/sales/sales";
-import { createPrepSheetAction, savePrepCountsAction, savePrepMadeAction, savePrepSettingsAction } from "../actions";
+import { addPrepItemsAction, createPrepSheetAction, prepExtrasAction, removePrepItemAction, savePrepCountsAction, savePrepMadeAction, savePrepSettingsAction } from "../actions";
 import { ActionForm, PrintButton } from "../ui";
-import { CountForm, PrepSettingsForm, ResultsForm, SheetLine } from "./PrepForms";
+import { AddItems, CountForm, PrepSettingsForm, ResultsForm, SheetLine } from "./PrepForms";
 
 export const metadata: Metadata = { title: "Prep sheet" };
 
@@ -57,10 +57,13 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
       onHand: l.onHand,
       toMake: l.toMake,
       made: l.made,
+      added: l.added,
     };
   });
   const counted = lines.filter((l) => l.onHand !== null);
   const showResults = found?.sheet.status === "counted" && !editing;
+  const uncountedAdds = lines.filter((l) => l.added && l.onHand === null);
+  const everyday = settings.prep.everyday;
   const toMakeCount = counted.filter((l) => Number(l.toMake ?? 0) > 0).length;
   const history = found ? `Based on the last ${found.sheet.todayDays} ${day}s and ${found.sheet.tomorrowDays} ${nextDay}s of product mix` : null;
   const forecastNote = forecast?.forecast ? ` · forecast sales ${usd(forecast.forecast.toFixed(2), 0)}` : "";
@@ -110,19 +113,25 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
           {date !== today && <Link className="btn small secondary" href="?">Today</Link>}
           {date < tomorrow && <Link className="btn small secondary" href={`?date=${addDays(date, 1)}`}>Next day →</Link>}
           {found && <Link className="btn small secondary" href={`?date=${date}&print=1`}>Print</Link>}
-          {manage && <Link className="btn small secondary" href={`${base}/prep/items`}>Choose items</Link>}
+          {manage && <Link className="btn small secondary" href={`${base}/prep/items`}>Everyday items</Link>}
         </div>
       </div>
+
+      {manage && !everyday && (
+        <div className="notice info">
+          Pick your <Link href={`${base}/prep/items`}>everyday items</Link> once, and every new prep sheet starts with just those. Until then it lists everything.
+        </div>
+      )}
 
       {!found ? (
         <div className="card stack">
           <p>
-            Create the prep sheet for <strong>{day} {shortDate(date)}</strong>. It lists every item with how much you need to last until {coverLabel}, from the product mix of the last 6 {day}s and {nextDay}s and the recipes.
+            Create the prep sheet for <strong>{day} {shortDate(date)}</strong>. It lists {everyday ? "your everyday items" : "every item"} with how much you need to last until {coverLabel}, from the product mix of the last 6 {day}s and {nextDay}s and the recipes.
           </p>
           {canPrep ? (
             date >= today ? (
               <ActionForm action={createPrepSheetAction.bind(null, locationId, date)} submitLabel="Create prep sheet" className="stack">
-                <span className="small muted">Then enter what you have on hand and press Continue.</span>
+                <span className="small muted">Then enter what you have on hand and press Continue. You can add more items for the day.</span>
               </ActionForm>
             ) : (
               <p className="small muted">No prep sheet was made for this day.</p>
@@ -140,6 +149,12 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
           <div className="row">
             {canPrep && <Link className="btn small secondary" href={`?date=${date}&edit=1`}>Change counts</Link>}
           </div>
+          {canPrep && uncountedAdds.length > 0 && (
+            <div className="stack">
+              <h2 style={{ margin: 0 }}>Added, not counted yet</h2>
+              <CountForm action={savePrepCountsAction.bind(null, locationId, date)} remove={removePrepItemAction.bind(null, locationId, date)} lines={uncountedAdds} coverLabel={coverLabel} />
+            </div>
+          )}
           {counted.length ? <ResultsForm action={savePrepMadeAction.bind(null, locationId, date)} lines={counted} /> : <p className="muted">Nothing was counted.</p>}
         </>
       ) : canPrep ? (
@@ -147,15 +162,17 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
           <p className="small muted">
             Need is how much you should have to last until {coverLabel}. Enter what you have on hand for the items you prep, then press Continue to see what to make. Leave the rest blank. {history}.
           </p>
-          <CountForm key={`${date}-${found.sheet.status}`} action={savePrepCountsAction.bind(null, locationId, date)} lines={lines} coverLabel={coverLabel} />
+          <CountForm key={`${date}-${found.sheet.status}`} action={savePrepCountsAction.bind(null, locationId, date)} remove={removePrepItemAction.bind(null, locationId, date)} lines={lines} coverLabel={coverLabel} />
         </>
       ) : (
         <p className="muted">The prep sheet hasn&apos;t been counted yet.</p>
       )}
 
+      {found && canPrep && date >= today && <AddItems key={date} load={prepExtrasAction.bind(null, locationId, date)} add={addPrepItemsAction.bind(null, locationId, date)} />}
+
       {found && canPrep && date >= today && (
         <ActionForm action={createPrepSheetAction.bind(null, locationId, date)} submitLabel="Refresh estimates" className="row">
-          <span className="small muted">Recalculates every need from the latest sales and settings. Counts you entered are kept.</span>
+          <span className="small muted">Recalculates every need from the latest sales and settings. Counts and added items are kept.</span>
         </ActionForm>
       )}
 
@@ -163,7 +180,7 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
         <>
           <h2>Estimate settings</h2>
           <PrepSettingsForm action={savePrepSettingsAction.bind(null, locationId)} initial={settings.prep} />
-          <p className="small muted"><Link href={`${base}/prep/items`}>Choose which items are on the prep sheet</Link>.</p>
+          <p className="small muted"><Link href={`${base}/prep/items`}>Choose the everyday items on the prep sheet</Link>.</p>
           <p className="small muted">Items come from your recipes: food ingredients, prep recipes (not builds that make one portion to order) and items sold as is, such as cookies. Item sales must be imported by day for the estimates to work.</p>
         </>
       )}

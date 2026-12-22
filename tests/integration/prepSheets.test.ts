@@ -7,7 +7,7 @@ import { createIngredient } from "@/server/services/inventory";
 import { approveItemSales, importItemSalesFile } from "@/server/services/itemSales";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
 import { locationToday, savePrepSettings } from "@/server/services/ops";
-import { createPrepSheet, getPrepSheet, prepSheetItems, prepSheetProgress, savePrepCounts, savePrepSheetItems, setPrepMade } from "@/server/services/prepSheets";
+import { addPrepSheetItems, createPrepSheet, getPrepSheet, prepSheetExtras, prepSheetItems, prepSheetProgress, removePrepSheetItem, savePrepCounts, savePrepSheetItems, setPrepMade } from "@/server/services/prepSheets";
 import { createMenuItem, createRecipe } from "@/server/services/recipes";
 import { dayOfWeek } from "@/domain/calendar";
 import { addDays } from "@/domain/sales/sales";
@@ -143,21 +143,70 @@ describe("prep sheet", () => {
     await expectAppError(savePrepCounts(db, other, today, [{ lineId: r.id, onHand: "1" }], null), "not_found");
     await expectAppError(savePrepCounts(db, cook, today, [{ lineId: r.id, onHand: "-1" }], null), "bad_request");
 
-    // Managers choose what is on the sheet: take Mayo off, the rest stay.
-    const items = await prepSheetItems(db, owner);
-    expect(items.every((i) => i.shown)).toBe(true);
-    const mayo = items.find((i) => i.name === "Mayo")!;
+    // Before an everyday list is saved, everything is ticked; counted items are marked.
+    const before = await prepSheetItems(db, owner);
+    expect(before.saved).toBe(false);
+    expect(before.items.every((i) => i.shown)).toBe(true);
+    expect(before.items.filter((i) => i.counted).map((i) => i.name)).toEqual(["Sandwich bun", "Turkey, sliced"]);
+  });
+
+  it("starts every sheet from the everyday items, with extras for one day only", async () => {
+    const tomorrow = addDays(today, 1);
+    const names = async (d: string) => (await getPrepSheet(db, owner, d))!.lines.map((l) => l.name);
+    const { items } = await prepSheetItems(db, owner);
+    const key = (name: string) => items.find((i) => i.name === name)!.key;
     const all = items.map((i) => i.key);
-    expect(await savePrepSheetItems(db, owner, all, all.filter((k) => k !== mayo.key))).toBe(all.length - 1);
-    await createPrepSheet(db, cook, today);
-    const trimmed = (await getPrepSheet(db, owner, today))!;
-    expect(trimmed.lines.find((l) => l.name === "Mayo")).toBeUndefined();
-    expect(trimmed.lines).toHaveLength(all.length - 1);
-    expect((await prepSheetItems(db, owner)).find((i) => i.key === mayo.key)!.shown).toBe(false);
-    // Add it back.
-    await savePrepSheetItems(db, owner, [mayo.key], [mayo.key]);
-    expect((await prepSheetItems(db, owner)).every((i) => i.shown)).toBe(true);
-    await expectAppError(savePrepSheetItems(db, cook, [mayo.key], []), "forbidden");
+
+    await expectAppError(savePrepSheetItems(db, cook, all, all), "forbidden");
     await expectAppError(savePrepSheetItems(db, owner, ["nope"], []), "bad_request");
+    await expectAppError(savePrepSheetItems(db, owner, all, []), "bad_request");
+
+    // Saving updates today's open sheet: uncounted items drop off, the counted turkey stays for the day.
+    const bunLine = (await getPrepSheet(db, owner, today))!.lines.find((l) => l.name === "Sandwich bun")!;
+    expect(await savePrepSheetItems(db, owner, all, [key("Sandwich bun"), key("Cookie")])).toBe(2);
+    const now = (await getPrepSheet(db, owner, today))!;
+    expect(now.lines.map((l) => [l.name, l.added])).toEqual([["Sandwich bun", false], ["Cookie", false], ["Turkey, sliced", true]]);
+    expect(now.lines[0].id).toBe(bunLine.id);
+    expect(Number(now.lines[0].onHand)).toBe(50);
+
+    // A new day starts with the everyday items only, and a new ingredient doesn't join by itself.
+    await createIngredient(db, owner, { name: "Pickles", category: "food", baseUnit: "each" });
+    await createPrepSheet(db, cook, tomorrow);
+    expect(await names(tomorrow)).toEqual(["Sandwich bun", "Cookie"]);
+
+    // Staff add items for the day, with the usual estimate; other days and the everyday list don't change.
+    const extras = await prepSheetExtras(db, cook, tomorrow);
+    expect(extras.map((e) => e.name)).toEqual(["Turkey salad", "Turkey, sliced", "Mayo", "Pickles"]);
+    const mayo = extras.find((e) => e.name === "Mayo")!.key;
+    const salad = extras.find((e) => e.name === "Turkey salad")!.key;
+    expect(await addPrepSheetItems(db, cook, tomorrow, [mayo, salad])).toBe(2);
+    expect(await addPrepSheetItems(db, cook, tomorrow, [mayo])).toBe(0); // already on it
+    expect(await names(tomorrow)).toEqual(["Sandwich bun", "Cookie", "Turkey salad", "Mayo"]);
+    expect(await names(today)).not.toContain("Mayo");
+    expect((await prepSheetItems(db, owner)).items.filter((i) => i.shown).map((i) => i.name)).toEqual(["Sandwich bun", "Cookie"]);
+
+    // Refreshing keeps added items and gives them the same need.
+    const need = async () => (await getPrepSheet(db, owner, tomorrow))!.lines.find((l) => l.name === "Turkey salad")!.need;
+    const added = await need();
+    expect(Number(added)).toBeGreaterThan(0);
+    await createPrepSheet(db, cook, tomorrow);
+    expect(await names(tomorrow)).toEqual(["Sandwich bun", "Cookie", "Turkey salad", "Mayo"]);
+    expect(await need()).toBe(added);
+
+    // Added items can come back off; everyday ones can't. A blank count for a removed item is ignored.
+    const lines = (await getPrepSheet(db, owner, tomorrow))!.lines;
+    const line = (n: string) => lines.find((l) => l.name === n)!;
+    await expectAppError(removePrepSheetItem(db, cook, tomorrow, line("Cookie").id), "bad_request");
+    await removePrepSheetItem(db, cook, tomorrow, line("Mayo").id);
+    expect(await names(tomorrow)).toEqual(["Sandwich bun", "Cookie", "Turkey salad"]);
+    await savePrepCounts(db, cook, tomorrow, [{ lineId: line("Mayo").id, onHand: "" }, { lineId: line("Cookie").id, onHand: "3" }], null);
+    await expectAppError(savePrepCounts(db, cook, tomorrow, [{ lineId: line("Mayo").id, onHand: "2" }], null), "not_found");
+
+    // Items from another restaurant, bad keys and other tenants are refused.
+    await expectAppError(addPrepSheetItems(db, cook, tomorrow, [`i:${ids.otherIng}`]), "not_found");
+    await expectAppError(addPrepSheetItems(db, cook, tomorrow, ["nope"]), "bad_request");
+    await expectAppError(addPrepSheetItems(db, cook, tomorrow, []), "bad_request");
+    await expectAppError(addPrepSheetItems(db, other, tomorrow, [mayo]), "not_found");
+    await expectAppError(addPrepSheetItems(db, cook, addDays(today, -1), [mayo]), "not_found");
   });
 });

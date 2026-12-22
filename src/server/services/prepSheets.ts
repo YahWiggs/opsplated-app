@@ -1,7 +1,7 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull } from "drizzle-orm";
 import type { Db, DbOrTx } from "@/db/client";
 import { ingredients, menuItems, prepSheetLines, prepSheets, recipes } from "@/db/schema";
-import { buildPrepSheet, HISTORY_WEEKS, PREP_GROUPS, prepGroup, SheetNode, toMake } from "@/domain/inventory/prepEstimate";
+import { buildPrepSheet, HISTORY_WEEKS, PREP_GROUPS, prepGroup, SheetLine, SheetNode, toMake } from "@/domain/inventory/prepEstimate";
 import { versionOn } from "@/domain/inventory/recipes";
 import { defaultDisplayUnit, normalizeUnit, toBase } from "@/domain/inventory/units";
 import { D, ZERO } from "@/domain/money";
@@ -13,8 +13,8 @@ import { salesNodeUsage } from "./recipes";
 
 /**
  * Prep sheets (like Decision Logic's daily prep sheet): pick a day and create the sheet.
- * It lists every food ingredient, prep recipe and item sold as is, each with the amount
- * needed to last until the cover time (2 pm) the next day, worked out from the product mix
+ * It starts with the everyday items a manager chose (from every food ingredient, prep recipe
+ * and item sold as is), and staff can add more for that day. Each item shows the amount needed to last until the cover time (2 pm) the next day, worked out from the product mix
  * of the same weekdays over the past six weeks and the recipes. Staff enter what's on hand
  * and Continue works out what to make. Items left blank are skipped.
  */
@@ -55,7 +55,8 @@ async function sheetNodes(db: DbOrTx, ctx: LocationContext, date: string, soldKe
 export async function getPrepSheet(db: DbOrTx, ctx: LocationContext, date: string) {
   const [sheet] = await db.select().from(prepSheets).where(and(eq(prepSheets.locationId, ctx.locationId), eq(prepSheets.businessDate, date)));
   if (!sheet) return null;
-  const lines = await db.select().from(prepSheetLines).where(eq(prepSheetLines.sheetId, sheet.id)).orderBy(asc(prepSheetLines.sortOrder));
+  const lines = await db.select().from(prepSheetLines).where(eq(prepSheetLines.sheetId, sheet.id));
+  lines.sort((a, b) => bySection({ group: a.groupName, name: a.name }, { group: b.groupName, name: b.name }));
   return { sheet, lines };
 }
 
@@ -65,65 +66,104 @@ function groupRank(g: string) {
   return i < 0 ? PREP_GROUPS.length : i;
 }
 
+/** Section order, then by name, so items added during the day sit with their section. */
+function bySection(a: { group: string; name: string }, b: { group: string; name: string }) {
+  return groupRank(a.group) - groupRank(b.group) || a.group.localeCompare(b.group) || a.name.localeCompare(b.name);
+}
+
 /**
- * Create (or refresh) the prep sheet for a day. Refreshing recalculates every need from the
- * latest sales and settings and keeps the counts already entered.
+ * Every item that could go on a prep sheet for a date, with the sales usage behind it.
+ * Items sold as is only count while they are selling, unless they are in `keep`.
  */
-/** Every item that could go on a prep sheet for a date, with the sales usage behind it. */
-async function candidates(db: DbOrTx, ctx: LocationContext, date: string) {
+async function candidates(db: DbOrTx, ctx: LocationContext, date: string, keep: Iterable<string>) {
   const { usage, book } = await salesNodeUsage(db, ctx, addDays(date, -7 * HISTORY_WEEKS), addDays(date, -1));
-  const sold = new Set<string>();
+  const sold = new Set<string>(keep);
   for (const day of usage.values()) for (const k of day.keys()) if (k.startsWith("m:")) sold.add(k);
   const nodes = await sheetNodes(db, ctx, date, sold, book);
-  nodes.sort((a, b) => groupRank(prepGroup(a.name)) - groupRank(prepGroup(b.name)) || a.name.localeCompare(b.name));
+  nodes.sort(bySection);
   return { nodes, usage };
 }
 
-/** For managers: every item that can be on the prep sheet, and whether it is on it. */
+type PrepSettings = Awaited<ReturnType<typeof getKitchenSettings>>["prep"];
+
+/** Whether an item is on every new sheet. Until a manager saves the everyday items, that is all of them except hidden ones. */
+const isEveryday = (prep: PrepSettings, key: string) => (prep.everyday ? prep.everyday.has(key) : !prep.hidden.has(key));
+
+const NODE_KEY = /^[irm]:[0-9a-f-]{36}$/i;
+
+/** How far back to look for items that were counted, to suggest as everyday items. */
+const COUNTED_DAYS = 14;
+
+/** For managers: every item that can be on the prep sheet, whether it is an everyday item, and whether it was counted lately. */
 export async function prepSheetItems(db: DbOrTx, ctx: LocationContext) {
   requirePermission(ctx, "ops:manage");
   const { today } = await locationToday(db, ctx);
-  const [{ nodes }, { prep }] = await Promise.all([candidates(db, ctx, today), getKitchenSettings(db, ctx)]);
-  return nodes.map((n) => ({ key: n.key, name: n.name, group: n.group, unit: n.unit, shown: !prep.hidden.has(n.key) }));
+  const { prep } = await getKitchenSettings(db, ctx);
+  const [{ nodes }, countedRows] = await Promise.all([
+    candidates(db, ctx, today, prep.everyday ?? []),
+    db
+      .selectDistinct({ key: prepSheetLines.nodeKey })
+      .from(prepSheetLines)
+      .innerJoin(prepSheets, eq(prepSheets.id, prepSheetLines.sheetId))
+      .where(and(eq(prepSheets.locationId, ctx.locationId), gte(prepSheets.businessDate, addDays(today, -COUNTED_DAYS)), isNotNull(prepSheetLines.onHand))),
+  ]);
+  const counted = new Set(countedRows.map((r) => r.key));
+  return {
+    saved: prep.everyday !== null,
+    items: nodes.map((n) => ({ key: n.key, name: n.name, group: n.group, unit: n.unit, shown: isEveryday(prep, n.key), counted: counted.has(n.key) })),
+  };
 }
 
 /**
- * Choose which items show on the prep sheet. `listed` is every item the manager saw and
- * `shown` the ones left ticked; items not listed (added to recipes later) keep showing.
+ * Save the everyday items every new prep sheet starts with. `listed` is every item the
+ * manager saw and `shown` the ones left ticked; everyday items that weren't listed stay.
+ * Sheets already made for today or tomorrow are updated to match.
  */
-export async function savePrepSheetItems(db: DbOrTx, ctx: LocationContext, listed: string[], shown: string[]) {
+export async function savePrepSheetItems(db: Db, ctx: LocationContext, listed: string[], shown: string[]) {
   requirePermission(ctx, "ops:manage");
-  const KEY = /^[irm]:[0-9a-f-]{36}$/i;
-  if (listed.length > 5000 || [...listed, ...shown].some((k) => !KEY.test(k))) throw new AppError("bad_request", "Invalid selection.");
+  if (listed.length > 5000 || [...listed, ...shown].some((k) => !NODE_KEY.test(k))) throw new AppError("bad_request", "Invalid selection.");
   const { prep } = await getKitchenSettings(db, ctx);
   const on = new Set(shown);
-  const hidden = new Set(prep.hidden);
+  const everyday = new Set(prep.everyday ?? []);
   for (const k of listed) {
-    if (on.has(k)) hidden.delete(k);
-    else hidden.add(k);
+    if (on.has(k)) everyday.add(k);
+    else everyday.delete(k);
   }
-  await upsertKitchenSettings(db, ctx, { prepHidden: [...hidden] });
+  if (!everyday.size) throw new AppError("bad_request", "Tick at least one item for the everyday prep sheet.");
+  await upsertKitchenSettings(db, ctx, { prepDefault: [...everyday] });
+  const { today } = await locationToday(db, ctx);
+  const open = await db.select({ date: prepSheets.businessDate }).from(prepSheets).where(and(eq(prepSheets.locationId, ctx.locationId), gte(prepSheets.businessDate, today)));
+  for (const s of open) await buildSheet(db, ctx, s.date);
   return listed.filter((k) => on.has(k)).length;
 }
 
+/**
+ * Create (or refresh) the prep sheet for a day from the everyday items. Refreshing
+ * recalculates every need from the latest sales and settings, and keeps the counts already
+ * entered and the items added for that day.
+ */
 export async function createPrepSheet(db: Db, ctx: LocationContext, date: string) {
   requirePermission(ctx, "kitchen:prep");
   parse(DATE, date);
   const { today } = await locationToday(db, ctx);
   if (date > addDays(today, 1)) throw new AppError("bad_request", "Prep sheets can be made for today or tomorrow at the latest.");
+  return buildSheet(db, ctx, date);
+}
+
+async function buildSheet(db: Db, ctx: LocationContext, date: string) {
   const { prep } = await getKitchenSettings(db, ctx);
-  const all = await candidates(db, ctx, date);
-  const usage = all.usage;
-  const nodes = all.nodes.filter((n) => !prep.hidden.has(n.key));
-  const built = buildPrepSheet(nodes, date, usage, prep);
-  const wholeOf = new Map(nodes.map((n) => [n.key, n.whole]));
-  const lines = built.lines.sort((a, b) => groupRank(a.group) - groupRank(b.group) || a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
+  const before = await getPrepSheet(db, ctx, date);
+  const { nodes: all, usage } = await candidates(db, ctx, date, [...(prep.everyday ?? []), ...(before?.lines ?? []).map((l) => l.nodeKey)]);
 
   return db.transaction(async (tx) => {
     const existing = await getPrepSheet(tx, ctx, date);
+    const old = new Map((existing?.lines ?? []).map((l) => [l.nodeKey, l]));
+    // Keep what was added for the day, and anything already counted.
+    const nodes = all.filter((n) => isEveryday(prep, n.key) || old.get(n.key)?.added || (old.get(n.key)?.onHand ?? null) !== null);
+    const built = buildPrepSheet(nodes, date, usage, prep);
+    const wholeOf = new Map(nodes.map((n) => [n.key, n.whole]));
     const settings = { countAt: prep.countAt, coverUntil: prep.coverUntil, coverShare: prep.coverShare, cushionPct: prep.cushionPct };
     let sheetId: string;
-    const counts = new Map((existing?.lines ?? []).map((l) => [l.nodeKey, l]));
     if (existing) {
       sheetId = existing.sheet.id;
       await tx.update(prepSheets).set({ settings, todayDays: built.todayDays, tomorrowDays: built.tomorrowDays }).where(eq(prepSheets.id, sheetId));
@@ -135,27 +175,17 @@ export async function createPrepSheet(db: Db, ctx: LocationContext, date: string
         .returning({ id: prepSheets.id });
       sheetId = row.id;
     }
-    if (lines.length) {
+    if (built.lines.length) {
       await tx.insert(prepSheetLines).values(
-        lines.map((l, i) => {
-          const old = counts.get(l.key);
+        built.lines.map((l, i) => {
+          const was = old.get(l.key);
           const whole = wholeOf.get(l.key) ?? false;
-          const onHand = old?.onHand ?? null;
           return {
-            organizationId: ctx.organizationId,
-            locationId: ctx.locationId,
-            sheetId,
-            nodeKey: l.key,
-            name: l.name,
-            groupName: l.group,
-            unit: l.unit,
-            whole,
-            need: l.need.toFixed(6),
-            todayAvg: l.todayAvg?.toFixed(6) ?? null,
-            tomorrowAvg: l.tomorrowAvg?.toFixed(6) ?? null,
-            onHand,
-            toMake: toMake(l.need, onHand, whole)?.toFixed(6) ?? null,
-            made: old?.made ?? false,
+            ...lineValues(ctx, sheetId, l, whole, was?.onHand ?? null),
+            // Same id, so a count being typed on another phone still saves.
+            ...(was ? { id: was.id } : {}),
+            made: was?.made ?? false,
+            added: !isEveryday(prep, l.key),
             sortOrder: i,
           };
         }),
@@ -163,6 +193,74 @@ export async function createPrepSheet(db: Db, ctx: LocationContext, date: string
     }
     return sheetId;
   });
+}
+
+function lineValues(ctx: LocationContext, sheetId: string, l: SheetLine, whole: boolean, onHand: string | null) {
+  return {
+    organizationId: ctx.organizationId,
+    locationId: ctx.locationId,
+    sheetId,
+    nodeKey: l.key,
+    name: l.name,
+    groupName: l.group,
+    unit: l.unit,
+    whole,
+    need: l.need.toFixed(6),
+    todayAvg: l.todayAvg?.toFixed(6) ?? null,
+    tomorrowAvg: l.tomorrowAvg?.toFixed(6) ?? null,
+    onHand,
+    toMake: toMake(l.need, onHand, whole)?.toFixed(6) ?? null,
+  };
+}
+
+/** The sheet for a day that can still be changed (today or tomorrow). */
+async function openSheet(db: DbOrTx, ctx: LocationContext, date: string) {
+  requirePermission(ctx, "kitchen:prep");
+  parse(DATE, date);
+  const found = await getPrepSheet(db, ctx, date);
+  if (!found) throw new AppError("not_found", "Create the prep sheet first.");
+  const { today } = await locationToday(db, ctx);
+  if (date < today) throw new AppError("bad_request", "Items can't be changed on a past prep sheet.");
+  return found;
+}
+
+/** Items that aren't on a day's sheet yet and can be added to it. */
+export async function prepSheetExtras(db: DbOrTx, ctx: LocationContext, date: string) {
+  const found = await openSheet(db, ctx, date);
+  const on = new Set(found.lines.map((l) => l.nodeKey));
+  const { prep } = await getKitchenSettings(db, ctx);
+  const { nodes } = await candidates(db, ctx, date, prep.everyday ?? []);
+  return nodes.filter((n) => !on.has(n.key)).map((n) => ({ key: n.key, name: n.name, group: n.group, unit: n.unit }));
+}
+
+/** Add items to one day's sheet. The everyday items and the counts already entered don't change. */
+export async function addPrepSheetItems(db: DbOrTx, ctx: LocationContext, date: string, keys: string[]) {
+  const found = await openSheet(db, ctx, date);
+  const wanted = new Set(keys);
+  if (!wanted.size) throw new AppError("bad_request", "Pick at least one item to add.");
+  if (wanted.size > 5000 || keys.some((k) => !NODE_KEY.test(k))) throw new AppError("bad_request", "Invalid selection.");
+  const { prep } = await getKitchenSettings(db, ctx);
+  const all = await candidates(db, ctx, date, prep.everyday ?? []);
+  const nodes = all.nodes.filter((n) => wanted.has(n.key));
+  if (nodes.length !== wanted.size) throw new AppError("not_found", "That item can't go on the prep sheet.");
+  // Use the sheet's own estimate settings, so the new needs match the ones around them.
+  const { lines } = buildPrepSheet(nodes, date, all.usage, found.sheet.settings as PrepSettings);
+  const wholeOf = new Map(nodes.map((n) => [n.key, n.whole]));
+  const rows = await db
+    .insert(prepSheetLines)
+    .values(lines.map((l) => ({ ...lineValues(ctx, found.sheet.id, l, wholeOf.get(l.key) ?? false, null), added: !isEveryday(prep, l.key) })))
+    .onConflictDoNothing({ target: [prepSheetLines.sheetId, prepSheetLines.nodeKey] })
+    .returning({ id: prepSheetLines.id });
+  return rows.length;
+}
+
+/** Take an item that was added for the day back off. Everyday items stay on. */
+export async function removePrepSheetItem(db: DbOrTx, ctx: LocationContext, date: string, lineId: string) {
+  const found = await openSheet(db, ctx, date);
+  const line = found.lines.find((l) => l.id === lineId);
+  if (!line) throw new AppError("not_found", "That item is not on this prep sheet.");
+  if (!line.added) throw new AppError("bad_request", "That's an everyday item. A manager can change those under Everyday items.");
+  await db.delete(prepSheetLines).where(eq(prepSheetLines.id, line.id));
 }
 
 /** Save the on-hand counts and work out what to make. Blank counts are skipped. */
@@ -174,7 +272,11 @@ export async function savePrepCounts(db: Db, ctx: LocationContext, date: string,
   const updates: { id: string; onHand: string | null; toMake: string | null }[] = [];
   for (const c of counts) {
     const line = byId.get(c.lineId);
-    if (!line) throw new AppError("not_found", "That item is not on this prep sheet.");
+    if (!line) {
+      // Taken off the sheet while this count was being typed.
+      if (!c.onHand.trim()) continue;
+      throw new AppError("not_found", "That item is not on this prep sheet.");
+    }
     const onHand = amount(c.onHand, `the count for ${line.name}`, { min: 0 });
     updates.push({ id: line.id, onHand, toMake: toMake(line.need, onHand, line.whole)?.toFixed(6) ?? null });
   }
