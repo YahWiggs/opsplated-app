@@ -185,3 +185,5 @@
 }
 @media (max-width: 420px) { .hideXs { display: none; } }
 @media (prefers-reduced-motion: reduce) { .stamp { animation: none; } }
+
+.price b { font: 700 44px/1 var(--display); color: var(--teal); }

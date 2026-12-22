@@ -9,9 +9,11 @@ interface Props {
   locationId: string;
   locations: { id: string; name: string }[];
   access: NavAccess;
+  /** Owners of paying accounts get a Billing link. */
+  billing?: boolean;
 }
 
-export function AppNav({ locationId, locations, access: a }: Props) {
+export function AppNav({ locationId, locations, access: a, billing }: Props) {
   const path = usePathname();
   const router = useRouter();
   const base = `/l/${locationId}`;
@@ -29,6 +31,7 @@ export function AppNav({ locationId, locations, access: a }: Props) {
     { href: `${base}/reports`, label: "Reports", show: a.reports },
     { href: `${base}/team`, label: "Team", show: a.team },
     { href: `${base}/settings`, label: "Settings", show: a.settings },
+    { href: `/billing/${locationId}`, label: "Billing", show: Boolean(billing) },
   ].filter((i) => i.show);
   const current = (href: string, exact?: boolean) => (exact ? path === href : path.startsWith(href)) ? "page" : undefined;
   const switcher = (

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { KITCHEN_TABS, kitchenPermission } from "@/domain/permissions";
 import { can } from "@/server/access";
 import { navAccess } from "@/server/navAccess";
+import { billingEnabled } from "@/server/stripe";
 import { requireLocationCtx } from "@/server/session";
 
 const KITCHEN_LINKS: Record<(typeof KITCHEN_TABS)[number], string> = {
@@ -52,6 +53,7 @@ export default async function More({ params }: PageProps<"/l/[locationId]/more">
       <div className="card stack">
         {a.team && <Link href={`${base}/team`}>Team and logins</Link>}
         {a.settings && <Link href={`${base}/settings`}>Settings</Link>}
+        {ctx.role === "owner" && billingEnabled() && <Link href={`/billing/${locationId}`}>Billing</Link>}
         <Link href="/account">Account and security</Link>
       </div>
     </div>

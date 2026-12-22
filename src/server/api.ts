@@ -4,6 +4,7 @@ import { getDb } from "@/db/client";
 import { getAuth } from "./auth";
 import { Permission, requireLocation } from "./access";
 import { AppError, isAppError } from "./errors";
+import { requireActivePlan } from "./services/billing";
 
 /** Wrap a route handler: authenticate, check location access, map errors to structured JSON. */
 export async function withLocationApi<T>(locationId: string, permission: Permission, fn: (args: Awaited<ReturnType<typeof requireLocation>>) => Promise<T>) {
@@ -12,6 +13,7 @@ export async function withLocationApi<T>(locationId: string, permission: Permiss
     if (!session) throw new AppError("unauthenticated", "Sign in again.");
     if ((session.user as { mustChangePassword?: boolean }).mustChangePassword) throw new AppError("forbidden", "Choose your own password first.");
     const ctx = await requireLocation(getDb(), session.user.id, locationId, permission);
+    await requireActivePlan(getDb(), ctx.organizationId);
     const result = await fn(ctx);
     return result instanceof Response ? result : NextResponse.json(result);
   } catch (e) {
