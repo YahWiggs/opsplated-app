@@ -215,31 +215,3 @@ export function SignoffForm({ action }: { action: Action }) {
     </ActionForm>
   );
 }
-
-export function CalibrationForm({ action }: { action: Action }) {
-  const [method, setMethod] = useState<"ice" | "boiling">("ice");
-  const [v, setV] = useState("");
-  const num = v.trim() !== "" && !Number.isNaN(Number(v));
-  const bad = num && Math.abs(Number(v) - (method === "ice" ? 32 : 212)) > 2;
-  return (
-    <ActionForm action={action} submitLabel="Log calibration" resetOnSuccess>
-      <div className="grid2">
-        <label className="field">Thermometer<input name="thermometer" required placeholder="Probe #1" list="thermometers" /></label>
-        <label className="field">Method
-          <select name="method" value={method} onChange={(e) => setMethod(e.target.value as "ice" | "boiling")}>
-            <option value="ice">Ice water (32°F)</option>
-            <option value="boiling">Boiling water (212°F)</option>
-          </select>
-        </label>
-        <label className="field">Reading °F
-          <input name="readingF" inputMode="decimal" required value={v} onChange={(e) => setV(e.target.value)} className={num ? (bad ? "temp-bad" : "temp-ok") : ""} />
-        </label>
-        <label className="field">Initials<input name="initials" maxLength={8} required autoComplete="off" /></label>
-      </div>
-      <label className="field">Corrective action{bad ? " (required)" : " (if any)"}
-        <input name="correctiveAction" required={bad} placeholder={bad ? "Recalibrated to 32°F, rechecked" : ""} style={bad ? { borderColor: "var(--bad)" } : undefined} />
-      </label>
-      <p className="small muted">Passes within 2°F. At high altitude water boils lower, so use the ice method.</p>
-    </ActionForm>
-  );
-}

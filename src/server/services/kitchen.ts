@@ -16,13 +16,12 @@ import {
   scheduleShifts,
   staffAvailability,
   tempSignoffs,
-  thermometerCalibrations,
   wasteEntries,
 } from "@/db/schema";
 import { localDateTime } from "@/domain/calendar";
 import { D, sum, ZERO } from "@/domain/money";
 import { POSITIONS, positionLabel, SHIFTS, shiftLabel, STARTER_CHECKLISTS } from "@/domain/checklistTemplates";
-import { calibrationPassed, clockLabel, forecastSales, KITCHEN_FEATURES, minutes, missedChecks, onRound, orderNeeded, parseCheckpointLine, shiftHours } from "@/domain/ops";
+import { clockLabel, forecastSales, KITCHEN_FEATURES, minutes, missedChecks, onRound, orderNeeded, parseCheckpointLine, shiftHours } from "@/domain/ops";
 
 const SHIFT_KEYS = SHIFTS.map((s) => s.key) as [string, ...string[]];
 const POSITION_KEYS = POSITIONS.map((p) => p.key) as [string, ...string[]];
@@ -48,7 +47,7 @@ import {
 import { prepSheetProgress } from "./prepSheets";
 
 /**
- * The optional kitchen extras: temp log sign-off and thermometer calibration, employee
+ * The optional kitchen extras: temp log sign-off, employee
  * availability, the order guide, sales forecast, checklists, the manager log book, the
  * end-of-day report, kitchen alerts and the settings that hide what a store doesn't use.
  */
@@ -75,7 +74,7 @@ export async function saveMutedAlerts(db: DbOrTx, ctx: LocationContext, kinds: s
 }
 
 // ---------------------------------------------------------------------------
-// Temp log sign-off and thermometer calibration
+// Temp log sign-off
 // ---------------------------------------------------------------------------
 
 export async function tempSignoff(db: DbOrTx, ctx: LocationContext, date: string) {
@@ -94,37 +93,6 @@ export async function signTempLog(db: DbOrTx, ctx: LocationContext, date: string
     .insert(tempSignoffs)
     .values({ organizationId: ctx.organizationId, locationId: ctx.locationId, businessDate: date, ...values })
     .onConflictDoUpdate({ target: [tempSignoffs.locationId, tempSignoffs.businessDate], set: { ...values, createdAt: new Date() } });
-}
-
-export async function logCalibration(db: DbOrTx, ctx: LocationContext, input: Record<string, unknown>) {
-  requirePermission(ctx, "kitchen:temps");
-  const v = parse(z.object({ thermometer: z.string().trim().min(1, "Name the thermometer").max(60), method: z.enum(["ice", "boiling"]), correctiveAction: optText(300) }), input);
-  const reading = amount(input.readingF, "the reading", { required: true })!;
-  const passed = calibrationPassed(v.method, reading);
-  if (!passed && !v.correctiveAction) throw new AppError("bad_request", "That thermometer is off by more than 2°F. Say what you did (recalibrated, replaced it…).");
-  const { today } = await locationToday(db, ctx);
-  await db.insert(thermometerCalibrations).values({
-    organizationId: ctx.organizationId,
-    locationId: ctx.locationId,
-    businessDate: today,
-    thermometer: v.thermometer,
-    method: v.method,
-    readingF: reading,
-    passed,
-    correctiveAction: v.correctiveAction ?? null,
-    initials: initialsOf(input.initials as string)!,
-    loggedBy: ctx.userId,
-  });
-  return passed;
-}
-
-export async function recentCalibrations(db: DbOrTx, ctx: LocationContext, from: string) {
-  return db
-    .select()
-    .from(thermometerCalibrations)
-    .where(and(eq(thermometerCalibrations.locationId, ctx.locationId), gte(thermometerCalibrations.businessDate, from)))
-    .orderBy(desc(thermometerCalibrations.createdAt))
-    .limit(50);
 }
 
 // ---------------------------------------------------------------------------
@@ -605,11 +573,6 @@ export async function kitchenAlerts(db: DbOrTx, ctx: LocationContext, now = new 
     if (manage && hadYesterday.length && !signedYesterday && on("temp_signoff", "temps")) {
       alerts.push({ kind: "temp_signoff", tone: "warn", text: "Yesterday's temp log needs a manager sign-off.", href: `temps?date=${yesterday}` });
     }
-  }
-
-  if (on("calibration", "temps")) {
-    const [items, cals] = await Promise.all([listCheckpoints(db, ctx), recentCalibrations(db, ctx, addDays(today, -6))]);
-    if (items.length && cals.length === 0) alerts.push({ kind: "calibration", tone: "warn", text: "No thermometer calibration logged in the last 7 days.", href: "temps#calibration" });
   }
 
   if (!closedToday && on("checklist", "checklists")) {

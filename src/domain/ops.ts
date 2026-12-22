@@ -77,12 +77,6 @@ export function missedChecks(
   });
 }
 
-/** Ice water should read 32°F and boiling water 212°F (at sea level), each within 2°F. */
-export function calibrationPassed(method: "ice" | "boiling", readingF: Decimal.Value): boolean {
-  const target = method === "ice" ? 32 : 212;
-  return D(readingF).minus(target).abs().lte(2);
-}
-
 /** How many to order: par minus on hand, rounded up to whole units, never negative. */
 export function orderNeeded(par: Decimal.Value, onHand: Decimal.Value | null): Decimal {
   return prepNeeded(par, onHand).ceil();
@@ -149,7 +143,6 @@ export const ALERT_KINDS = [
   { key: "temp_missed", label: "A temp check is late or missed" },
   { key: "temp_out", label: "Something was out of temp today" },
   { key: "temp_signoff", label: "Yesterday's temp log isn't signed off" },
-  { key: "calibration", label: "No thermometer calibration in the last 7 days" },
   { key: "checklist", label: "A checklist is past its due time and not finished" },
   { key: "prep", label: "Prep items still not done" },
   { key: "requests", label: "Employee requests waiting for an answer" },

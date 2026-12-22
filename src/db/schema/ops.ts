@@ -535,6 +535,7 @@ export const tempSignoffs = pgTable(
   (t) => [uniqueIndex("temp_signoffs_loc_date_uq").on(t.locationId, t.businessDate)],
 );
 
+/** No longer shown or written. Kept because past calibrations may be food safety records. */
 export const thermometerCalibrations = pgTable(
   "thermometer_calibrations",
   {

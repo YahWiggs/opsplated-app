@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { availabilityConflict, budgetSummary, calibrationPassed, clockLabel, DEFAULT_TEMP_CHECKS, forecastSales, missedChecks, nextRound, orderNeeded, parseCheckpointLine, splitItemNames, prepNeeded, shiftHours, tempInRange } from "../ops";
+import { availabilityConflict, budgetSummary, clockLabel, DEFAULT_TEMP_CHECKS, forecastSales, missedChecks, nextRound, orderNeeded, parseCheckpointLine, splitItemNames, prepNeeded, shiftHours, tempInRange } from "../ops";
 
 describe("tempInRange", () => {
   it("checks open-ended ranges", () => {
@@ -92,15 +92,6 @@ describe("clockLabel", () => {
     expect(clockLabel("15:30")).toBe("3:30 PM");
     expect(clockLabel("00:00")).toBe("12 AM");
     expect(clockLabel("12:05")).toBe("12:05 PM");
-  });
-});
-
-describe("calibrationPassed", () => {
-  it("allows 2°F either way", () => {
-    expect(calibrationPassed("ice", "33.5")).toBe(true);
-    expect(calibrationPassed("ice", "34.1")).toBe(false);
-    expect(calibrationPassed("boiling", "210")).toBe(true);
-    expect(calibrationPassed("boiling", "209")).toBe(false);
   });
 });
 
