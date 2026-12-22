@@ -124,7 +124,7 @@ export async function problemsFor(db: DbOrTx, ctx: LocationContext, r: Request):
     .select({ name: staffMembers.name, jobTitle: staffMembers.jobTitle, jobs: staffMembers.jobs, minHoursWeek: staffMembers.minHoursWeek, maxHoursWeek: staffMembers.maxHoursWeek, maxDaysWeek: staffMembers.maxDaysWeek })
     .from(staffMembers)
     .where(and(eq(staffMembers.locationId, ctx.locationId), eq(staffMembers.active, true)));
-  const staff = people.map((s) => ({ ...s, hourlyRate: null, jobs: (s.jobs ?? []).map((j) => ({ position: j.position, rate: null })) }));
+  const staff = people.map((s) => ({ ...s, hourlyRate: null, weeklySalary: null, hireDate: null, jobs: (s.jobs ?? []).map((j) => ({ position: j.position, rate: null })) }));
   const availability = await db.select().from(staffAvailability).where(eq(staffAvailability.locationId, ctx.locationId));
   const timeOff = await db
     .select()
