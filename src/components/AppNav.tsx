@@ -11,9 +11,11 @@ interface Props {
   access: NavAccess;
   /** Owners of paying accounts get a Billing link. */
   billing?: boolean;
+  /** An owner is viewing as this person: account and sign-out would act on the owner, so they are off. */
+  viewing?: boolean;
 }
 
-export function AppNav({ locationId, locations, access: a, billing }: Props) {
+export function AppNav({ locationId, locations, access: a, billing, viewing }: Props) {
   const path = usePathname();
   const router = useRouter();
   const base = `/l/${locationId}`;
@@ -53,8 +55,17 @@ export function AppNav({ locationId, locations, access: a, billing }: Props) {
           {items.map((i) => <Link key={i.href} href={i.href} aria-current={current(i.href, i.exact)}>{i.label}</Link>)}
         </nav>
         <div style={{ marginTop: "auto" }}>
-          <Link href="/account" style={{ color: "#b5c2dc", padding: "8px 12px", display: "block", fontWeight: 600, fontSize: 14 }}>Account and security</Link>
-          <form action={signOut}><button>Sign out</button></form>
+          {viewing ? (
+            <>
+              <span className="nav-off" title="Off while you view as someone else">Account and security</span>
+              <span className="nav-off" title="Off while you view as someone else">Sign out</span>
+            </>
+          ) : (
+            <>
+              <Link href="/account" style={{ color: "#b5c2dc", padding: "8px 12px", display: "block", fontWeight: 600, fontSize: 14 }}>Account and security</Link>
+              <form action={signOut}><button>Sign out</button></form>
+            </>
+          )}
         </div>
       </aside>
       <header className="topbar">

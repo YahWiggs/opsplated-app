@@ -38,13 +38,15 @@ function safeTotal(...args: Parameters<typeof totalCount>) {
 
 const n = (v: string | null) => (v === null ? "" : String(Number(v)));
 
-export function CountSheet({ locationId, sessionId, version, type, lines, canApprove }: {
+export function CountSheet({ locationId, sessionId, version, type, lines, canApprove, viewOnly }: {
   locationId: string;
   sessionId: string;
   version: number;
   type: "opening" | "full" | "spot";
   lines: SheetLine[];
   canApprove: boolean;
+  /** Viewing as someone else: keep no draft on this device, or it would turn up in the viewer's own count. */
+  viewOnly?: boolean;
 }) {
   const storageKey = `opsplated:count:${sessionId}`;
   const initial = useMemo(
@@ -64,6 +66,7 @@ export function CountSheet({ locationId, sessionId, version, type, lines, canApp
 
   // Offline-friendly draft: unsaved entries live on this device until they reach the server.
   useEffect(() => {
+    if (viewOnly) return;
     try {
       const raw = localStorage.getItem(storageKey);
       if (!raw) return;
@@ -77,13 +80,14 @@ export function CountSheet({ locationId, sessionId, version, type, lines, canApp
     } catch {
       /* ignore corrupt drafts */
     }
-  }, [storageKey]);
+  }, [storageKey, viewOnly]);
 
   function update(id: string, patch: Partial<Entry>) {
     const next = { ...entries, [id]: { ...entries[id], ...patch } };
     const d = new Set(dirty).add(id);
     setEntries(next);
     setDirty(d);
+    if (viewOnly) return;
     try {
       localStorage.setItem(storageKey, JSON.stringify({ entries: next, dirty: [...d] }));
     } catch {
@@ -92,6 +96,10 @@ export function CountSheet({ locationId, sessionId, version, type, lines, canApp
   }
 
   async function save(): Promise<boolean> {
+    if (viewOnly) {
+      setMessage({ tone: "warn", text: "Nothing was saved. This view is look-only." });
+      return false;
+    }
     const ids = [...dirty];
     if (!ids.length) return true;
     try {

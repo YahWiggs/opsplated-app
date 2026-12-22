@@ -3,6 +3,7 @@ import Link from "next/link";
 import { CONFIGURABLE_ROLES, Role, ROLE_LABEL } from "@/domain/permissions";
 import { getRoleChecklists, listTeam, listTeamLocations } from "@/server/services/team";
 import { requireLocationCtx } from "@/server/session";
+import { ViewAsButton } from "@/components/ViewAsButton";
 import { MemberForm } from "./TeamForms";
 
 export const metadata: Metadata = { title: "Team" };
@@ -37,7 +38,7 @@ export default async function Team({ params, searchParams }: PageProps<"/l/[loca
       <div className="tablewrap">
         <table>
           <thead>
-            <tr><th>Name</th><th>Role</th><th>Locations</th><th>Access</th><th>Status</th></tr>
+            <tr><th>Name</th><th>Role</th><th>Locations</th><th>Access</th><th>Status</th>{owner && <th><span className="sr-only">View as</span></th>}</tr>
           </thead>
           <tbody>
             {team.map((m) => (
@@ -51,6 +52,7 @@ export default async function Team({ params, searchParams }: PageProps<"/l/[loca
                 <td className="small">{m.allLocations ? "Every location" : m.locationIds.map((l) => names.get(l) ?? "Another location").join(", ")}</td>
                 <td className="small">{m.role === "owner" ? "Everything" : m.customPermissions ? <span className="pill warn">Own checklist</span> : `${ROLE_LABEL[m.role]} checklist`}</td>
                 <td className="small">{m.mustChangePassword ? <span className="pill warn">Temporary password</span> : ago(m.lastActive)}</td>
+                {owner && <td>{m.role !== "owner" && !m.isYou && <ViewAsButton locationId={locationId} userId={m.userId} name={m.name} />}</td>}
               </tr>
             ))}
           </tbody>

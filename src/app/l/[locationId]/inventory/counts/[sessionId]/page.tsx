@@ -17,7 +17,7 @@ const SOURCE: Record<string, string> = { average: "Average cost", last_invoice: 
 
 export default async function CountPage({ params }: PageProps<"/l/[locationId]/inventory/counts/[sessionId]">) {
   const { locationId, sessionId } = await params;
-  const { ctx, db } = await requireLocationCtx(locationId, ["inventory:count", "inventory:approve", "inventory:manage"]);
+  const { ctx, db, viewing } = await requireLocationCtx(locationId, ["inventory:count", "inventory:approve", "inventory:manage"]);
   const sheet = await getCountSheet(db, ctx, sessionId).catch(() => null);
   if (!sheet) return <div className="card">Count not found. <Link href={`/l/${locationId}/inventory/counts`}>Back</Link></div>;
   const { session, lines, previous } = sheet;
@@ -42,6 +42,7 @@ export default async function CountPage({ params }: PageProps<"/l/[locationId]/i
           sessionId={session.id}
           version={session.version}
           type={session.type}
+          viewOnly={Boolean(viewing)}
           canApprove={can(ctx, "inventory:approve")}
           lines={lines.map(({ line, ing }) => ({
             ingredientId: ing.id,
