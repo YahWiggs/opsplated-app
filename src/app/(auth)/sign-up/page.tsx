@@ -15,7 +15,7 @@ export default function SignUp() {
       <div className="card">
         <Logo />
         <h1>Run your restaurant. Not your spreadsheets.</h1>
-        <p className="muted">Create your account, then set up your first location.{billingEnabled() && ` Free for ${TRIAL_DAYS} days, then ${planPrice(PLANS.monthly)} a month per location.`}</p>
+        <p className="muted">Create your account, then set up your first location.{billingEnabled() && ` Free for ${TRIAL_DAYS} days, then ${planPrice(PLANS.monthly)} a month per location, plus tax where it applies.`}</p>
         <AuthForm mode="sign-up" />
       </div>
     </main>

@@ -25,8 +25,9 @@ Set every variable in `.env.example`. `BETTER_AUTH_URL` must be the public URL. 
 Billing is off, and every account is open, until `STRIPE_SECRET_KEY` is set. Do this in Stripe's test mode first, then repeat with live keys.
 
 1. Run `npm run db:migrate`. Companies that already exist are marked free (`organization_billing.exempt`).
-2. In Stripe, open Developers → Webhooks and add an endpoint for `https://opsplated.com/api/stripe/webhook` with these events: `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`.
-3. Set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (the endpoint's signing secret) and `FOUNDER_CODE` on the deployment, then redeploy.
+2. In Stripe, turn on [Managed Payments](https://dashboard.stripe.com/settings/managed-payments). Stripe is then the merchant of record and handles sales tax. Checkout fails without it.
+3. On Stripe's [Webhooks](https://dashboard.stripe.com/webhooks) page, add a **Snapshot** event destination (not Thin) for `https://opsplated.com/api/stripe/webhook` with these events: `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`.
+4. Set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (the endpoint's signing secret) and `FOUNDER_CODE` on the deployment, then redeploy.
 
 The app creates its Stripe product, prices and customer portal settings the first time they're needed. Prices live in `src/domain/billing.ts`; changing one there creates a new Stripe price for new customers and leaves current subscribers on the old one.
 

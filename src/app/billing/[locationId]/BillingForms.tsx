@@ -36,6 +36,7 @@ export function SubscribeForm({ locationId, locations, trial, founderOpen }: { l
       {error && <p className="notice bad" role="alert">{error}</p>}
       <button className="btn" disabled={pending}>{pending ? "Opening checkout…" : trial ? `Start ${TRIAL_DAYS}-day free trial` : "Subscribe"}</button>
       <p className="muted small">
+        Sales tax is added where it applies.{" "}
         {trial
           ? `Your card isn't charged today. After ${TRIAL_DAYS} days the plan renews automatically until you cancel. Cancel any time from this page.`
           : "Your card is charged today and the plan renews automatically until you cancel. Cancel any time from this page."}

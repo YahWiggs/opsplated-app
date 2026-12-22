@@ -6,7 +6,7 @@
 - **Email:** no email provider is wired up, so there is no email verification, password reset email or team invite email. Owners create team logins with a temporary password and pass it on; the person picks their own on first sign-in.
 - **Team logins need an email address** as the sign-in name. Username-only logins for staff without email are not built yet.
 - **Recipes for team members:** recipe pages show costs, so they need "Edit ingredients, costs and recipes" or "See sales, purchasing and food cost numbers". A cost-free recipe view for the line is not built yet.
-- **Billing:** one plan size per location. There is no screen to add a second location yet; when there is, it must also raise the Stripe subscription quantity. Sales tax is not calculated (Stripe Tax is off).
+- **Billing:** one plan size per location. There is no screen to add a second location yet; when there is, it must also raise the Stripe subscription quantity.
 - **Scheduling:** not built in the app yet; it lives in the Excel toolkit today.
 - **Virtual inventory between counts, waste logging, transfers, variance and ordering:** phase P3. On-hand today is "last count + deliveries"; sales usage is not subtracted between counts yet, so count variance is not shown.
 - **Cost policy:** deliveries are costed from invoice line totals only; tax and delivery fees are not added to ingredient cost. Credits for damaged goods reduce stock; price-only credits do not change the average cost.

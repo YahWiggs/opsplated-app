@@ -11,6 +11,8 @@ import { billingEnabled, isLiveKey } from "../stripe";
 export type BillingRow = typeof organizationBilling.$inferSelect;
 
 const PRODUCT_ID = "opsplated_app";
+/** Stripe's tax category "Software as a service (SaaS) - business use". Managed Payments needs one. */
+const TAX_CODE = "txcd_10103001";
 const DAY = 24 * 60 * 60 * 1000;
 
 /** Stripe details from the other mode (test or live) don't exist for the current key, so drop them. */
@@ -60,13 +62,14 @@ export async function ensurePrice(stripe: Stripe, plan: PlanKey): Promise<string
     await stripe.products.retrieve(PRODUCT_ID);
   } catch (e) {
     if ((e as { code?: string }).code !== "resource_missing") throw e;
-    await stripe.products.create({ id: PRODUCT_ID, name: "OpsPlated app" }, { idempotencyKey: `product-${PRODUCT_ID}` });
+    await stripe.products.create({ id: PRODUCT_ID, name: "OpsPlated app", tax_code: TAX_CODE }, { idempotencyKey: `product-${PRODUCT_ID}` });
   }
   const price = await stripe.prices.create(
     {
       product: PRODUCT_ID,
       currency: "usd",
       unit_amount: p.amountCents,
+      tax_behavior: "exclusive",
       recurring: { interval: p.interval },
       lookup_key: lookupKey,
       transfer_lookup_key: true,
@@ -198,6 +201,8 @@ export async function startCheckout(
   const billingUrl = `${input.origin}/billing/${ctx.locationId}`;
   const session = await stripe.checkout.sessions.create({
     mode: "subscription",
+    // Stripe is the merchant of record: it adds, files and pays sales tax, and handles disputes.
+    managed_payments: { enabled: true },
     customer,
     client_reference_id: ctx.organizationId,
     line_items: [{ price: await ensurePrice(stripe, plan), quantity: await countLocations(db, ctx.organizationId) }],
