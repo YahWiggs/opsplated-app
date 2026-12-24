@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/db/client";
-import { emailAlertLog, kitchenSettings, laborEntries, laborReports, locations, memberships, prepSheetLines, salesEstimates, salesPeriods, salesReports, staffMembers } from "@/db/schema";
+import { emailAlertLog, kitchenSettings, laborEntries, laborReports, locations, memberships, prepSheetLines, salesEstimates, salesPeriods, salesReports, staffMembers, tempCheckpoints, tempReadings } from "@/db/schema";
 import { dayOfWeek, startOfWeek } from "@/domain/calendar";
 import { addDays } from "@/domain/sales/sales";
 import { LocationContext, resolveLocationAccess } from "@/server/access";
@@ -9,7 +9,7 @@ import { createIngredient } from "@/server/services/inventory";
 import { kitchenAlerts, salesForecast, saveChecklist, setSalesEstimate } from "@/server/services/kitchen";
 import { getLaborReport, laborSummary } from "@/server/services/labor";
 import { createOrganizationWithLocation, updateLocationSettings } from "@/server/services/onboarding";
-import { getKitchenSettings, saveCheckpoint } from "@/server/services/ops";
+import { getKitchenSettings, locationToday, logReadings, readingsForDate, saveCheckpoint } from "@/server/services/ops";
 import { overviewKpis } from "@/server/services/overview";
 import { createPrepSheet, getPrepSheet, savePrepItemRule } from "@/server/services/prepSheets";
 import { purchasingDashboard } from "@/server/services/reports";
@@ -76,6 +76,27 @@ afterAll(async () => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   await close();
+});
+
+describe("business day end", () => {
+  it("refuses a closing time and leaves the setting alone", async () => {
+    await expect(save({ businessDayCutoff: "21:00" })).rejects.toThrow(/isn't your closing time/);
+    const [loc] = await db.select().from(locations).where(eq(locations.id, owner.locationId));
+    expect(loc.businessDayCutoff).toBe("04:00");
+    await save({ businessDayCutoff: "05:30" });
+  });
+
+  it("shows temps on the day they were taken for a store that already saved a closing time", async () => {
+    await db.update(locations).set({ businessDayCutoff: "21:00" }).where(eq(locations.id, owner.locationId));
+    const item = await saveCheckpoint(db, owner, null, { name: "Synthetic cooler", kind: "cold_hold", minF: "34", maxF: "40", active: true, rounds: [] });
+    await logReadings(db, owner, 1, [{ checkpointId: item, tempF: "38" }], "SO");
+    // The clock is at 6 PM; the owner looks at 10:13 PM.
+    const { today } = await locationToday(db, owner, new Date(`${TODAY}T22:13:00-05:00`));
+    expect(today).toBe(TODAY);
+    expect((await readingsForDate(db, owner, today)).map(({ r }) => r.checkpointId)).toEqual([item]);
+    await db.delete(tempReadings).where(eq(tempReadings.checkpointId, item));
+    await db.delete(tempCheckpoints).where(eq(tempCheckpoints.id, item));
+  });
 });
 
 describe("closed days", () => {

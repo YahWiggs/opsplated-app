@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db, DbOrTx } from "@/db/client";
 import { auditEvents, locations, memberships, organizations } from "@/db/schema";
+import { isMorningCutoff } from "@/domain/calendar";
 import { HOLIDAYS } from "@/domain/closures";
 import { SPEND_CATEGORIES } from "@/domain/costEngine";
 import { EMAIL_ALERTS, MAX_ALERT_PEOPLE } from "@/domain/emailAlerts";
@@ -25,7 +26,10 @@ export const onboardingSchema = z.object({
     }
   }, "Unknown time zone"),
   weekStart: z.coerce.number().int().min(0).max(6),
-  businessDayCutoff: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  businessDayCutoff: z
+    .string()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+    .refine(isMorningCutoff, "\"Business day ends at\" has to be a morning time, like 4:00 AM. It isn't your closing time."),
   foodTargetPercent: z.string().trim().regex(/^\d{1,2}(\.\d{1,2})?$/).optional().or(z.literal("")),
   includeBeverageInCogs: z.boolean().default(false),
 });

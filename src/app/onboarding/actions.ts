@@ -22,6 +22,7 @@ export async function createOrganizationAction(_prev: string | null, form: FormD
     });
     locationId = location.id;
   } catch (e) {
+    if (e instanceof z.ZodError && e.issues[0].path[0] === "businessDayCutoff" && e.issues[0].code === "custom") return e.issues[0].message;
     if (e instanceof z.ZodError) return "Check the highlighted fields: " + e.issues.map((i) => i.path.join(".")).join(", ");
     throw e;
   }
