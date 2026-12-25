@@ -43,15 +43,76 @@ export function clockLabel(t: string): string {
   return m ? `${h12}:${String(m).padStart(2, "0")} ${ap}` : `${h12} ${ap}`;
 }
 
-/** Whether an item is temped on a check. Null rounds means every check. */
-export function onRound(item: { rounds?: number[] | null }, round: number): boolean {
+/** Whether an item is temped on a check. `due` is the day's pick when there is one; otherwise null rounds means every check. */
+export function onRound(item: { rounds?: number[] | null; due?: number[] }, round: number): boolean {
+  if (item.due) return item.due.includes(round);
   return !item.rounds || item.rounds.length === 0 || item.rounds.includes(round);
+}
+
+/** How many items a line or soup station temps on each check until a manager changes it. */
+export const DEFAULT_TEMP_PICK = 3;
+
+export const stationKey = (station: string | null | undefined) => (station ?? "").trim().toLowerCase();
+
+const WHOLE_STATION = /cooler|freezer|fridge|refrigerator|walk-?\s?in|reach-?\s?in|deliver|receiving/;
+
+/**
+ * How many of a station's items each check temps, or 0 for all of them. Without a saved number, food held
+ * together on a line or in a soup well gets a few; coolers, freezers, deliveries and items with no station get all.
+ */
+export function stationPick(station: string | null | undefined, kinds: string[], saved: Record<string, number>): number {
+  const key = stationKey(station);
+  if (!key) return 0;
+  if (Object.hasOwn(saved, key)) return saved[key];
+  const food = kinds.every((k) => k === "cold_hold" || k === "hot_hold");
+  return food && !WHOLE_STATION.test(key) ? DEFAULT_TEMP_PICK : 0;
+}
+
+/** A repeatable number for a string, spread out enough to shuffle by. */
+function hash(text: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+/**
+ * Choose which items each of the day's checks temps, returned as `due` on every item. Within a station the
+ * choice is random but depends only on the date, the items and what's logged, so everyone sees the same list.
+ * Items not temped yet that day go first. Items already logged on a check count toward that check's number.
+ */
+export function pickTempItems<T extends { id: string; station: string | null; kind: string; rounds: number[] | null }>(
+  items: T[],
+  checks: { round: number }[],
+  logged: { checkpointId: string; round: number | null }[],
+  date: string,
+  saved: Record<string, number>,
+): (T & { due: number[] })[] {
+  const due = new Map<string, number[]>(items.map((i) => [i.id, []]));
+  const done = new Set(logged.map((l) => `${l.checkpointId}:${l.round}`));
+  for (const key of new Set(items.map((i) => stationKey(i.station)))) {
+    const station = items.filter((i) => stationKey(i.station) === key);
+    const size = stationPick(key, station.map((i) => i.kind), saved) || station.length;
+    const times = new Map<string, number>();
+    for (const { round } of checks) {
+      const isDone = (i: T) => done.has(`${i.id}:${round}`);
+      const order = station
+        .filter((i) => onRound({ rounds: i.rounds }, round))
+        .map((i) => ({ i, done: isDone(i), times: times.get(i.id) ?? 0, shuffle: hash(`${date}|${round}|${i.id}`) }))
+        .sort((a, b) => Number(b.done) - Number(a.done) || a.times - b.times || a.shuffle - b.shuffle);
+      const picked = new Set(order.slice(0, size).map((o) => o.i.id));
+      for (const id of picked) due.get(id)!.push(round);
+      for (const i of station) if (picked.has(i.id) || isDone(i)) times.set(i.id, (times.get(i.id) ?? 0) + 1);
+    }
+  }
+  return items.map((i) => ({ ...i, due: due.get(i.id)! }));
 }
 
 /** The first check of the day that still has items without a reading, or the last check when all are done. */
 export function nextRound(
   checks: { round: number }[],
-  items: { id: string; rounds?: number[] | null }[],
+  items: { id: string; rounds?: number[] | null; due?: number[] }[],
   logged: { checkpointId: string; round: number | null }[],
 ): number {
   for (const { round } of checks) {
@@ -64,7 +125,7 @@ export function nextRound(
 /** Checks whose time plus the grace period has passed and that still have items without a reading. */
 export function missedChecks(
   checks: TempCheck[],
-  items: { id: string; rounds?: number[] | null }[],
+  items: { id: string; rounds?: number[] | null; due?: number[] }[],
   logged: { checkpointId: string; round: number | null }[],
   /** Minutes since midnight of the business date (past 24 h after midnight, before the cutoff). */
   now: number,

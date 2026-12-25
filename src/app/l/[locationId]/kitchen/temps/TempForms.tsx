@@ -25,7 +25,6 @@ export interface Logged {
   inRange: boolean;
   correctiveAction: string | null;
   initials: string | null;
-  time: string;
 }
 
 function ReadingRow({ cp, logged }: { cp: Checkpoint; logged?: Logged }) {
@@ -39,7 +38,7 @@ function ReadingRow({ cp, logged }: { cp: Checkpoint; logged?: Logged }) {
         <div className="small muted">Safe: {rangeLabel(cp.minF, cp.maxF)}{cp.instructions ? ` · ${cp.instructions}` : ""}</div>
         {logged && (
           <div className="small" style={{ color: logged.inRange ? "var(--ok)" : "var(--bad)" }}>
-            Logged {Number(logged.tempF)}°F at {logged.time}{logged.initials ? ` by ${logged.initials}` : ""}
+            Logged {Number(logged.tempF)}°F{logged.initials ? ` by ${logged.initials}` : ""}
           </div>
         )}
         <input type="hidden" name="checkpointId" value={cp.id} />
@@ -92,7 +91,7 @@ export function ReadingsForm({ action, checkpoints, round, label, logged }: { ac
       }}
     >
       <input type="hidden" name="round" value={round} />
-      <p className="small muted">Walk the line in order and enter each temp. Green is good. Red is out of temp and needs a corrective action. Leave an item blank to skip it.</p>
+      <p className="small muted">Walk the line in order and enter each temp. Green is good. Red is out of temp and needs a corrective action. Leave an item blank to skip it. Line and soup sections show a few items picked at random, and the pick changes every check.</p>
       <div className="tablewrap">
         <table>
           <thead><tr><th>Item</th><th className="num">Temp °F</th><th>Status</th><th>Corrective action</th></tr></thead>
@@ -200,6 +199,25 @@ export function TempChecksForm({ action, checks, lateAfterMinutes }: { action: A
       ))}
       {rows < MAX_TEMP_CHECKS && <button type="button" className="btn small secondary" style={{ justifySelf: "start" }} onClick={() => setRows(rows + 1)}>+ Add a check</button>}
       <label className="field" style={{ maxWidth: 260 }}>Late after (minutes)<input name="lateAfterMinutes" type="number" min={0} max={600} defaultValue={lateAfterMinutes} /></label>
+    </ActionForm>
+  );
+}
+
+/** How many items each section temps per check. The app picks which ones. */
+export function TempPicksForm({ action, sections }: { action: Action; sections: { station: string; items: number; count: number }[] }) {
+  return (
+    <ActionForm action={action} submitLabel="Save sections">
+      <p className="small muted">For food that shares a cooler or a well, each check can temp a few items instead of all of them. The app picks them at random and gets to the ones not temped yet that day first.</p>
+      {sections.map((s) => (
+        <label key={s.station} className="row" style={{ gap: 10 }}>
+          <span style={{ minWidth: 150 }}><strong>{s.station}</strong> <span className="small muted">· {s.items} item{s.items === 1 ? "" : "s"}</span></span>
+          <input type="hidden" name="station" value={s.station} />
+          <select name="count" defaultValue={s.count} style={{ width: "auto" }}>
+            <option value={s.count >= s.items ? s.count : 0}>Every item</option>
+            {Array.from({ length: s.items - 1 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1} each check</option>)}
+          </select>
+        </label>
+      ))}
     </ActionForm>
   );
 }

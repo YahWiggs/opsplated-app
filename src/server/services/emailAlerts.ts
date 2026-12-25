@@ -13,7 +13,7 @@ import { AppError } from "../errors";
 import { requireActivePlan } from "./billing";
 import { closedDays } from "./closures";
 import { checklistDay } from "./kitchen";
-import { getKitchenSettings, listCheckpoints, locationToday, readingsForDate } from "./ops";
+import { dueCheckpoints, getKitchenSettings, locationToday, readingsForDate } from "./ops";
 import { scheduleWeekData } from "./schedule";
 
 /**
@@ -53,8 +53,9 @@ async function findAlerts(db: Db, ctx: LocationContext, loc: Location, now: Date
   const out: Found[] = [];
 
   if (on.has("temp_missed") && !closed && !kitchen.hidden.has("temps")) {
-    const items = await listCheckpoints(db, ctx);
-    const logged = (await readingsForDate(db, ctx, today)).map(({ r }) => ({ checkpointId: r.checkpointId, round: r.round }));
+    const readings = await readingsForDate(db, ctx, today);
+    const items = await dueCheckpoints(db, ctx, today, readings);
+    const logged = readings.map(({ r }) => ({ checkpointId: r.checkpointId, round: r.round }));
     for (const c of missedChecks(kitchen.checks, items, logged, nowMin, kitchen.lateAfterMinutes)) {
       out.push({ kind: "temp_missed", key: `temp:${c.round}`, date: today, text: `The ${c.label} temp check (${clockLabel(c.time)}) isn't done.`, path: `kitchen/temps?check=${c.round}` });
     }

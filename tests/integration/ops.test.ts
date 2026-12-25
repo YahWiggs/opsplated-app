@@ -11,6 +11,8 @@ import {
   locationToday,
   addCheckpointItems,
   addCheckpoints,
+  dueCheckpoints,
+  saveTempPicks,
   logReadings,
   moveCheckpoint,
   logWaste,
@@ -114,6 +116,24 @@ describe("temp logs", () => {
     await expectAppError(addCheckpoints(db, cook, "x".repeat(81), "cold_hold"), "bad_request");
     expect((await added()).length).toBe(18);
     for (const c of (await listCheckpoints(db, owner, true)).slice(before)) await saveCheckpoint(db, owner, c.id, { name: c.name, kind: c.kind, active: false });
+  });
+});
+
+describe("temp picks", () => {
+  it("lets a manager set how many each section temps, and finishes a check on just those", async () => {
+    await addCheckpoints(db, owner, "Pizza Line: Mushrooms, Peppers, Marinara, Cheese, Olives", "cold_hold");
+    const picked = async (round: number) => (await dueCheckpoints(db, owner, today, await readingsForDate(db, owner, today))).filter((c) => c.station === "Pizza Line" && c.due.includes(round));
+    expect(await picked(3)).toHaveLength(3);
+    await expectAppError(saveTempPicks(db, cook, [{ station: "Pizza Line", count: 2 }]), "forbidden");
+    await expectAppError(saveTempPicks(db, owner, [{ station: "Nowhere", count: 2 }]), "bad_request");
+    await expectAppError(saveTempPicks(db, owner, [{ station: "Pizza Line", count: -1 }]), "bad_request");
+    await saveTempPicks(db, owner, [{ station: "Pizza Line", count: 2 }]);
+    const two = await picked(3);
+    expect(two).toHaveLength(2);
+    await logReadings(db, cook, 3, two.map((c) => ({ checkpointId: c.id, tempF: "38" })), "AB");
+    expect((await picked(3)).map((c) => c.id)).toEqual(two.map((c) => c.id));
+    await saveTempPicks(db, owner, [{ station: "Pizza Line", count: 0 }]);
+    expect(await picked(3)).toHaveLength(5);
   });
 });
 
