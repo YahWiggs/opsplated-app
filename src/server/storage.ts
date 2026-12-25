@@ -1,7 +1,7 @@
-import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -15,6 +15,8 @@ export interface Storage {
   put(key: string, bytes: Uint8Array, mime: string): Promise<void>;
   get(key: string): Promise<Uint8Array>;
   signedUrl(key: string, ttlSeconds?: number): Promise<string>;
+  /** Remove an object. Removing one that is already gone is not an error. */
+  delete(key: string): Promise<void>;
 }
 
 class LocalStorage implements Storage {
@@ -31,6 +33,9 @@ class LocalStorage implements Storage {
   }
   async get(key: string) {
     return new Uint8Array(await readFile(this.file(key)));
+  }
+  async delete(key: string) {
+    await rm(this.file(key), { force: true });
   }
   async signedUrl(key: string, ttlSeconds = 300) {
     const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
@@ -67,6 +72,9 @@ class S3Storage implements Storage {
   async get(key: string) {
     const res = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
     return new Uint8Array(await res.Body!.transformToByteArray());
+  }
+  async delete(key: string) {
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
   }
   async signedUrl(key: string, ttlSeconds = 300) {
     return getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.bucket, Key: key }), { expiresIn: ttlSeconds });

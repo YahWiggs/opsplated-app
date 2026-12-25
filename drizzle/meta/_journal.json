@@ -22,6 +22,223 @@
       "when": 1797539573473,
       "tag": "0002_invoice_line_removed_fee_allocation",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797541220814,
+      "tag": "0003_p2_inventory_recipes",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797541224061,
+      "tag": "0004_p2_guards",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797565994340,
+      "tag": "0005_p2_franchise_templates",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797567798624,
+      "tag": "0006_p2_sales_period",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797653912600,
+      "tag": "0008_sales_check_count",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797655693277,
+      "tag": "0009_labor_tips",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797655774017,
+      "tag": "0010_ops_kitchen_tabs",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797655800000,
+      "tag": "0011_staff_pay_rates",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797724455417,
+      "tag": "0012_delete_uploads",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797726212205,
+      "tag": "0013_temp_log_rounds",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797726971004,
+      "tag": "0014_kitchen_extras",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797728074568,
+      "tag": "0015_recipe_books",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797742643389,
+      "tag": "0016_checklist_shifts",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797798869597,
+      "tag": "0017_team_permissions",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797801498635,
+      "tag": "0018_prep_estimates",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797817330062,
+      "tag": "0019_prep_sheets",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797818296794,
+      "tag": "0020_prep_sheet_items",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797821468664,
+      "tag": "0021_scheduling",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797834780609,
+      "tag": "0022_sales_estimates",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797905679924,
+      "tag": "0023_organization_billing",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797918262996,
+      "tag": "0024_prep_everyday_items",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797919589982,
+      "tag": "0025_checklist_assignments",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797920677774,
+      "tag": "0026_prep_item_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797921611658,
+      "tag": "0027_prep_rule_minimums",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1797922935030,
+      "tag": "0028_no_overtime_rate",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797923747886,
+      "tag": "0029_store_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797926964155,
+      "tag": "0030_franchise_set_sync",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1797947768332,
+      "tag": "0031_staff_salary",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797955445714,
+      "tag": "0032_shift_swaps",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797959073627,
+      "tag": "0034_schedule_autofill",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798165825414,
+      "tag": "0035_temp_picks",
+      "breakpoints": true
     }
   ]
 }

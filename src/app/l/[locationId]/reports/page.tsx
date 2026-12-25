@@ -10,14 +10,17 @@ export const metadata: Metadata = { title: "Reports" };
 
 export default async function Reports({ params }: PageProps<"/l/[locationId]/reports">) {
   const { locationId } = await params;
-  const { ctx, db } = await requireLocationCtx(locationId);
-  if (!can(ctx.role, "reports:read")) return <div className="card">Reports are available to managers, owners and accountants.</div>;
+  const { ctx, db } = await requireLocationCtx(locationId, "reports:read");
+  if (!can(ctx, "reports:read")) return <div className="card">Reports are available to managers, owners and accountants.</div>;
   const dash = await purchasingDashboard(db, ctx, { weeks: 26 });
   return (
     <div className="stack">
       <div className="spread">
         <h1>Purchasing report</h1>
-        {can(ctx.role, "reports:export") && <a className="btn secondary" href={`/api/locations/${locationId}/reports/purchasing?format=csv&weeks=26`}>Export CSV</a>}
+        <div className="row">
+          <Link className="btn" href={`/l/${locationId}/reports/food-cost`}>Food cost</Link>
+          {can(ctx, "reports:export") && <a className="btn secondary" href={`/api/locations/${locationId}/reports/purchasing?format=csv&weeks=26`}>Export CSV</a>}
+        </div>
       </div>
       <div className="notice info small">
         <b>Definitions.</b> Food purchases: approved invoice lines in your food cost categories ({dash.location.cogsCategories.join(", ")}), minus credits, dated by delivery.

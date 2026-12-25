@@ -242,6 +242,26 @@ describe("sales imports", () => {
   });
 });
 
+describe("QU Summary Report import", () => {
+  it("stores a 15-day QU summary as one period and checks overlaps against it", async () => {
+    const qu = readFileSync("tests/fixtures/synthetic-qu-summary.csv");
+    const r = await importSalesFile(db, storage, ownerB, { bytes: qu, name: "summary.csv" }, { refundsIncludedInNet: false });
+    const detail = await getSalesReport(db, ownerB, r.id);
+    expect(detail.periods).toHaveLength(1);
+    expect(detail.periods[0]).toMatchObject({ granularity: "period", startDate: "2026-11-01", endDate: "2026-11-15", netSales: "20000.0000", netFoodSales: "18750.0000" });
+    await approveSalesReport(db, ownerB, r.id, { expectedVersion: r.version });
+    const day = await enterSalesManually(db, ownerB, {
+      startDate: "2026-11-05", endDate: "2026-11-05", netFood: "100", netBeverage: null, netOther: null,
+      discounts: null, refunds: null, tax: null, tips: null, giftCardSold: null,
+    });
+    const dayDetail = await getSalesReport(db, ownerB, day.id);
+    expect(dayDetail.conflicts.map((c) => c.kind)).toEqual(["daily_inside_weekly"]);
+    const dash = await purchasingDashboard(db, ownerB, { weeks: 4, now: new Date("2026-12-16T15:00:00Z") });
+    expect(dash.periods).toHaveLength(1);
+    expect(dash.periods[0]).toMatchObject({ start: "2026-11-01", end: "2026-11-15", sales: "18750.00" });
+  });
+});
+
 describe("purchasing dashboard", () => {
   it("computes the week's purchasing ratio from food purchases / food sales", async () => {
     const dash = await purchasingDashboard(db, ownerA, { weeks: 4, now: new Date("2026-12-16T15:00:00Z") });

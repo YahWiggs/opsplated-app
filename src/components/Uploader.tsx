@@ -35,15 +35,19 @@ export function Uploader({ endpoint, accept, allowCamera, extraFields, label, ne
         const res = await fetch(endpoint, { method: "POST", body });
         const json = await res.json().catch(() => ({}));
         if (res.ok) {
-          item = { name: f.name, state: "done" };
+          item = { name: f.name, state: "done", message: typeof json?.message === "string" ? json.message : undefined };
           const id = (json?.[next?.key ?? ""] as { id?: string } | undefined)?.id;
           lastHref = next && id ? `${next.prefix}/${id}` : null;
         } else {
           const details = json?.error?.details?.rows as { row: number; errors: string[] }[] | undefined;
+          const list = json?.error?.details?.errors as string[] | undefined;
           item = {
             name: f.name,
             state: "error",
-            message: (json?.error?.message ?? "Upload failed.") + (details ? " " + details.map((d) => `Row ${d.row}: ${d.errors.join(" ")}`).join(" ") : ""),
+            message:
+              (json?.error?.message ?? "Upload failed.") +
+              (details ? " " + details.map((d) => `Row ${d.row}: ${d.errors.join(" ")}`).join(" ") : "") +
+              (Array.isArray(list) ? " " + list.slice(0, 10).join(" ") : ""),
           };
         }
       } catch {
@@ -78,7 +82,7 @@ export function Uploader({ endpoint, accept, allowCamera, extraFields, label, ne
         <ul style={{ listStyle: "none", padding: 0, margin: 0, width: "100%", textAlign: "left" }} aria-live="polite">
           {items.map((i, n) => (
             <li key={n} className={`notice ${i.state === "error" ? "bad" : i.state === "done" ? "ok" : "info"}`} style={{ marginTop: 6 }}>
-              <b>{i.name}</b>: {i.state === "uploading" ? "Uploading…" : i.state === "done" ? "Uploaded" : i.message}
+              <b>{i.name}</b>: {i.state === "uploading" ? "Uploading…" : i.state === "done" ? (i.message ?? "Uploaded") : i.message}
             </li>
           ))}
         </ul>

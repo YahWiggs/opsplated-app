@@ -1,9 +1,10 @@
 "use server";
 import { refresh } from "next/cache";
+import { after } from "next/server";
 import { getDb } from "@/db/client";
 import { requeueExtraction, runPendingJobs } from "@/server/jobs";
 import { isAppError } from "@/server/errors";
-import { approveAndPostInvoice, reopenInvoice, ReviewInput, saveInvoiceReview } from "@/server/services/invoices";
+import { approveAndPostInvoice, deleteInvoiceUpload, deleteInvoiceUploads, reopenInvoice, rereadInvoiceDocument, rereadUntouchedDocuments, ReviewInput, saveInvoiceReview } from "@/server/services/invoices";
 import { requireLocationCtx } from "@/server/session";
 import { getStorage } from "@/server/storage";
 
@@ -53,4 +54,49 @@ export async function retryAction(locationId: string, invoiceId: string): Promis
     await runPendingJobs(getDb(), getStorage(), 1);
     return { ok: true };
   });
+}
+
+export async function rereadAction(locationId: string, invoiceId: string): Promise<ActionResult & { invoiceId?: string }> {
+  let keptId: string | undefined;
+  const r = await guard(async () => {
+    const { ctx, db } = await requireLocationCtx(locationId, "invoice:review");
+    keptId = (await rereadInvoiceDocument(db, ctx, invoiceId)).invoiceId;
+    // Large exports can take a while; read in the background after responding.
+    after(() => runPendingJobs(getDb(), getStorage(), 1).catch((e) => console.error("[jobs]", e)));
+    return { ok: true };
+  });
+  return r.ok ? { ...r, invoiceId: keptId } : r;
+}
+
+export async function rereadAllAction(locationId: string): Promise<ActionResult & { queued?: number }> {
+  let queued = 0;
+  const r = await guard(async () => {
+    const { ctx, db } = await requireLocationCtx(locationId, "invoice:review");
+    queued = await rereadUntouchedDocuments(db, ctx);
+    after(() => runPendingJobs(getDb(), getStorage(), queued).catch((e) => console.error("[jobs]", e)));
+    return { ok: true };
+  });
+  return r.ok ? { ...r, queued } : r;
+}
+
+export async function deleteUploadAction(locationId: string, invoiceId: string): Promise<ActionResult> {
+  return guard(async () => {
+    const { ctx, db } = await requireLocationCtx(locationId, "invoice:upload");
+    await deleteInvoiceUpload(db, getStorage(), ctx, invoiceId);
+    return { ok: true };
+  });
+}
+
+export async function deleteUploadsAction(
+  locationId: string,
+  invoiceIds: string[],
+): Promise<ActionResult & { filesDeleted?: number; invoicesDeleted?: number; skipped?: { fileName: string | null; reason: string }[] }> {
+  let result: Awaited<ReturnType<typeof deleteInvoiceUploads>> | undefined;
+  const r = await guard(async () => {
+    const { ctx, db } = await requireLocationCtx(locationId, "invoice:upload");
+    if (!Array.isArray(invoiceIds) || invoiceIds.some((i) => typeof i !== "string")) return { ok: false, message: "Invalid selection." };
+    result = await deleteInvoiceUploads(db, getStorage(), ctx, invoiceIds);
+    return { ok: true };
+  });
+  return r.ok && result ? { ...r, ...result } : r;
 }

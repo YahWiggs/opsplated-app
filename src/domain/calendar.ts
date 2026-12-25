@@ -49,3 +49,42 @@ export function recentWeeks(today: string, weekStart: number, count: number): We
   }
   return weeks;
 }
+
+/** The UTC instant of a local wall-clock time in a time zone (DST-safe; gaps resolve forward). */
+export function zonedTimeToUtc(date: string, time: string, timeZone: string): Date {
+  const [y, m, d] = date.split("-").map(Number);
+  const [hh, mm] = time.split(":").map(Number);
+  const wallAsUtc = Date.UTC(y, m - 1, d, hh, mm);
+  let guess = wallAsUtc;
+  for (let i = 0; i < 3; i++) {
+    const local = localDateTime(new Date(guess), timeZone);
+    const [ly, lm, ld] = local.date.split("-").map(Number);
+    const [lh, lmin] = local.time.split(":").map(Number);
+    const offset = Date.UTC(ly, lm - 1, ld, lh, lmin) - guess;
+    const next = wallAsUtc - offset;
+    if (next === guess) break;
+    guess = next;
+  }
+  return new Date(guess);
+}
+
+/** When a business date starts and ends (end is exclusive), given the location's cutoff. */
+export function businessDayBounds(date: string, timeZone: string, cutoff = "04:00") {
+  return {
+    start: zonedTimeToUtc(date, cutoff, timeZone),
+    end: zonedTimeToUtc(addDays(date, 1), cutoff, timeZone),
+  };
+}
+
+/**
+ * The instant a count "as of close of business date" represents: one millisecond before
+ * the next business day starts, so it includes every receipt dated that day.
+ */
+export function closeOfBusiness(date: string, timeZone: string, cutoff = "04:00"): Date {
+  return new Date(businessDayBounds(date, timeZone, cutoff).end.getTime() - 1);
+}
+
+/** Receipts are placed at the start of their business date, before that day's close count. */
+export function receiptInstant(date: string, timeZone: string, cutoff = "04:00"): Date {
+  return businessDayBounds(date, timeZone, cutoff).start;
+}

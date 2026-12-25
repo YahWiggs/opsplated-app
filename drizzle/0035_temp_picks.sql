@@ -1,0 +1,1 @@
+ALTER TABLE "kitchen_settings" ADD COLUMN "temp_picks" jsonb DEFAULT '{}'::jsonb NOT NULL;

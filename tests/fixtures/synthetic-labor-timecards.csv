@@ -1,0 +1,9 @@
+Labor Detail Report
+Location: Synthetic Diner
+Employee,Job,Date,Clock In,Clock Out,Reg Hours,OT Hours,Rate,Total Pay
+Alex Sample,Cashier,12/07/2026,10:00 AM,4:00 PM,6,0,14.00,84.00
+Alex Sample,Cashier,12/08/2026,10:00 AM,6:00 PM,8,0,14.00,112.00
+Jordan Test,Line Cook,12/07/2026,9:00 AM,5:00 PM,8,0,16.00,128.00
+Jordan Test,Line Cook,12/09/2026,9:00 AM,7:00 PM,8,2,16.00,176.00
+Casey Example,Cashier,12/10/2026,11:00 AM,3:00 PM,4,0,13.00,52.00
+Total,,,,,34,2,,552.00

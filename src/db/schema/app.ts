@@ -14,6 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { ClosedDate, WeekHours } from "@/domain/closures";
 import { user } from "./auth";
 
 /**
@@ -40,10 +41,11 @@ export const invoiceStatusEnum = pgEnum("invoice_status", [
   "posted",
   "failed",
   "duplicate",
+  "deleted",
 ]);
 export const jobStatusEnum = pgEnum("job_status", ["queued", "running", "succeeded", "failed", "dead"]);
-export const documentKindEnum = pgEnum("document_kind", ["invoice", "sales"]);
-export const granularityEnum = pgEnum("sales_granularity", ["daily", "weekly"]);
+export const documentKindEnum = pgEnum("document_kind", ["invoice", "sales", "labor"]);
+export const granularityEnum = pgEnum("sales_granularity", ["daily", "weekly", "period"]);
 export const salesReportStatusEnum = pgEnum("sales_report_status", ["needs_review", "approved", "replaced", "rejected"]);
 export const salesSourceEnum = pgEnum("sales_source", ["csv", "manual", "qu_pos"]);
 export const postingKindEnum = pgEnum("posting_kind", ["purchase", "credit", "allocation", "reversal"]);
@@ -76,6 +78,19 @@ export const locations = pgTable(
     currency: text("currency").notNull().default("USD"),
     foodTargetPercent: numeric("food_target_percent", { precision: 6, scale: 3 }),
     laborTargetPercent: numeric("labor_target_percent", { precision: 6, scale: 3 }),
+    /** Pay hours past the overtime limit at the regular rate instead of 1.5x, everywhere labor is costed. */
+    noOvertimeRate: boolean("no_overtime_rate").notNull().default(false),
+    /** Employer payroll taxes as a percent of wages, added to labor cost where a labor file doesn't include them. */
+    payrollTaxPercent: numeric("payroll_tax_percent", { precision: 5, scale: 2 }).notNull().default("0"),
+    /** Opening hours, Sunday to Saturday, null for a closed weekday. Null until set, which means open every day. */
+    storeHours: jsonb("store_hours").$type<WeekHours>(),
+    /** Holidays the store closes for every year (keys from HOLIDAYS). */
+    closedHolidays: text("closed_holidays").array().notNull().default(sql`'{}'::text[]`),
+    /** One-off closed days. */
+    closedDates: jsonb("closed_dates").$type<ClosedDate[]>().notNull().default([]),
+    /** Email alert kinds that are on (keys from EMAIL_ALERTS), and the logins that get them. */
+    emailAlerts: text("email_alerts").array().notNull().default(sql`'{}'::text[]`),
+    emailAlertUsers: text("email_alert_users").array().notNull().default(sql`'{}'::text[]`),
     /** Spend categories counted as food purchases. */
     cogsCategories: text("cogs_categories").array().notNull().default(sql`ARRAY['food']::text[]`),
     reconcileTolerance: money("reconcile_tolerance").notNull().default("0.02"),
@@ -101,6 +116,8 @@ export const memberships = pgTable(
     /** null = every location in the organization (owners, accountants). */
     locationId: uuid("location_id").references(() => locations.id),
     role: roleEnum("role").notNull(),
+    /** This person's own checklist. null = use the organization's checklist for their role. */
+    permissions: text("permissions").array(),
     createdAt: created(),
     updatedAt: updated(),
   },
@@ -109,6 +126,46 @@ export const memberships = pgTable(
     uniqueIndex("memberships_user_org_all_uq").on(t.userId, t.organizationId).where(sql`${t.locationId} is null`),
     index("memberships_user_idx").on(t.userId),
   ],
+);
+
+/** Alerts already emailed, so each goes out once, and so the daily limits can be counted. */
+export const emailAlertLog = pgTable(
+  "email_alert_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    locationId: uuid("location_id")
+      .notNull()
+      .references(() => locations.id),
+    /** What it was about on that business date, e.g. "temp:1", "checklist:<id>" or "labor". */
+    alertKey: text("alert_key").notNull(),
+    businessDate: date("business_date").notNull(),
+    /** The business date it was emailed on. Labor alerts are filed under the start of their week instead. */
+    sentOn: date("sent_on").notNull(),
+    /** Alerts sent together in one email share a batch. */
+    batchId: uuid("batch_id").notNull(),
+    /** Emails the batch used: one per person. */
+    emails: integer("emails").notNull(),
+    sentAt: ts("sent_at").notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("email_alert_log_loc_date_key_uq").on(t.locationId, t.businessDate, t.alertKey), index("email_alert_log_sent_idx").on(t.sentAt)],
+);
+
+/** An owner's checklist for a role across the organization. No row = the built-in defaults. */
+export const rolePermissions = pgTable(
+  "role_permissions",
+  {
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    role: roleEnum("role").notNull(),
+    permissions: text("permissions").array().notNull(),
+    updatedBy: text("updated_by").references(() => user.id),
+    updatedAt: updated(),
+  },
+  (t) => [uniqueIndex("role_permissions_org_role_uq").on(t.organizationId, t.role)],
 );
 
 export const auditEvents = pgTable(
@@ -170,6 +227,8 @@ export const vendorProducts = pgTable(
     packQuantity: qty("pack_quantity"),
     packUnit: text("pack_unit"),
     baseQuantityPerPack: qty("base_quantity_per_pack"),
+    /** Billed by actual weight; receipts use the invoice line's weight. */
+    catchWeight: boolean("catch_weight").notNull().default(false),
     createdAt: created(),
     updatedAt: updated(),
   },
@@ -200,8 +259,10 @@ export const documents = pgTable(
       .notNull()
       .references(() => user.id),
     createdAt: created(),
+    /** Set when an upload whose records were posted is deleted; the row stays for the ledger history. */
+    deletedAt: ts("deleted_at"),
   },
-  (t) => [uniqueIndex("documents_loc_kind_hash_uq").on(t.locationId, t.kind, t.sha256)],
+  (t) => [uniqueIndex("documents_loc_kind_hash_uq").on(t.locationId, t.kind, t.sha256).where(sql`${t.deletedAt} is null`)],
 );
 
 export const importJobs = pgTable(
@@ -371,7 +432,7 @@ export const priceHistory = pgTable(
     unitPrice: money("unit_price").notNull(),
     unit: text("unit"),
     /** Cost per ingredient base unit; null until pack conversion is known (P2). */
-    normalizedUnitCost: money("normalized_unit_cost"),
+    normalizedUnitCost: numeric("normalized_unit_cost", { precision: 20, scale: 10 }),
     createdAt: created(),
   },
   (t) => [index("price_history_product_date_idx").on(t.vendorProductId, t.effectiveDate)],
@@ -440,6 +501,8 @@ export const salesPeriods = pgTable(
     tax: money("tax").notNull().default("0"),
     tips: money("tips").notNull().default("0"),
     giftCardSold: money("gift_card_sold").notNull().default("0"),
+    /** Number of checks (orders) in the period, for average check. Null when the POS export doesn't give it. */
+    checkCount: integer("check_count"),
     active: boolean("active").notNull().default(false),
     raw: jsonb("raw"),
     createdAt: created(),
