@@ -6,13 +6,13 @@ import { getKitchenSettings, listCheckpoints, locationToday, readingsForDate, re
 import { tempSignoff } from "@/server/services/kitchen";
 import { requireLocationCtx } from "@/server/session";
 import { shortDate } from "@/lib/format";
-import { clockLabel, nextRound, onRound } from "@/domain/ops";
+import { clockLabel, nextRound, onRound, pickTempItems, stationKey, stationPick } from "@/domain/ops";
 import { addDays } from "@/domain/sales/sales";
 import { addCheckpointsAction, logReadingsAction, moveCheckpointAction, saveCheckpointAction } from "../actions";
-import { saveTempChecksAction, signTempLogAction } from "../extraActions";
+import { saveTempChecksAction, saveTempPicksAction, signTempLogAction } from "../extraActions";
 import { rangeLabel } from "../labels";
 import { Editable } from "../ui";
-import { BulkAddForm, CheckpointForm, Logged, MoveButtons, ReadingsForm, SignoffForm, StationList, TempChecksForm } from "./TempForms";
+import { BulkAddForm, CheckpointForm, Logged, MoveButtons, ReadingsForm, SignoffForm, StationList, TempChecksForm, TempPicksForm } from "./TempForms";
 
 export const metadata: Metadata = { title: "Temp logs" };
 
@@ -34,9 +34,9 @@ export default async function TempLogs({ params, searchParams }: PageProps<"/l/[
     tempSignoff(db, ctx, date),
   ]);
   const checks = settings.checks;
-  const active = checkpoints.filter((c) => c.active);
   const time = (d: Date) => d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: loc.timezone });
   const logged = readings.map(({ r }) => ({ checkpointId: r.checkpointId, round: r.round }));
+  const active = pickTempItems(checkpoints.filter((c) => c.active), checks, logged, date, settings.tempPicks);
   const requested = Number(sp.check);
   const round = checks.some((c) => c.round === requested) ? requested : nextRound(checks, active, logged);
   const roundItems = active.filter((c) => onRound(c, round));
@@ -50,13 +50,19 @@ export default async function TempLogs({ params, searchParams }: PageProps<"/l/[
   const loggedThisRound: Record<string, Logged> = {};
   for (const c of roundItems) {
     const r = latest.get(`${c.id}:${round}`);
-    if (r) loggedThisRound[c.id] = { tempF: r.tempF, inRange: r.inRange, correctiveAction: r.correctiveAction, initials: r.initials, time: time(r.takenAt) };
+    if (r) loggedThisRound[c.id] = { tempF: r.tempF, inRange: r.inRange, correctiveAction: r.correctiveAction, initials: r.initials };
   }
   const roundDone = (n: number) => {
     const items = active.filter((c) => onRound(c, n));
     return items.length > 0 && items.every((c) => latest.has(`${c.id}:${n}`));
   };
-  const gridItems = checkpoints.filter((c) => c.active || readings.some(({ r }) => r.checkpointId === c.id));
+  const dueOn = new Map(active.map((c) => [c.id, c.due]));
+  const gridItems = checkpoints.filter((c) => c.active || readings.some(({ r }) => r.checkpointId === c.id)).map((c) => ({ ...c, due: dueOn.get(c.id) ?? [] }));
+  const sections = [...Map.groupBy(active.filter((c) => c.station), (c) => stationKey(c.station)).values()].map((items) => ({
+    station: items[0].station!,
+    items: items.length,
+    count: stationPick(items[0].station, items.map((c) => c.kind), settings.tempPicks),
+  }));
   const outOfRange = readings.filter(({ r }) => !r.inRange);
   const base = `/l/${locationId}/kitchen`;
   const qs = (extra: Record<string, string | number>) => {
@@ -123,12 +129,12 @@ export default async function TempLogs({ params, searchParams }: PageProps<"/l/[
                   <td className="small">{rangeLabel(c.minF, c.maxF)}</td>
                   {checks.map(({ round: n }) => {
                     const r = latest.get(`${c.id}:${n}`);
-                    if (!r && !onRound(c, n)) return <td key={n} className="temp-cell small muted" title="Not temped on this check">n/a</td>;
+                    if (!r && !onRound(c, n)) return <td key={n} className="temp-cell small muted" title="Not temped on this check">·</td>;
                     if (!r) return <td key={n} className="temp-cell missing">—</td>;
                     return (
                       <td key={n} className={`temp-cell ${r.inRange ? "ok" : "bad"}`} title={r.correctiveAction ?? undefined}>
                         {Number(r.tempF)}°
-                        <div className="small" style={{ fontWeight: 500 }}>{time(r.takenAt)}{r.initials ? ` · ${r.initials}` : ""}</div>
+                        {r.initials && <div className="small" style={{ fontWeight: 500 }}>{r.initials}</div>}
                       </td>
                     );
                   })}
@@ -140,17 +146,18 @@ export default async function TempLogs({ params, searchParams }: PageProps<"/l/[
         </div>
       )}
 
+      {gridItems.length > 0 && <p className="small muted">— means no temp yet. A dot means the item wasn&apos;t picked for that check.</p>}
+
       {outOfRange.length > 0 && (
         <>
           <h3>Out of temp and corrective actions</h3>
           <div className="tablewrap">
             <table>
-              <thead><tr><th>Check</th><th>Time</th><th>Item</th><th className="num">Temp</th><th>Corrective action</th><th>By</th></tr></thead>
+              <thead><tr><th>Check</th><th>Item</th><th className="num">Temp</th><th>Corrective action</th><th>By</th></tr></thead>
               <tbody>
                 {outOfRange.map(({ r, name }) => (
                   <tr key={r.id} className="flag-error">
                     <td>{checks.find((c) => c.round === r.round)?.label ?? (r.round ? `Check ${r.round}` : "—")}</td>
-                    <td>{time(r.takenAt)}</td>
                     <td>{name}</td>
                     <td className="num">{Number(r.tempF)}°F</td>
                     <td>{r.correctiveAction}</td>
@@ -198,6 +205,12 @@ export default async function TempLogs({ params, searchParams }: PageProps<"/l/[
               <>
                 <h3>Checks and times</h3>
                 <TempChecksForm action={saveTempChecksAction.bind(null, locationId)} checks={checks} lateAfterMinutes={settings.lateAfterMinutes} />
+                {sections.length > 0 && (
+                  <>
+                    <h3>How many to temp in each section</h3>
+                    <TempPicksForm action={saveTempPicksAction.bind(null, locationId)} sections={sections} />
+                  </>
+                )}
                 <h3>Items to temp</h3>
               </>
             )}

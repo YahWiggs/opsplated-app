@@ -22,7 +22,7 @@ import {
 } from "@/db/schema";
 import { businessDate, dayOfWeek, startOfWeek } from "@/domain/calendar";
 import { parseAmount } from "@/domain/money";
-import { DEFAULT_TEMP_CHECKS, MAX_TEMP_CHECKS, parseCheckpointLine, splitItemNames, TEMP_DEFAULTS, TempCheck, tempInRange } from "@/domain/ops";
+import { DEFAULT_TEMP_CHECKS, MAX_TEMP_CHECKS, parseCheckpointLine, pickTempItems, splitItemNames, stationKey, TEMP_DEFAULTS, TempCheck, tempInRange } from "@/domain/ops";
 import { addDays } from "@/domain/sales/sales";
 import { CountAt, CoverSettings, estimatePrep, HISTORY_WEEKS, PrepEstimate, sourceConversion } from "@/domain/inventory/prepEstimate";
 import { closedDays, prepDaysFor } from "./closures";
@@ -74,6 +74,7 @@ export async function getKitchenSettings(db: DbOrTx, ctx: LocationContext) {
   const checks: TempCheck[] = row?.tempChecks?.length ? row.tempChecks : DEFAULT_TEMP_CHECKS;
   return {
     checks,
+    tempPicks: row?.tempPicks ?? {},
     lateAfterMinutes: row?.lateAfterMinutes ?? 60,
     hidden: new Set(row?.hiddenFeatures ?? []),
     muted: new Set(row?.mutedAlerts ?? []),
@@ -93,7 +94,7 @@ export async function upsertKitchenSettings(
   ctx: LocationContext,
   values: Partial<Pick<
       typeof kitchenSettings.$inferInsert,
-      "tempChecks" | "lateAfterMinutes" | "hiddenFeatures" | "mutedAlerts" | "prepCountAt" | "prepCoverUntil" | "prepCoverShare" | "prepCushionPct" | "prepDefault"
+      "tempChecks" | "tempPicks" | "lateAfterMinutes" | "hiddenFeatures" | "mutedAlerts" | "prepCountAt" | "prepCoverUntil" | "prepCoverShare" | "prepCushionPct" | "prepDefault"
     >>,
 ) {
   requirePermission(ctx, "ops:manage");
@@ -117,6 +118,21 @@ export async function saveTempChecks(db: DbOrTx, ctx: LocationContext, rows: { l
   checks.sort((a, b) => (a.time < b.time ? -1 : 1));
   if (!Number.isInteger(lateAfterMinutes) || lateAfterMinutes < 0 || lateAfterMinutes > 600) throw new AppError("bad_request", "Late after must be 0 to 600 minutes.");
   await upsertKitchenSettings(db, ctx, { tempChecks: checks.map((c, i) => ({ round: i + 1, ...c })), lateAfterMinutes });
+}
+
+/** Save how many items each station temps per check. 0 means every item. Stations left out keep what they had. */
+export async function saveTempPicks(db: DbOrTx, ctx: LocationContext, rows: { station: string; count: number }[]) {
+  requirePermission(ctx, "ops:manage");
+  const stations = new Set((await listCheckpoints(db, ctx, true)).map((c) => stationKey(c.station)).filter(Boolean));
+  const { tempPicks } = await getKitchenSettings(db, ctx);
+  const picks = Object.fromEntries(Object.entries(tempPicks).filter(([k]) => stations.has(k)));
+  for (const { station, count } of rows) {
+    const key = stationKey(station);
+    if (!stations.has(key)) throw new AppError("bad_request", `There's no "${station.slice(0, 40)}" section on the temp log.`);
+    if (!Number.isInteger(count) || count < 0 || count > 200) throw new AppError("bad_request", `Pick how many to temp in ${station}.`);
+    picks[key] = count;
+  }
+  await upsertKitchenSettings(db, ctx, { tempPicks: picks });
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -143,6 +159,12 @@ export async function listCheckpoints(db: DbOrTx, ctx: LocationContext, includeI
     .where(eq(tempCheckpoints.locationId, ctx.locationId))
     .orderBy(asc(tempCheckpoints.sortOrder), asc(tempCheckpoints.name));
   return includeInactive ? rows : rows.filter((r) => r.active);
+}
+
+/** The active items with the checks each one is due on for a date (`due`), given that day's readings. */
+export async function dueCheckpoints(db: DbOrTx, ctx: LocationContext, date: string, readings: { r: { checkpointId: string; round: number | null } }[]) {
+  const [items, { checks, tempPicks }] = await Promise.all([listCheckpoints(db, ctx), getKitchenSettings(db, ctx)]);
+  return pickTempItems(items, checks, readings.map(({ r }) => r), date, tempPicks);
 }
 
 /** Which checks an item is on. Empty or every check means all checks (stored as null). */

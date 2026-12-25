@@ -16,7 +16,7 @@ import {
   signTempLog,
 } from "@/server/services/kitchen";
 import { assignChecklists, assignEmployeeChecklists } from "@/server/services/checklistAssignments";
-import { saveTempChecks } from "@/server/services/ops";
+import { saveTempChecks, saveTempPicks } from "@/server/services/ops";
 import { AppError } from "@/server/errors";
 import { run, str } from "./run";
 
@@ -28,6 +28,14 @@ export async function saveTempChecksAction(locationId: string, _p: unknown, f: F
     const times = f.getAll("time").map(String);
     await saveTempChecks(db, ctx, labels.map((label, i) => ({ label, time: times[i] ?? "" })), Number(str(f, "lateAfterMinutes") || "60"));
     return "Temp checks saved.";
+  });
+}
+
+export async function saveTempPicksAction(locationId: string, _p: unknown, f: FormData) {
+  return run(locationId, async ({ db, ctx }) => {
+    const counts = f.getAll("count").map(String);
+    await saveTempPicks(db, ctx, f.getAll("station").map((s, i) => ({ station: String(s), count: Number(counts[i] || NaN) })));
+    return "Saved. All of today's checks use the new numbers.";
   });
 }
 

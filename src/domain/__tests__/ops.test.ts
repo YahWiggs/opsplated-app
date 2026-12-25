@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { availabilityConflict, budgetSummary, clockLabel, DEFAULT_TEMP_CHECKS, forecastSales, missedChecks, nextRound, orderNeeded, parseCheckpointLine, splitItemNames, prepNeeded, shiftHours, tempInRange } from "../ops";
+import { availabilityConflict, budgetSummary, clockLabel, DEFAULT_TEMP_CHECKS, forecastSales, missedChecks, nextRound, onRound, orderNeeded, parseCheckpointLine, pickTempItems, stationPick, splitItemNames, prepNeeded, shiftHours, tempInRange } from "../ops";
 
 describe("tempInRange", () => {
   it("checks open-ended ranges", () => {
@@ -63,6 +63,50 @@ describe("nextRound", () => {
     const items = [{ id: "a" }, { id: "b", rounds: [1] }];
     expect(nextRound(DEFAULT_TEMP_CHECKS, items, [{ checkpointId: "a", round: 1 }, { checkpointId: "b", round: 1 }])).toBe(2);
     expect(nextRound(DEFAULT_TEMP_CHECKS, items, [1, 2].map((round) => ({ checkpointId: "a", round })).concat([{ checkpointId: "b", round: 1 }]))).toBe(3);
+  });
+});
+
+describe("pickTempItems", () => {
+  const C = DEFAULT_TEMP_CHECKS;
+  const station = (name: string, n: number, kind = "cold_hold", rounds: number[] | null = null) => Array.from({ length: n }, (_, i) => ({ id: `${name}-${i}`, station: name, kind, rounds }));
+  const on = (items: { id: string; due: number[] }[], round: number) => items.filter((i) => onRound(i, round)).map((i) => i.id);
+
+  it("gives lines and soups a few, and coolers, freezers and deliveries everything", () => {
+    expect(stationPick("Prep Line", ["cold_hold"], {})).toBe(3);
+    expect(stationPick("Soup Wells", ["hot_hold"], {})).toBe(3);
+    for (const s of ["Coolers", "Walk-in", "PFG delivery", null]) expect(stationPick(s, ["cold_hold"], {})).toBe(0);
+    expect(stationPick("Frozen", ["freezer"], {})).toBe(0);
+    expect(stationPick("WCW", ["receiving"], {})).toBe(0);
+    expect(stationPick(" Prep Line", ["cold_hold"], { "prep line": 0 })).toBe(0);
+    expect(stationPick("Coolers", ["cold_hold"], { coolers: 2 })).toBe(2);
+  });
+
+  it("picks the same few for everyone, without repeats until the section is covered", () => {
+    const items = [...station("Prep Line", 13), ...station("Coolers", 7)];
+    const day = pickTempItems(items, C, [], "2026-12-24", {});
+    expect(pickTempItems([...items].reverse(), C, [], "2026-12-24", {}).reverse()).toEqual(day);
+    for (const { round } of C) {
+      expect(on(day, round).filter((id) => id.startsWith("Prep"))).toHaveLength(3);
+      expect(on(day, round).filter((id) => id.startsWith("Coolers"))).toHaveLength(7);
+    }
+    expect(day.filter((i) => i.station === "Prep Line" && i.due.length === 1)).toHaveLength(12);
+    const firsts = new Set(Array.from({ length: 28 }, (_, d) => on(pickTempItems(items, C, [], `2026-12-${d + 1}`, {}), 1).filter((id) => id.startsWith("Prep"))).flat());
+    expect(firsts.size).toBe(13);
+  });
+
+  it("respects the checks an item is limited to", () => {
+    const items = [...station("Line", 5, "cold_hold", [1]), ...station("Soup", 2, "hot_hold", [2])];
+    const day = pickTempItems(items, C, [], "2026-12-24", {});
+    expect(C.map((c) => on(day, c.round).length)).toEqual([3, 2, 0, 0]);
+  });
+
+  it("keeps a finished check finished when the items change", () => {
+    const items = station("Line", 6);
+    const logged = on(pickTempItems(items, C, [], "2026-12-24", {}), 1).map((checkpointId) => ({ checkpointId, round: 1 }));
+    const more = pickTempItems([...items, ...station("Line", 12).slice(6)], C, logged, "2026-12-24", {});
+    expect(on(more, 1).sort()).toEqual(logged.map((l) => l.checkpointId).sort());
+    expect(nextRound(C, more, logged)).toBe(2);
+    expect(missedChecks(C, more, logged, 13 * 60, 60).map((c) => c.label)).toEqual(["Lunch"]);
   });
 });
 

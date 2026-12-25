@@ -492,6 +492,8 @@ export const kitchenSettings = pgTable(
     locationId: loc(),
     /** The day's temp checks. Null uses the default four. */
     tempChecks: jsonb("temp_checks").$type<TempCheckSetting[]>(),
+    /** How many items to temp per check, by lowercase station name. 0 means every item. Stations not listed use the default. */
+    tempPicks: jsonb("temp_picks").$type<Record<string, number>>().notNull().default({}),
     /** Minutes after a check's time before it counts as missed. */
     lateAfterMinutes: smallint("late_after_minutes").notNull().default(60),
     /** Kitchen sections a manager has hidden from the Kitchen page. */

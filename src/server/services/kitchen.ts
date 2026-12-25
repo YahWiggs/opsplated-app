@@ -35,7 +35,7 @@ import {
   TIME,
   amount,
   getKitchenSettings,
-  listCheckpoints,
+  dueCheckpoints,
   locationToday,
   optText,
   owned,
@@ -472,12 +472,11 @@ export async function logEntries(db: DbOrTx, ctx: LocationContext, from: string,
 /** Everything about one business day in one place, plus the manager's close-out. */
 export async function endOfDay(db: DbOrTx, ctx: LocationContext, date: string) {
   const { checks } = await getKitchenSettings(db, ctx);
-  const [sales, forecast, shifts, waste, checkpoints, readings, signoff, prep, lists, log, [report]] = await Promise.all([
+  const [sales, forecast, shifts, waste, readings, signoff, prep, lists, log, [report]] = await Promise.all([
     dailySales(db, ctx, date, date),
     salesForecast(db, ctx, date, 1),
     db.select().from(scheduleShifts).where(and(eq(scheduleShifts.locationId, ctx.locationId), eq(scheduleShifts.shiftDate, date))).orderBy(asc(scheduleShifts.startTime)),
     db.select().from(wasteEntries).where(and(eq(wasteEntries.locationId, ctx.locationId), eq(wasteEntries.businessDate, date))),
-    listCheckpoints(db, ctx),
     readingsForDate(db, ctx, date),
     tempSignoff(db, ctx, date),
     prepSheetProgress(db, ctx, date),
@@ -486,6 +485,7 @@ export async function endOfDay(db: DbOrTx, ctx: LocationContext, date: string) {
     db.select().from(endOfDayReports).where(and(eq(endOfDayReports.locationId, ctx.locationId), eq(endOfDayReports.businessDate, date))),
   ]);
   const logged = readings.map(({ r }) => ({ checkpointId: r.checkpointId, round: r.round }));
+  const checkpoints = await dueCheckpoints(db, ctx, date, readings);
   const checksDone = checks.filter((c) => {
     const items = checkpoints.filter((i) => onRound(i, c.round));
     return items.length > 0 && items.every((i) => logged.some((l) => l.round === c.round && l.checkpointId === i.id));
@@ -556,13 +556,13 @@ export async function kitchenAlerts(db: DbOrTx, ctx: LocationContext, now = new 
   const alerts: KitchenAlert[] = [];
 
   if (on("temp_missed", "temps") || on("temp_out", "temps") || on("temp_signoff", "temps")) {
-    const [items, readings, signedYesterday, hadYesterday] = await Promise.all([
-      listCheckpoints(db, ctx),
+    const [readings, signedYesterday, hadYesterday] = await Promise.all([
       readingsForDate(db, ctx, today),
       tempSignoff(db, ctx, yesterday),
       readingsForDate(db, ctx, yesterday),
     ]);
-    if (items.length && !closedToday && on("temp_missed", "temps")) {
+    if (!closedToday && on("temp_missed", "temps")) {
+      const items = await dueCheckpoints(db, ctx, today, readings);
       const logged = readings.map(({ r }) => ({ checkpointId: r.checkpointId, round: r.round }));
       for (const c of missedChecks(settings.checks, items, logged, nowMin, settings.lateAfterMinutes)) {
         alerts.push({ kind: "temp_missed", tone: "bad", text: `${c.label} temp check (${clockLabel(c.time)}) isn't done yet.`, href: `temps?check=${c.round}` });
