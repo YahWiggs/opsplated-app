@@ -33,7 +33,8 @@ export function OnboardingForm({ franchiseSets = [] }: { franchiseSets?: { key: 
         </label>
         <label className="field">
           Business day ends at
-          <input name="businessDayCutoff" type="time" defaultValue="04:00" required />
+          <input name="businessDayCutoff" type="time" defaultValue="04:00" max="11:59" required />
+          <span className="small muted">Not your closing time. Work done after midnight but before this time counts toward the day before. 4:00 AM suits most stores.</span>
         </label>
         <label className="field">
           Food cost target %
