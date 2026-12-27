@@ -1,5 +1,6 @@
 "use client";
 import { startTransition, useActionState } from "react";
+import { effectiveCutoff } from "@/domain/calendar";
 import type { ClosureSettings } from "@/domain/closures";
 import { EMAIL_ALERTS, MAX_ALERT_EMAILS_PER_DAY, MAX_ALERT_PEOPLE } from "@/domain/emailAlerts";
 import { saveSettingsAction } from "./actions";
@@ -29,7 +30,7 @@ export function SettingsForm({ locationId, loc, kitchen, today }: { locationId: 
         <label className="field">Location name<input name="name" defaultValue={loc.name} required /></label>
         <label className="field">Time zone<input name="timezone" defaultValue={loc.timezone} required /></label>
         <label className="field">Week starts on<select name="weekStart" defaultValue={loc.weekStart}>{DAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}</select></label>
-        <label className="field">Business day ends at<input type="time" name="businessDayCutoff" defaultValue={loc.businessDayCutoff} /></label>
+        <label className="field">Business day ends at<input type="time" name="businessDayCutoff" defaultValue={effectiveCutoff(loc.businessDayCutoff)} max="11:59" required /><span className="small muted">Not your closing time. Work done after midnight but before this time counts toward the day before. 4:00 AM suits most stores.</span></label>
         <label className="field">Food cost target %<input name="foodTargetPercent" inputMode="decimal" defaultValue={loc.foodTargetPercent ? String(Number(loc.foodTargetPercent)) : ""} /></label>
         <label className="field">Labor cost target %<input name="laborTargetPercent" inputMode="decimal" defaultValue={loc.laborTargetPercent ? String(Number(loc.laborTargetPercent)) : ""} /></label>
         <label className="field">Payroll tax %<input name="payrollTaxPercent" inputMode="decimal" defaultValue={String(Number(loc.payrollTaxPercent))} /></label>
