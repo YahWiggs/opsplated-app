@@ -17,6 +17,7 @@ import {
   staffMembers,
   tempCheckpoints,
   tempReadings,
+  user,
   vendors,
   wasteEntries,
 } from "@/db/schema";
@@ -286,17 +287,23 @@ export interface ReadingInput {
   correctiveAction?: string | null;
 }
 
-/** Log several readings at once (one round of checks). Out-of-range readings need a corrective action. */
-export async function logReadings(db: DbOrTx, ctx: LocationContext, round: number, readings: ReadingInput[], initials: string | null) {
+/**
+ * Log several readings at once (one round of checks). Out-of-range readings need a corrective action.
+ * With `pastDate`, a manager enters or corrects an earlier day's temps, such as ones taken on paper. Nothing is
+ * overwritten: a correction is a new reading, stamped with who really entered it and when.
+ */
+export async function logReadings(db: DbOrTx, ctx: LocationContext, round: number, readings: ReadingInput[], initials: string | null, pastDate: string | null = null) {
   requirePermission(ctx, "kitchen:temps");
   const { checks } = await getKitchenSettings(db, ctx);
   if (!checks.some((c) => c.round === round)) throw new AppError("bad_request", "Pick which check this is.");
   if (!initials?.trim()) throw new AppError("bad_request", "Enter your initials.");
   const filled = readings.filter((r) => r.tempF.trim() !== "");
   if (filled.length === 0) throw new AppError("bad_request", "Enter at least one temperature.");
-  const { loc } = await locationToday(db, ctx);
   const now = new Date();
-  const date = businessDate(now, loc.timezone, loc.businessDayCutoff);
+  const { today } = await locationToday(db, ctx, now);
+  const date = pastDate === null ? today : parse(DATE, pastDate);
+  if (date > today) throw new AppError("bad_request", "That date is in the future.");
+  if (date < today) requirePermission(ctx, "ops:manage");
   const cps = await listCheckpoints(db, ctx, true);
   const out: { name: string; inRange: boolean }[] = [];
   const values = filled.map((r) => {
@@ -329,9 +336,10 @@ export async function logReadings(db: DbOrTx, ctx: LocationContext, round: numbe
 
 export async function readingsForDate(db: DbOrTx, ctx: LocationContext, date: string) {
   return db
-    .select({ r: tempReadings, name: tempCheckpoints.name, kind: tempCheckpoints.kind })
+    .select({ r: tempReadings, name: tempCheckpoints.name, kind: tempCheckpoints.kind, enteredBy: user.name })
     .from(tempReadings)
     .innerJoin(tempCheckpoints, eq(tempCheckpoints.id, tempReadings.checkpointId))
+    .leftJoin(user, eq(user.id, tempReadings.loggedBy))
     .where(and(eq(tempReadings.locationId, ctx.locationId), eq(tempReadings.businessDate, date)))
     .orderBy(desc(tempReadings.takenAt), asc(tempCheckpoints.sortOrder));
 }

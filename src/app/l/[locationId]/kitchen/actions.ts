@@ -13,6 +13,7 @@ import {
   getKitchenSettings,
 } from "@/server/services/ops";
 import { addPrepSheetItems, createPrepSheet, prepSheetExtras, removePrepSheetItem, savePrepCounts, savePrepItemRule, savePrepSheetItems, setPrepMade } from "@/server/services/prepSheets";
+import { shortDate } from "@/lib/format";
 import { isAppError } from "@/server/errors";
 import { requireLocationCtx } from "@/server/session";
 import { KitchenResult, run, str } from "./run";
@@ -42,15 +43,15 @@ export async function saveCheckpointAction(locationId: string, id: string | null
   });
 }
 
-export async function logReadingsAction(locationId: string, _p: unknown, f: FormData) {
+export async function logReadingsAction(locationId: string, pastDate: string | null, _p: unknown, f: FormData) {
   return run(locationId, async ({ db, ctx }) => {
     const ids = f.getAll("checkpointId").map(String);
     const temps = f.getAll("tempF").map(String);
     const actions = f.getAll("correctiveAction").map(String);
-    const r = await logReadings(db, ctx, Number(str(f, "round")), ids.map((checkpointId, i) => ({ checkpointId, tempF: temps[i] ?? "", correctiveAction: actions[i] })), str(f, "initials"));
+    const r = await logReadings(db, ctx, Number(str(f, "round")), ids.map((checkpointId, i) => ({ checkpointId, tempF: temps[i] ?? "", correctiveAction: actions[i] })), str(f, "initials"), pastDate);
     const bad = r.filter((x) => !x.inRange).length;
     const { checks } = await getKitchenSettings(db, ctx);
-    return `${checks.find((x) => String(x.round) === str(f, "round"))?.label ?? "Temp"} check saved: ${r.length} reading${r.length === 1 ? "" : "s"}${bad ? `, ${bad} out of range with a corrective action` : ", all in range"}.`;
+    return `${checks.find((x) => String(x.round) === str(f, "round"))?.label ?? "Temp"} check saved${pastDate ? ` for ${shortDate(pastDate)}` : ""}: ${r.length} reading${r.length === 1 ? "" : "s"}${bad ? `, ${bad} out of range with a corrective action` : ", all in range"}.`;
   });
 }
 

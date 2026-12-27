@@ -29,6 +29,7 @@ import {
 } from "@/server/services/ops";
 import { copyWeek as copyPreviousWeek, deleteScheduleShift as deleteShift, saveScheduleShift as saveShift } from "@/server/services/schedule";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
+import { lateReadings } from "@/domain/ops";
 import { addDays } from "@/domain/sales/sales";
 import { decideRequest } from "@/server/services/shiftSwaps";
 import { createUser, freshDb } from "./setup";
@@ -96,6 +97,29 @@ describe("temp logs", () => {
     expect(rows.find((x) => x.name === "Hot well")!.r.correctiveAction).toBe("Reheated to 165");
     expect(await listCheckpoints(db, other)).toHaveLength(0);
     await expectAppError(logReadings(db, other, 1, [{ checkpointId: cooler, tempF: "38" }], "ZZ"), "not_found");
+  });
+
+  it("lets a manager enter and fix a past day's temps, keeping who and when", async () => {
+    const day = addDays(today, -2);
+    const cooler = await saveCheckpoint(db, owner, null, { name: "Past cooler", kind: "cold_hold", minF: "", maxF: "41", active: true });
+    const temp = (tempF: string) => [{ checkpointId: cooler, tempF }];
+    await expectAppError(logReadings(db, cook, 1, temp("38"), "AB", day), "forbidden");
+    await expectAppError(logReadings(db, owner, 1, temp("38"), "AB", addDays(today, 1)), "bad_request");
+    await expectAppError(logReadings(db, owner, 1, temp("38"), "AB", "yesterday"), "bad_request");
+    await expectAppError(logReadings(db, owner, 1, temp("50"), "AB", day), "bad_request");
+    await logReadings(db, owner, 1, temp("38"), "AB", day);
+    await logReadings(db, owner, 1, temp("39"), "AB", day);
+    const rows = await readingsForDate(db, owner, day);
+    expect(rows.map((x) => [x.r.tempF, x.enteredBy, x.r.loggedBy])).toEqual([["39.0", "Owner A", owner.userId], ["38.0", "Owner A", owner.userId]]);
+    expect(Date.now() - rows[0].r.createdAt.getTime()).toBeLessThan(60_000);
+    const { ids, saves } = lateReadings(rows, "America/New_York", "04:00");
+    expect(ids.size).toBe(2);
+    expect(saves.map((s) => [s.enteredBy, s.round, s.added, s.changed])).toEqual([["Owner A", 1, 1, []], ["Owner A", 1, 0, [{ name: "Past cooler", from: "38.0", to: "39.0" }]]]);
+    await logReadings(db, cook, 1, temp("37"), "AB", today);
+    const now = (await readingsForDate(db, owner, today)).filter(({ r }) => r.checkpointId === cooler);
+    expect(now).toHaveLength(1);
+    expect(lateReadings(now, "America/New_York", "04:00").saves).toEqual([]);
+    await saveCheckpoint(db, owner, cooler, { name: "Past cooler", kind: "cold_hold", maxF: "41", active: false });
   });
 
   it("adds one item per comma-separated name", async () => {
