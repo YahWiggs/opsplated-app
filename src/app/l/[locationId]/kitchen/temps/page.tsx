@@ -6,7 +6,7 @@ import { getKitchenSettings, listCheckpoints, locationToday, readingsForDate, re
 import { tempSignoff } from "@/server/services/kitchen";
 import { requireLocationCtx } from "@/server/session";
 import { shortDate } from "@/lib/format";
-import { clockLabel, nextRound, onRound, pickTempItems, stationKey, stationPick } from "@/domain/ops";
+import { clockLabel, lateReadings, nextRound, onRound, pickTempItems, stationKey, stationPick } from "@/domain/ops";
 import { addDays } from "@/domain/sales/sales";
 import { addCheckpointsAction, logReadingsAction, moveCheckpointAction, saveCheckpointAction } from "../actions";
 import { saveTempChecksAction, saveTempPicksAction, signTempLogAction } from "../extraActions";
@@ -34,12 +34,18 @@ export default async function TempLogs({ params, searchParams }: PageProps<"/l/[
     tempSignoff(db, ctx, date),
   ]);
   const checks = settings.checks;
-  const time = (d: Date) => d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: loc.timezone });
+  const when = (d: Date) => d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: loc.timezone });
   const logged = readings.map(({ r }) => ({ checkpointId: r.checkpointId, round: r.round }));
   const active = pickTempItems(checkpoints.filter((c) => c.active), checks, logged, date, settings.tempPicks);
   const requested = Number(sp.check);
   const round = checks.some((c) => c.round === requested) ? requested : nextRound(checks, active, logged);
-  const roundItems = active.filter((c) => onRound(c, round));
+  const past = date < today;
+  const canEditPast = past && logger && manager && checkpoints.length > 0;
+  const entering = past ? canEditPast && sp.check !== undefined : logger;
+  // Temps taken on paper can be for any item, so a past day lists them all instead of that day's picks.
+  const roundItems = past
+    ? checkpoints.filter((c) => (c.active && onRound({ rounds: c.rounds }, round)) || logged.some((l) => l.checkpointId === c.id && l.round === round))
+    : active.filter((c) => onRound(c, round));
 
   // Latest reading per item and check (readings come newest first).
   const latest = new Map<string, (typeof readings)[number]["r"]>();
@@ -63,6 +69,9 @@ export default async function TempLogs({ params, searchParams }: PageProps<"/l/[
     items: items.length,
     count: stationPick(items[0].station, items.map((c) => c.kind), settings.tempPicks),
   }));
+  const late = lateReadings(readings, loc.timezone, loc.businessDayCutoff);
+  const changedSinceSignoff = signoff && readings.some(({ r }) => late.ids.has(r.id) && r.createdAt > signoff.createdAt);
+  const checkLabel = (n: number | null) => checks.find((c) => c.round === n)?.label ?? (n ? `Check ${n}` : "—");
   const outOfRange = readings.filter(({ r }) => !r.inRange);
   const base = `/l/${locationId}/kitchen`;
   const qs = (extra: Record<string, string | number>) => {
@@ -86,8 +95,15 @@ export default async function TempLogs({ params, searchParams }: PageProps<"/l/[
         </form>
       </div>
 
-      {date === today && logger && (
-        active.length === 0 ? (
+      {canEditPast && !entering && (
+        <div className="row no-print">
+          <Link className="btn small" href={qs({ check: round })}>Add or edit temps</Link>
+          <span className="small muted">For temps taken on paper, or to fix a mistake.</span>
+        </div>
+      )}
+
+      {entering && (
+        !past && active.length === 0 ? (
           <div className="notice info no-print">Start with <strong>Temp check setup</strong> below: add everything you temp, in the order you walk the line. Then log each check here.</div>
         ) : (
           <div className="stack no-print">
@@ -101,8 +117,9 @@ export default async function TempLogs({ params, searchParams }: PageProps<"/l/[
             {roundItems.length === 0 ? (
               <div className="card muted">No items are set to be temped on this check.</div>
             ) : (
-              <ReadingsForm action={logReadingsAction.bind(null, locationId)} checkpoints={roundItems} round={round} label={checks.find((c) => c.round === round)?.label ?? ""} logged={loggedThisRound} />
+              <ReadingsForm key={date} action={logReadingsAction.bind(null, locationId, past ? date : null)} pastDay={past ? shortDate(date) : undefined} checkpoints={roundItems} round={round} label={checks.find((c) => c.round === round)?.label ?? ""} logged={loggedThisRound} />
             )}
+            {past && <p className="small"><Link href={qs({})}>Done editing</Link></p>}
           </div>
         )
       )}
@@ -133,7 +150,7 @@ export default async function TempLogs({ params, searchParams }: PageProps<"/l/[
                     if (!r) return <td key={n} className="temp-cell missing">—</td>;
                     return (
                       <td key={n} className={`temp-cell ${r.inRange ? "ok" : "bad"}`} title={r.correctiveAction ?? undefined}>
-                        {Number(r.tempF)}°
+                        {Number(r.tempF)}°{late.ids.has(r.id) && "*"}
                         {r.initials && <div className="small" style={{ fontWeight: 500 }}>{r.initials}</div>}
                       </td>
                     );
@@ -146,7 +163,31 @@ export default async function TempLogs({ params, searchParams }: PageProps<"/l/[
         </div>
       )}
 
-      {gridItems.length > 0 && <p className="small muted">— means no temp yet. A dot means the item wasn&apos;t picked for that check.</p>}
+      {gridItems.length > 0 && <p className="small muted">— means no temp yet. A dot means the item wasn&apos;t picked for that check.{late.ids.size > 0 && " * means it was entered after the day was over."}</p>}
+
+      {late.saves.length > 0 && (
+        <>
+          <h3>Entered after the day was over</h3>
+          <div className="tablewrap">
+            <table>
+              <thead><tr><th>Entered</th><th>By</th><th>Check</th><th>What changed</th></tr></thead>
+              <tbody>
+                {late.saves.map((s) => (
+                  <tr key={s.key}>
+                    <td>{when(s.enteredAt)}</td>
+                    <td>{s.enteredBy ?? ""}</td>
+                    <td>{checkLabel(s.round)}</td>
+                    <td>
+                      {s.added > 0 && <div>Added {s.added} temp{s.added === 1 ? "" : "s"}</div>}
+                      {s.changed.map((c, i) => <div key={i}>{c.name}: {Number(c.from)}° changed to {Number(c.to)}°</div>)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
 
       {outOfRange.length > 0 && (
         <>
@@ -157,7 +198,7 @@ export default async function TempLogs({ params, searchParams }: PageProps<"/l/[
               <tbody>
                 {outOfRange.map(({ r, name }) => (
                   <tr key={r.id} className="flag-error">
-                    <td>{checks.find((c) => c.round === r.round)?.label ?? (r.round ? `Check ${r.round}` : "—")}</td>
+                    <td>{checkLabel(r.round)}</td>
                     <td>{name}</td>
                     <td className="num">{Number(r.tempF)}°F</td>
                     <td>{r.correctiveAction}</td>
@@ -170,11 +211,13 @@ export default async function TempLogs({ params, searchParams }: PageProps<"/l/[
         </>
       )}
 
-      {signoff ? (
-        <div className="notice ok">Signed off by manager <strong>{signoff.initials}</strong> at {time(signoff.createdAt)}{signoff.note ? `: ${signoff.note}` : ""}</div>
-      ) : manager && readings.length > 0 ? (
+      {signoff && (
+        <div className="notice ok">Signed off by manager <strong>{signoff.initials}</strong> on {when(signoff.createdAt)}{signoff.note ? `: ${signoff.note}` : ""}</div>
+      )}
+      {changedSinceSignoff && <div className="notice warn">Temps were added or changed after this sign-off.{manager && " Review them and sign again."}</div>}
+      {manager && readings.length > 0 && (!signoff || changedSinceSignoff) && (
         <SignoffForm action={signTempLogAction.bind(null, locationId, date)} />
-      ) : null}
+      )}
 
       <div className="no-print stack">
         <h2>Last 14 days</h2>

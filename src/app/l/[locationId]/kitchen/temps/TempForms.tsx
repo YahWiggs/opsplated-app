@@ -27,7 +27,7 @@ export interface Logged {
   initials: string | null;
 }
 
-function ReadingRow({ cp, logged }: { cp: Checkpoint; logged?: Logged }) {
+function ReadingRow({ cp, logged, past }: { cp: Checkpoint; logged?: Logged; past: boolean }) {
   const [v, setV] = useState("");
   const num = v.trim() !== "" && !Number.isNaN(Number(v));
   const bad = num && !tempInRange(v, cp.minF, cp.maxF);
@@ -51,7 +51,7 @@ function ReadingRow({ cp, logged }: { cp: Checkpoint; logged?: Logged }) {
           aria-label={`${cp.name} temperature °F`}
           value={v}
           onChange={(e) => setV(e.target.value)}
-          placeholder={logged ? "re-temp" : "°F"}
+          placeholder={logged ? (past ? "change" : "re-temp") : "°F"}
         />
       </td>
       <td style={{ width: 100 }}>{num && (bad ? <span className="pill bad">Out of temp</span> : <span className="pill ok">Good</span>)}</td>
@@ -72,7 +72,7 @@ function ReadingRow({ cp, logged }: { cp: Checkpoint; logged?: Logged }) {
  * One check's entry form. It stays mounted when the page moves on to the next check after a save,
  * so the saved message stays visible; the rows remount to clear what was typed.
  */
-export function ReadingsForm({ action, checkpoints, round, label, logged }: { action: Action; checkpoints: Checkpoint[]; round: number; label: string; logged: Record<string, Logged> }) {
+export function ReadingsForm({ action, checkpoints, round, label, logged, pastDay }: { action: Action; checkpoints: Checkpoint[]; round: number; label: string; logged: Record<string, Logged>; pastDay?: string }) {
   const [res, formAction, pending] = useActionState(action, null);
   const [saves, setSaves] = useState(0);
   const [seen, setSeen] = useState<KitchenResult>(null);
@@ -91,7 +91,9 @@ export function ReadingsForm({ action, checkpoints, round, label, logged }: { ac
       }}
     >
       <input type="hidden" name="round" value={round} />
-      <p className="small muted">Walk the line in order and enter each temp. Green is good. Red is out of temp and needs a corrective action. Leave an item blank to skip it. Line and soup sections show a few items picked at random, and the pick changes every check.</p>
+      {pastDay ? (
+        <p className="small muted">Enter the temps taken on {pastDay}. Every item is listed, so fill in the ones on your paper log and leave the rest blank. To fix a temp, type the right one. The log keeps the old temp and shows who made the change and when.</p>
+      ) : <p className="small muted">Walk the line in order and enter each temp. Green is good. Red is out of temp and needs a corrective action. Leave an item blank to skip it. Line and soup sections show a few items picked at random, and the pick changes every check.</p>}
       <div className="tablewrap">
         <table>
           <thead><tr><th>Item</th><th className="num">Temp °F</th><th>Status</th><th>Corrective action</th></tr></thead>
@@ -101,13 +103,13 @@ export function ReadingsForm({ action, checkpoints, round, label, logged }: { ac
                 {cp.station && cp.station !== checkpoints[i - 1]?.station && (
                   <tr><th colSpan={4} style={{ position: "static", background: "#eef2fb" }}>{cp.station}</th></tr>
                 )}
-                <ReadingRow cp={cp} logged={logged[cp.id]} />
+                <ReadingRow cp={cp} logged={logged[cp.id]} past={!!pastDay} />
               </Fragment>
             ))}
           </tbody>
         </table>
       </div>
-      <label className="field" style={{ maxWidth: 160 }}>Your initials<input name="initials" maxLength={8} autoComplete="off" required /></label>
+      <label className="field" style={{ maxWidth: pastDay ? 240 : 160 }}>{pastDay ? "Initials of who took them" : "Your initials"}<input name="initials" maxLength={8} autoComplete="off" required /></label>
       {res && <p className={`notice ${res.ok ? "ok" : "bad"}`} role="status">{res.message}</p>}
       <button className="btn" disabled={pending} style={{ justifySelf: "start" }}>{pending ? "Saving…" : `Save ${label} check`}</button>
     </form>

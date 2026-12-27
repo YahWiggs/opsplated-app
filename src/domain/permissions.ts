@@ -126,7 +126,7 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       {
         key: "ops:manage",
         label: "Run the kitchen",
-        help: "Set up temp items, prep, checklists and the order guide, write the schedule, answer requests, sign off temp logs and close out the day.",
+        help: "Set up temp items, prep, checklists and the order guide, write the schedule, answer requests, sign off temp logs, fix past days' temps and close out the day.",
       },
     ],
   },

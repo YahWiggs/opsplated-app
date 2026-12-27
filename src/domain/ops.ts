@@ -1,3 +1,4 @@
+import { businessDate } from "./calendar";
 import { D, Decimal, sum, ZERO } from "./money";
 
 /** Kitchen-operations math: temp ranges, shift hours, prep amounts and budget totals. */
@@ -120,6 +121,42 @@ export function nextRound(
     if (items.some((i) => onRound(i, round) && !done.has(i.id))) return round;
   }
   return checks[checks.length - 1]?.round ?? 1;
+}
+
+export interface LateSave {
+  key: string;
+  enteredAt: Date;
+  enteredBy: string | null;
+  round: number | null;
+  added: number;
+  changed: { name: string; from: string; to: string }[];
+}
+
+/**
+ * The readings on a day's log that were entered after that day was over: their ids, and one entry per save
+ * with what it added or changed, oldest first. `readings` are one day's, newest first.
+ */
+export function lateReadings(
+  readings: { r: { id: string; checkpointId: string; round: number | null; businessDate: string; tempF: string; createdAt: Date; loggedBy: string | null }; name: string; enteredBy: string | null }[],
+  timeZone: string,
+  cutoff: string,
+): { ids: Set<string>; saves: LateSave[] } {
+  const ids = new Set<string>();
+  const saves = new Map<string, LateSave>();
+  const before = new Map<string, string>();
+  for (const { r, name, enteredBy } of [...readings].reverse()) {
+    const item = `${r.checkpointId}:${r.round}`;
+    const from = before.get(item);
+    before.set(item, r.tempF);
+    if (businessDate(r.createdAt, timeZone, cutoff) <= r.businessDate) continue;
+    ids.add(r.id);
+    const key = `${r.createdAt.getTime()}:${r.loggedBy}:${r.round}`;
+    const save = saves.get(key) ?? { key, enteredAt: r.createdAt, enteredBy, round: r.round, added: 0, changed: [] };
+    if (from === undefined) save.added++;
+    else save.changed.push({ name, from, to: r.tempF });
+    saves.set(key, save);
+  }
+  return { ids, saves: [...saves.values()] };
 }
 
 /** Checks whose time plus the grace period has passed and that still have items without a reading. */

@@ -27,7 +27,7 @@ const SHIFT_KEYS = SHIFTS.map((s) => s.key) as [string, ...string[]];
 const POSITION_KEYS = POSITIONS.map((p) => p.key) as [string, ...string[]];
 import { addDays } from "@/domain/sales/sales";
 import { closedDays } from "./closures";
-import { LocationContext, Permission, can, requirePermission } from "../access";
+import { LocationContext, Permission, audit, can, requirePermission } from "../access";
 import { AppError } from "../errors";
 import { onlyAssigned } from "./checklistAssignments";
 import {
@@ -82,13 +82,15 @@ export async function tempSignoff(db: DbOrTx, ctx: LocationContext, date: string
   return row ?? null;
 }
 
-/** A manager signs off a day's temp log after reviewing it. Signing again replaces the note. */
+/** A manager signs off a day's temp log after reviewing it. Signing again replaces the sign-off; the earlier one goes in the audit log. */
 export async function signTempLog(db: DbOrTx, ctx: LocationContext, date: string, initials: string, note: string | null) {
   requirePermission(ctx, "ops:manage");
   parse(DATE, date);
   const { today } = await locationToday(db, ctx);
   if (date > today) throw new AppError("bad_request", "That date is in the future.");
   const values = { initials: initialsOf(initials)!, note: note?.trim().slice(0, 500) || null, signedBy: ctx.userId };
+  const replaced = await tempSignoff(db, ctx, date);
+  if (replaced) await audit(db, ctx, "temp_log.signed_again", "temp_signoff", replaced.id, { date, initials: replaced.initials, note: replaced.note, signedBy: replaced.signedBy, signedAt: replaced.createdAt.toISOString() });
   await db
     .insert(tempSignoffs)
     .values({ organizationId: ctx.organizationId, locationId: ctx.locationId, businessDate: date, ...values })
