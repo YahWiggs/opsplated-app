@@ -23,6 +23,7 @@ import {
 } from "./actions";
 import type { BoardData, BoardNote, BoardShift } from "./boardTypes";
 import { Modal } from "./Modal";
+import { SchedulePoster } from "./SchedulePoster";
 
 const money = (v: number | null, digits = 0) => (v === null ? "—" : v.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits }));
 const hrs = (v: number) => (Math.round(v * 100) / 100).toString();
@@ -75,22 +76,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
     return list;
   }, [d, filter, onlyMe]);
 
-  // Shrink the printout so the whole week fits on one landscape page. Heights are rough print-size estimates in px.
-  const printZoom = useMemo(() => {
-    const lines = (t: string | null | undefined) => (t ? Math.ceil(t.length / 26) : 0);
-    const notesH = Math.max(0, ...d.days.map((day) => d.notes.filter((x) => x.noteDate === day.date).reduce((h, x) => h + 3 + 11 * lines(x.title) + 10 * lines(x.details), 0)));
-    const rowH = (name: string | null) => {
-      const tallest = Math.max(0, ...d.days.map((day) => {
-        const list = shiftsFor(name, day.date);
-        const status = name ? (d.people.find((p) => p.name === name)?.dayStatus[day.date] ? 10 : 0) : 0;
-        return status + list.reduce((h, s) => h + 14 + 10 * lines(s.notes), 0);
-      }));
-      return Math.max(24, tallest + 5);
-    };
-    const total = 60 + (d.weekNote ? 22 : 0) + 20 + notesH + 8 + (d.shifts.some((s) => !s.employeeName) ? rowH(null) : 0) + people.reduce((h, p) => h + rowH(p.name), 0) + 18;
-    return Math.min(1, Math.max(0.4, 700 / total)).toFixed(3);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [d, people, filter]);
+  const printed = useMemo(() => d.shifts.filter((s) => !filter || (s.position ?? "").toLowerCase() === filter.toLowerCase()), [d, filter]);
 
   const myShifts = d.shifts.filter((s) => s.employeeName?.toLowerCase() === d.myName.toLowerCase());
   const openShifts = d.shifts.filter((s) => !s.employeeName);
@@ -169,7 +155,9 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
   };
 
   return (
-    <div className="stack week-board" style={{ ["--print-zoom" as string]: printZoom }}>
+    <>
+    {d.visible && <SchedulePoster data={d} people={people} shifts={printed} />}
+    <div className={`stack week-board${d.visible ? " has-poster" : ""}`}>
       <div className="spread">
         <div>
           <h1>Schedule</h1>
@@ -491,6 +479,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
         </Modal>
       )}
     </div>
+    </>
   );
 }
 
