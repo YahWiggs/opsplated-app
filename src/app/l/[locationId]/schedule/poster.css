@@ -1,0 +1,42 @@
+/* The printed week. It is always laid out, off screen, so its size can be measured before printing. */
+.poster { position: absolute; left: -10000px; top: 0; visibility: hidden; display: flex; flex-direction: column; gap: 8px; background: #fff; color: #1d2433; font: 500 12px/1.25 var(--body); }
+.poster .po-awning { display: flex; }
+.poster .po-awning i { flex: 1; height: 26px; border-radius: 0 0 999px 999px; background: var(--main); }
+.poster .po-awning i:nth-child(even) { background: color-mix(in srgb, var(--main) 25%, #fff); }
+.poster .po-top { display: flex; justify-content: space-between; align-items: center; gap: 28px; }
+.poster .po-title { font: 400 40px/1 var(--fun); color: var(--dark); }
+.poster .po-range { font: 400 21px/1.2 var(--fun); color: var(--dark); }
+.poster .po-weeknote { max-width: 52%; background: var(--tint); border-radius: 14px; padding: 10px 16px; font-size: 15px; font-weight: 600; white-space: pre-wrap; }
+
+.poster .po-grid { display: grid; grid-template-columns: 1.4fr repeat(7, minmax(0, 1fr)); column-gap: 6px; }
+.poster .po-day { display: flex; flex-direction: column; gap: 4px; }
+.poster .po-dayname { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; background: var(--main); color: var(--on); border-radius: 9px; padding: 5px 7px; font: 400 14px/1.1 var(--fun); }
+.poster .po-dayname b { font-weight: 400; }
+.poster .po-dayname span { font-size: 17px; }
+.poster .po-note, .poster .po-closed { background: #fff6c9; border-radius: 7px; padding: 4px 7px; font-size: 11px; overflow-wrap: anywhere; }
+.poster .po-note b, .poster .po-note span { display: block; }
+.poster .po-note span { white-space: pre-wrap; }
+.poster .po-closed { background: #e9ebf0; font-weight: 700; }
+
+.poster .po-rows { flex: 1; display: grid; align-content: stretch; }
+.poster .po-row { border-top: 2px dotted #cfd4de; padding: 4px 0; align-items: center; break-inside: avoid; }
+.poster .po-row:first-child { border-top: 0; }
+.poster .po-who { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.poster .po-food { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-size: 18px; line-height: 1; background: color-mix(in srgb, var(--c, #8a93a6) 24%, #fff); }
+.poster .po-name { font: 400 16px/1.1 var(--fun); overflow-wrap: anywhere; }
+.poster .po-job { font-size: 11px; color: #4d566a; }
+/* Split shifts sit side by side once the poster is wide enough, which keeps big teams readable. */
+.poster .po-cell { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(96px, 100%), 1fr)); gap: 3px; min-width: 0; }
+.poster .po-shift { background: color-mix(in srgb, var(--c, #5b7083) 22%, #fff); border-radius: 9px; padding: 4px 5px; text-align: center; overflow-wrap: anywhere; }
+.poster .po-shift b { display: block; font-size: 13.5px; font-weight: 700; white-space: nowrap; }
+.poster .po-shift span { display: block; font-size: 10.5px; }
+.poster .po-shift .po-shift-note { font-weight: 600; }
+.poster .po-off { text-align: center; font-size: 11.5px; color: #6b7385; }
+.poster .po-open .po-shift { background: #fff; border: 2px dashed var(--main); }
+.poster .po-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 24px; font-size: 12px; }
+.poster .po-signoff { flex: none; max-width: 50%; font: 400 17px/1.2 var(--fun); color: var(--dark); }
+
+@media print {
+  .poster { position: static; visibility: visible; }
+  .week-board.has-poster { display: none !important; }
+}

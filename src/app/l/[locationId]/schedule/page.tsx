@@ -135,6 +135,7 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
     overtimeRate: settings.overtimeRate,
     payrollTaxPercent: showPay ? Number(settings.payrollTaxPercent) : 0,
     locationId,
+    storeName: loc.name,
     weekStart,
     prevWeek: addDays(weekStart, -7),
     nextWeek: addDays(weekStart, 7),

@@ -72,6 +72,7 @@ export interface BoardData {
   /** Payroll taxes included in every cost here, as a percent of wages. */
   payrollTaxPercent: number;
   locationId: string;
+  storeName: string;
   weekStart: string;
   prevWeek: string;
   nextWeek: string;
