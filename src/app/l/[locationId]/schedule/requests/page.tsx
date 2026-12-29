@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import { can } from "@/server/access";
 import { knownStaffNames, listRequests, locationToday } from "@/server/services/ops";
-import { blackoutsBetween, getScheduleSettings } from "@/server/services/schedule";
-import { isPickUp, problemsFor, requestShifts, staleReason, swapTeam, upcomingShifts, userNames } from "@/server/services/shiftSwaps";
+import { blackoutsBetween, getScheduleSettings, schedulable } from "@/server/services/schedule";
+import { isPickUp, problemsFor, requestShifts, scheduleName, staleReason, swapTeam, upcomingShifts, senderNames } from "@/server/services/shiftSwaps";
 import { requireLocationCtx } from "@/server/session";
 import { shortDate } from "@/lib/format";
 import { dayOfWeek } from "@/domain/calendar";
@@ -33,7 +33,9 @@ export default async function Requests({ params, searchParams }: PageProps<"/l/[
     swapTeam(db, ctx),
     getScheduleSettings(db, ctx),
   ]);
-  const visible = manage ? rows : rows.filter((r) => r.submittedBy === ctx.userId || sameName(r.employeeName, user.name) || sameName(r.coverName, user.name));
+  const me = await scheduleName(db, ctx);
+  const ok = await schedulable(db, ctx);
+  const visible = manage ? rows : rows.filter((r) => r.submittedBy === ctx.userId || sameName(r.employeeName, me) || sameName(r.coverName, me));
   const pending = visible.filter((r) => r.status === "pending");
   const filter = typeof sp.show === "string" ? sp.show : "all";
   const done = visible.filter((r) => r.status !== "pending" && (filter === "all" || r.status === filter || r.kind === filter));
@@ -47,15 +49,15 @@ export default async function Requests({ params, searchParams }: PageProps<"/l/[
   const swaps = pending.filter((r) => r.kind === "shift_swap" && r.shiftId);
   const found = await requestShifts(db, ctx, swaps);
   const problems = new Map(manage ? await Promise.all(swaps.map(async (r) => [r.id, await problemsFor(db, ctx, r)] as const)) : []);
-  const senders = await userNames(db, swaps.map((r) => r.submittedBy));
-  const askedMe = pending.filter((r) => r.coverStatus === "asked" && sameName(r.coverName, user.name));
+  const senders = await senderNames(db, ctx, swaps.map((r) => r.submittedBy));
+  const askedMe = pending.filter((r) => r.coverStatus === "asked" && sameName(r.coverName, me));
   const waiting = pending.filter((r) => !askedMe.includes(r));
   // A shift with a swap waiting can't be put in another one.
   const taken = new Set(rows.filter((r) => r.status === "pending").flatMap((r) => [r.shiftId, r.tradeShiftId]));
   const swappable = upcoming
     .filter((s) => s.employeeName && !taken.has(s.id))
     .map((s) => ({ id: s.id, employeeName: s.employeeName!, date: s.shiftDate, label: shiftLabel(s), time: shortRange(s.startTime, s.endTime) }));
-  const myName = team.find((n) => sameName(n, user.name)) ?? "";
+  const myName = team.find((n) => sameName(n, me)) ?? "";
 
   /** The shifts in a swap and who ends up with each. */
   const swapEnds = (r: (typeof rows)[number]) => {
@@ -85,6 +87,7 @@ export default async function Requests({ params, searchParams }: PageProps<"/l/[
         action={requestSwapAction.bind(null, locationId)}
         shifts={swappable}
         team={team}
+        covers={team.filter(ok)}
         me={manage ? "" : myName}
         manage={manage}
         needsApproval={settings.swapNeedsApproval}
@@ -160,7 +163,7 @@ export default async function Requests({ params, searchParams }: PageProps<"/l/[
                 {manage && blocked.length > 0 && <p className="notice bad small">Falls on a no-time-off day: {blocked.map((b) => `${shortDate(b.noteDate)} (${b.title})`).join(", ")}.</p>}
                 <div className="row">
                   {manage && <DecideButtons decide={decideRequestAction.bind(null, locationId, r.id)} approveLabel={isSwap ? (r.coverStatus === "asked" ? "Approve without waiting" : "Approve and update schedule") : "Approve"} />}
-                  {r.coverStatus === "yes" && sameName(r.coverName, user.name) && <ActionButton run={answerSwapAction.bind(null, locationId, r.id, false)} label="I can't anymore" confirm="Take back your yes?" />}
+                  {r.coverStatus === "yes" && sameName(r.coverName, me) && <ActionButton run={answerSwapAction.bind(null, locationId, r.id, false)} label="I can't anymore" confirm="Take back your yes?" />}
                   {(r.submittedBy === ctx.userId || manage) && <ActionButton run={withdrawRequestAction.bind(null, locationId, r.id)} label="Withdraw" confirm="Withdraw this request?" />}
                 </div>
               </div>
@@ -174,7 +177,7 @@ export default async function Requests({ params, searchParams }: PageProps<"/l/[
       {can(ctx, "kitchen:requests") && (
         <>
           <h2>Time off and other requests</h2>
-          <RequestForm action={submitRequestAction.bind(null, locationId)} names={names} defaultName={manage ? "" : user.name} />
+          <RequestForm action={submitRequestAction.bind(null, locationId)} names={names} defaultName={manage ? "" : me || user.name} />
           {blackouts.length > 0 && (
             <p className="small muted">No time off on: {blackouts.map((b) => `${shortDate(b.noteDate)} (${b.title})`).join(", ")}.</p>
           )}

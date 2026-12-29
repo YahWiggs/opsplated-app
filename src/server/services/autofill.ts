@@ -10,7 +10,7 @@ import { audit, can, LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
 import { closedDays } from "./closures";
 import { DATE, locationToday, parse, TIME } from "./ops";
-import { getScheduleSettings, getWeek, isPublished, listRoster, scheduleWeekData, shiftsBetween, touchWeek } from "./schedule";
+import { getScheduleSettings, getWeek, isPublished, listRoster, schedulable, scheduleWeekData, shiftsBetween, touchWeek } from "./schedule";
 
 /**
  * Auto-fill: what each day needs, and drafting a week from it (or from a past week). Drafts
@@ -188,9 +188,10 @@ export async function autoFillWeek(db: Db, ctx: LocationContext, weekStart: stri
         ),
       );
     const settings = await getScheduleSettings(tx, ctx);
+    const ok = await schedulable(tx, ctx);
 
     const result = autoFill(uncoveredSlots(slots, inWeek, roster), {
-      staff: roster,
+      staff: roster.map((r) => ({ ...r, noLogin: !ok(r.name) })),
       existing: inWeek,
       nearby: around.filter((s) => s.shiftDate < weekStart || s.shiftDate > end),
       availability,

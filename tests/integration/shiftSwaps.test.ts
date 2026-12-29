@@ -1,13 +1,16 @@
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/db/client";
-import { employeeRequests, memberships, scheduleShifts } from "@/db/schema";
+import { employeeRequests, memberships, scheduleShifts, staffMembers } from "@/db/schema";
 import { LocationContext, resolveLocationAccess } from "@/server/access";
 import { AppError } from "@/server/errors";
+import { assignEmployeeChecklists, employeeLogins, linkEmployeeLogin } from "@/server/services/checklistAssignments";
+import { autoFillWeek, saveStaffingNeeds } from "@/server/services/autofill";
 import { listRequests, locationToday, submitRequest, withdrawRequest } from "@/server/services/ops";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
-import { getScheduleSettings, publishWeek, saveScheduleSettings, saveScheduleShift, saveStaffProfile, scheduleWeekData } from "@/server/services/schedule";
-import { answerSwap, decideRequest, problemsFor, requestsWaiting, requestSwap, swapTeam, upcomingShifts } from "@/server/services/shiftSwaps";
+import { copyWeek, getScheduleSettings, listRoster, moveScheduleShift, publishWeek, saveScheduleSettings, saveScheduleShift, saveStaffProfile, scheduleWeekData } from "@/server/services/schedule";
+import { removeTeamMember } from "@/server/services/team";
+import { answerSwap, decideRequest, problemsFor, requestsWaiting, requestSwap, scheduleName, swapTeam, upcomingShifts } from "@/server/services/shiftSwaps";
 import { addDays } from "@/domain/sales/sales";
 import { createUser, freshDb } from "./setup";
 
@@ -219,5 +222,108 @@ describe("what people can touch", () => {
     expect(await holder(s)).toBe("Dee");
     const left = await db.select().from(employeeRequests).where(and(eq(employeeRequests.shiftId, s), eq(employeeRequests.status, "pending")));
     expect(left).toHaveLength(0);
+  });
+});
+
+describe("employees linked to a login", () => {
+  const staff = async (name: string) => (await listRoster(db, owner, { includeInactive: true })).find((r) => r.name === name)!;
+  const requireLogin = async (on: boolean) => {
+    const s = await getScheduleSettings(db, owner);
+    await saveScheduleSettings(db, owner, { positions: s.positions, presets: [], laborTargetPct: "", overtimeAfter: "40", dayStart: s.dayStart, dayEnd: s.dayEnd, requireLogin: on });
+  };
+
+  beforeEach(async () => {
+    await db.update(staffMembers).set({ userId: null });
+    await requireLogin(false);
+  });
+  afterAll(() => requireLogin(false));
+
+  it("swaps by the linked login, whatever its name is", async () => {
+    await linkEmployeeLogin(db, owner, (await staff("Dee")).id, cy.userId);
+    expect(await scheduleName(db, cy)).toBe("Dee");
+    const s = await shift("Amy", 1);
+    expect(await requestSwap(db, amy, { employeeName: "Amy", shiftId: s, coverName: "Dee" })).toMatchObject({ state: "asked", cover: "Dee" });
+    expect((await requestsWaiting(db, cy)).asked).toBe(1);
+    await approval(false);
+    expect(await answerSwap(db, cy, (await request(s)).id, true)).toEqual({ state: "done" });
+    expect(await holder(s)).toBe("Dee");
+  });
+
+  it("doesn't take a login for a teammate of the same name who is linked to another one", async () => {
+    await linkEmployeeLogin(db, owner, (await staff("Bo")).id, cy.userId);
+    expect(await scheduleName(db, bo)).toBe("");
+    expect(await scheduleName(db, other)).toBe("Bo"); // another store's link doesn't reach here
+    const s = await shift("Amy", 1);
+    await requestSwap(db, amy, { employeeName: "Amy", shiftId: s, coverName: "Bo" });
+    await expectAppError(answerSwap(db, bo, (await request(s)).id, true), "forbidden");
+    expect(await answerSwap(db, cy, (await request(s)).id, true)).toMatchObject({ state: "manager" });
+  });
+
+  it("suggests a login by first name only when just one person has it", async () => {
+    const profile = { jobTitle: "Cashier", phone: "", email: "", hireDate: "", minHoursWeek: "", maxHoursWeek: "", maxDaysWeek: "", notes: "" };
+    await db.update(staffMembers).set({ active: false }).where(eq(staffMembers.name, "Cy"));
+    const one = await saveStaffProfile(db, owner, null, { ...profile, name: "Cy Longname" });
+    const row = async (id: string) => (await listRoster(db, owner)).find((r) => r.id === id)!;
+    expect(await employeeLogins(db, owner, await row(one))).toMatchObject({ selected: cy.userId, suggested: true });
+    const two = await saveStaffProfile(db, owner, null, { ...profile, name: "Cy Another" });
+    expect(await employeeLogins(db, owner, await row(one))).toMatchObject({ selected: null });
+    await db.delete(staffMembers).where(eq(staffMembers.id, one));
+    await db.delete(staffMembers).where(eq(staffMembers.id, two));
+    await db.update(staffMembers).set({ active: true }).where(eq(staffMembers.name, "Cy"));
+  });
+
+  it("is off until a store turns it on, and then only blocks new shifts", async () => {
+    expect((await getScheduleSettings(db, other)).requireLogin).toBe(false);
+    const dee = await shift("Dee", 1);
+    const a = await shift("Amy", 1);
+    await linkEmployeeLogin(db, owner, (await staff("Amy")).id, amy.userId);
+    await requireLogin(true);
+    expect((await getScheduleSettings(db, other)).requireLogin).toBe(false);
+    await expectAppError(shift("Dee", 3), "invalid_state");
+    await expectAppError(shift("Not On Roster", 3), "invalid_state");
+    await expectAppError(shift("Bo", 3), "invalid_state"); // same name as a login, but not linked
+    await expectAppError(moveScheduleShift(db, owner, a, { employeeName: "Dee", shiftDate: addDays(week, 3) }), "invalid_state");
+    await expectAppError(moveScheduleShift(db, owner, dee, { employeeName: "Dee", shiftDate: addDays(week, 3) }, true), "invalid_state");
+    await shift("", 3);
+    await shift("amy", 3);
+    // Dee keeps the shift, and it can still be changed.
+    await moveScheduleShift(db, owner, dee, { employeeName: "Dee", shiftDate: addDays(week, 2) });
+    await saveScheduleShift(db, owner, dee, { employeeName: "Dee", position: "Cashier", shiftDate: addDays(week, 2), startTime: "10:00", endTime: "15:00", breakMinutes: 0 });
+    expect(await holder(dee)).toBe("Dee");
+    // Saving the setup from a form without the field leaves it on.
+    await approval(true);
+    expect((await getScheduleSettings(db, owner)).requireLogin).toBe(true);
+  });
+
+  it("covers swaps, copied weeks and auto-fill too", async () => {
+    await linkEmployeeLogin(db, owner, (await staff("Amy")).id, amy.userId);
+    const a = await shift("Amy", 1);
+    await shift("Dee", 2);
+    // Sent before the rule was turned on.
+    await requestSwap(db, amy, { employeeName: "Amy", shiftId: a, coverName: "Dee" });
+    await requireLogin(true);
+    await expectAppError(decideRequest(db, owner, (await request(a)).id, "approved", null), "invalid_state");
+    await expectAppError(requestSwap(db, owner, { employeeName: "Amy", shiftId: a, coverName: "Dee" }), "invalid_state");
+    expect(await holder(a)).toBe("Amy");
+    const next = addDays(week, 7);
+    expect(await copyWeek(db, owner, next)).toEqual({ shifts: 2, noLogin: ["Dee"] });
+    expect((await scheduleWeekData(db, owner, next)).shifts.map((s) => [s.employeeName, !!s.staffMemberId])).toEqual([["Amy", true], [null, false]]);
+    const after = addDays(week, 14);
+    await saveStaffingNeeds(db, owner, [{ position: "Cashier", start: "09:00", end: "13:00", breakMinutes: "0", counts: ["0", "2", "0", "0", "0", "0", "0"] }]);
+    const report = await autoFillWeek(db, owner, after, { from: "needs" });
+    expect(report.filled).toBe(1);
+    expect(report.open[0].reasons.join()).toContain("Not linked to a login: Bo, Cy, Dee");
+  });
+
+  it("stops scheduling someone whose login was removed or whose link was cleared", async () => {
+    const id = (await staff("Cy")).id;
+    await linkEmployeeLogin(db, owner, id, cy.userId);
+    await requireLogin(true);
+    await shift("Cy", 1);
+    await assignEmployeeChecklists(db, owner, id, null, []);
+    await expectAppError(shift("Cy", 2), "invalid_state");
+    await linkEmployeeLogin(db, owner, id, cy.userId);
+    await removeTeamMember(db, owner, cy.userId);
+    await expectAppError(shift("Cy", 2), "invalid_state");
   });
 });

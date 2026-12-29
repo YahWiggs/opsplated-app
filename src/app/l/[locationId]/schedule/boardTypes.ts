@@ -54,6 +54,10 @@ export interface BoardPerson {
   position: string | null;
   color: string;
   onRoster: boolean;
+  /** Can't be given shifts, because this store only schedules people linked to a login. */
+  noLogin: boolean;
+  /** Their employee page, for managers. */
+  href: string | null;
   hours: number;
   overtime: number;
   cost: number | null;
@@ -97,6 +101,8 @@ export interface BoardData {
   weekNote: string | null;
   myName: string;
   rosterNames: string[];
+  /** People who can be given a shift. */
+  canSchedule: string[];
   /** Null when auto-fill isn't on offer: the week is over, or this login can't write the schedule. */
   autoFill: { hasNeeds: boolean; weeks: { weekStart: string; shifts: number }[] } | null;
 }

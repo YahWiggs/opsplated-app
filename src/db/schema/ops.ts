@@ -226,6 +226,8 @@ export const scheduleSettings = pgTable(
     dayEnd: text("day_end").notNull().default("23:00"),
     /** A manager approves every shift swap and open-shift pick-up. Off lets them go through once both people agree. */
     swapNeedsApproval: boolean("swap_needs_approval").notNull().default(true),
+    /** Shifts only go to employees matched to a team login. Each store turns it on for itself. */
+    requireLogin: boolean("require_login").notNull().default(false),
     updatedAt: updated(),
   },
   (t) => [uniqueIndex("schedule_settings_loc_uq").on(t.locationId)],

@@ -1,4 +1,5 @@
 "use server";
+import { linkEmployeeLogin } from "@/server/services/checklistAssignments";
 import { submitRequest, withdrawRequest } from "@/server/services/ops";
 import { answerSwap, decideRequest, requestSwap, type SwapOutcome } from "@/server/services/shiftSwaps";
 import { deleteAvailability, saveAvailability, setSalesEstimate, type AvailabilityDayInput } from "@/server/services/kitchen";
@@ -59,8 +60,8 @@ export async function deleteShiftAction(locationId: string, id: string) {
 
 export async function copyWeekAction(locationId: string, weekStart: string) {
   return run(locationId, async ({ db, ctx }) => {
-    const n = await copyWeek(db, ctx, weekStart);
-    return `Copied ${n} shift${n === 1 ? "" : "s"} from last week.`;
+    const { shifts: n, noLogin } = await copyWeek(db, ctx, weekStart);
+    return `Copied ${n} shift${n === 1 ? "" : "s"} from last week.${noLogin.length ? ` Shifts for ${noLogin.join(", ")} came over as open shifts, because they aren't linked to a login.` : ""}`;
   });
 }
 
@@ -150,6 +151,14 @@ export async function saveStaffAction(locationId: string, id: string | null, _p:
       jobs: positions.map((position, i) => ({ position, rate: rates[i] ?? "" })),
     });
     return id ? "Saved." : `Added ${str(f, "name").trim()} to the roster.`;
+  });
+}
+
+/** Match an employee to a login from the Employees list. */
+export async function linkLoginAction(locationId: string, staffId: string, userId: string) {
+  return run(locationId, async ({ db, ctx }) => {
+    const login = await linkEmployeeLogin(db, ctx, staffId, userId);
+    return `Linked to ${login.name}.`;
   });
 }
 
@@ -286,6 +295,7 @@ export async function saveScheduleSettingsAction(locationId: string, _p: unknown
       dayStart: str(f, "dayStart"),
       dayEnd: str(f, "dayEnd"),
       swapNeedsApproval: str(f, "swapNeedsApproval") !== "no",
+      requireLogin: str(f, "requireLogin") === "yes",
     });
     return "Schedule settings saved.";
   });

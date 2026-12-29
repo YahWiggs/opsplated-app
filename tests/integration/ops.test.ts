@@ -172,7 +172,7 @@ describe("schedule and requests", () => {
     const linked = (await shiftsForWeek(db, owner, prev)).find((s) => s.employeeName === "sam")!;
     expect(linked.staffMemberId).toBe(sam.id);
     await deleteShift(db, owner, linked.id);
-    expect(await copyPreviousWeek(db, owner, week)).toBe(2);
+    expect(await copyPreviousWeek(db, owner, week)).toEqual({ shifts: 2, noLogin: [] });
     const shifts = await shiftsForWeek(db, owner, week);
     expect(shifts.map((s) => s.shiftDate)).toEqual([week, addDays(week, 2)]);
     await expectAppError(copyPreviousWeek(db, owner, week), "conflict");

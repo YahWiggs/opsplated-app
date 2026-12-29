@@ -9,7 +9,7 @@ import { addDays } from "@/domain/sales/sales";
 import { audit, can, canAny, LocationContext, requirePermission, resolveLocationAccess } from "../access";
 import { AppError } from "../errors";
 import { knownStaffNames, locationToday, optText, owned, parse, rosterId } from "./ops";
-import { canSeeSchedule, getScheduleSettings, shiftsBetween, touchWeek } from "./schedule";
+import { canSeeSchedule, getScheduleSettings, requireSchedulable, shiftsBetween, touchWeek } from "./schedule";
 
 /**
  * Shift swaps. Someone gives a shift to a teammate, trades it for one of theirs, offers it up as an
@@ -21,7 +21,7 @@ import { canSeeSchedule, getScheduleSettings, shiftsBetween, touchWeek } from ".
  * someone else sent it), when it leaves the shift with nobody on it, or when it would cause a problem
  * such as overtime or a double booking. A manager's own changes apply right away.
  *
- * Logins and the roster are matched by name, as everywhere else in the schedule.
+ * A login is whoever a manager matched it to on the employee page. Without a match, names are compared.
  */
 
 type Request = typeof employeeRequests.$inferSelect;
@@ -33,26 +33,41 @@ export type SwapOutcome = { state: "done" } | { state: "asked"; cover: string; t
 const manages = (ctx: LocationContext) => can(ctx, "ops:manage");
 export const isPickUp = (r: Pick<Request, "kind" | "coverName" | "employeeName">) => r.kind === "shift_swap" && sameName(r.coverName, r.employeeName);
 
-async function userName(db: DbOrTx, id: string | null) {
-  if (!id) return null;
-  const [u] = await db.select({ name: user.name }).from(user).where(eq(user.id, id));
-  return u?.name ?? null;
+/**
+ * Who each login is on the schedule: the employee a manager matched it to on the employee page,
+ * else the login's own name. Blank when that name belongs to an employee matched to another login,
+ * so nobody is taken for a teammate with the same name.
+ */
+async function onSchedule(db: DbOrTx, ctx: LocationContext, people: { id: string; name: string }[]): Promise<Map<string, string>> {
+  const roster = await db.select({ name: staffMembers.name, userId: staffMembers.userId }).from(staffMembers).where(and(eq(staffMembers.locationId, ctx.locationId), isNotNull(staffMembers.userId)));
+  return new Map(people.map((p) => [p.id, roster.find((r) => r.userId === p.id)?.name ?? (roster.some((r) => sameName(r.name, p.name)) ? "" : p.name)]));
+}
+
+/** The name the schedule knows a login by, or blank. */
+export async function scheduleName(db: DbOrTx, ctx: LocationContext, id: string | null = ctx.userId): Promise<string> {
+  if (!id) return "";
+  const found = await db.select({ id: user.id, name: user.name }).from(user).where(eq(user.id, id));
+  return (await onSchedule(db, ctx, found)).get(id) ?? "";
 }
 
 /** Names of the logins that sent these requests, by id. */
-export async function userNames(db: DbOrTx, ids: (string | null)[]): Promise<Map<string, string>> {
+export async function senderNames(db: DbOrTx, ctx: LocationContext, ids: (string | null)[]): Promise<Map<string, string>> {
   const list = [...new Set(ids.filter((x): x is string => !!x))];
   if (!list.length) return new Map();
-  return new Map((await db.select({ id: user.id, name: user.name }).from(user).where(inArray(user.id, list))).map((u) => [u.id, u.name]));
+  const found = await db.select({ id: user.id, name: user.name }).from(user).where(inArray(user.id, list));
+  const names = await onSchedule(db, ctx, found);
+  return new Map(found.map((u) => [u.id, names.get(u.id) || u.name]));
 }
 
-/** Everyone with a login at this location. */
+/** Everyone with a login at this location, by the name the schedule knows them by. */
 async function logins(db: DbOrTx, ctx: LocationContext) {
-  return db
+  const found = await db
     .selectDistinct({ id: user.id, name: user.name })
     .from(memberships)
     .innerJoin(user, eq(user.id, memberships.userId))
     .where(and(eq(memberships.organizationId, ctx.organizationId), or(eq(memberships.locationId, ctx.locationId), isNull(memberships.locationId))));
+  const names = await onSchedule(db, ctx, found);
+  return found.map((l) => ({ id: l.id, name: names.get(l.id)! })).filter((l) => l.name);
 }
 
 /** Whether someone by this name can sign in and answer a swap. */
@@ -89,7 +104,7 @@ export async function upcomingShifts(db: DbOrTx, ctx: LocationContext, days = 60
   const { today } = await locationToday(db, ctx);
   const shifts = await onlyPosted(db, ctx, await shiftsBetween(db, ctx, today, addDays(today, days)));
   if (canSeeSchedule(ctx)) return shifts;
-  const me = await userName(db, ctx.userId);
+  const me = await scheduleName(db, ctx);
   return shifts.filter((s) => !s.employeeName || sameName(s.employeeName, me));
 }
 
@@ -168,6 +183,7 @@ async function apply(tx: DbOrTx, ctx: LocationContext, r: Request, response: str
   const stale = staleReason(r, r.shiftId ? shifts.get(r.shiftId) : undefined, r.tradeShiftId ? shifts.get(r.tradeShiftId) : undefined);
   if (stale === "gone") throw new AppError("invalid_state", "That shift was deleted. This request can't go ahead.");
   if (stale === "moved") throw new AppError("invalid_state", "That shift has gone to someone else since this was sent. This request can't go ahead.");
+  await requireSchedulable(tx, ctx, ...movesOf(r).map((m) => m.to));
   for (const m of movesOf(r)) {
     await tx
       .update(scheduleShifts)
@@ -202,7 +218,7 @@ async function advance(tx: DbOrTx, ctx: LocationContext, r: Request): Promise<Sw
   const reasons: string[] = [];
   if (!r.coverName) reasons.push("nobody is covering it yet");
   else if (!isPickUp(r) && r.coverStatus !== "yes") reasons.push(`${r.coverName} can't confirm it in the app`);
-  if (!sameName(await userName(tx, r.submittedBy), r.employeeName)) reasons.push(`it wasn't sent from ${r.employeeName}'s login`);
+  if (!sameName(await scheduleName(tx, ctx, r.submittedBy), r.employeeName)) reasons.push(`it wasn't sent from ${r.employeeName}'s login`);
   reasons.push(...(await problemsFor(tx, ctx, r)));
   if (reasons.length) return { state: "manager", reasons };
   await apply(tx, ctx, r, null);
@@ -255,6 +271,7 @@ export async function requestSwap(db: DbOrTx, ctx: LocationContext, input: { emp
       if (trade.id === shift.id || !sameName(trade.employeeName, coverName)) throw new AppError("bad_request", `${coverName} isn't on that shift.`);
     }
     await requireNotStarted(tx, ctx, trade ? [shift, trade] : [shift]);
+    await requireSchedulable(tx, ctx, coverName, trade && employeeName);
 
     const ids = trade ? [shift.id, trade.id] : [shift.id];
     const waiting = await tx
@@ -266,7 +283,7 @@ export async function requestSwap(db: DbOrTx, ctx: LocationContext, input: { emp
       if (!manages(ctx)) throw new AppError("duplicate", "There's already a request waiting for that shift. Withdraw it first to change it.");
     }
 
-    const me = await userName(tx, ctx.userId);
+    const me = await scheduleName(tx, ctx);
     const coverStatus = !coverName || pickUp || manages(ctx) ? null : sameName(me, coverName) ? "yes" : (await canAnswer(tx, ctx, coverName)) ? "asked" : null;
     const [r] = await tx
       .insert(employeeRequests)
@@ -313,7 +330,7 @@ export async function answerSwap(db: DbOrTx, ctx: LocationContext, id: string, y
   requirePermission(ctx, "kitchen:requests");
   return db.transaction(async (tx) => {
     const row = await lockPending(tx, ctx, id);
-    if (row.kind !== "shift_swap" || !row.coverStatus || !sameName(await userName(tx, ctx.userId), row.coverName)) throw new AppError("forbidden", "Only the person asked can answer this.");
+    if (row.kind !== "shift_swap" || !row.coverStatus || !sameName(await scheduleName(tx, ctx), row.coverName)) throw new AppError("forbidden", "Only the person asked can answer this.");
     if (!yes) {
       await tx
         .update(employeeRequests)
@@ -348,7 +365,7 @@ export async function decideRequest(db: DbOrTx, ctx: LocationContext, id: string
 /** Requests waiting on this login: teammates asking them to cover, plus everything a manager has to answer. */
 export async function requestsWaiting(db: DbOrTx, ctx: LocationContext): Promise<{ asked: number; toApprove: number }> {
   if (!canAny(ctx, "kitchen:requests", "ops:manage")) return { asked: 0, toApprove: 0 };
-  const me = await userName(db, ctx.userId);
+  const me = await scheduleName(db, ctx);
   const rows = await db
     .select({ coverName: employeeRequests.coverName, coverStatus: employeeRequests.coverStatus })
     .from(employeeRequests)

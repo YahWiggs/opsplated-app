@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import { can } from "@/server/access";
 import { getStaffingNeeds, pastWeeks } from "@/server/services/autofill";
 import { locationToday } from "@/server/services/ops";
-import { canSeeSchedule, scheduleWeekData } from "@/server/services/schedule";
-import { isPickUp, requestsWaiting } from "@/server/services/shiftSwaps";
+import { canSeeSchedule, schedulable, scheduleWeekData } from "@/server/services/schedule";
+import { isPickUp, requestsWaiting, scheduleName } from "@/server/services/shiftSwaps";
 import { requireLocationCtx } from "@/server/session";
 import { redirect } from "next/navigation";
 import { dayOfWeek, startOfWeek } from "@/domain/calendar";
@@ -22,7 +22,7 @@ const n2 = (d: { toFixed: (n: number) => string } | null) => (d === null ? null 
 export default async function SchedulePage({ params, searchParams }: PageProps<"/l/[locationId]/schedule">) {
   const { locationId } = await params;
   const sp = await searchParams;
-  const { ctx, db, user } = await requireLocationCtx(locationId, ["kitchen:schedule", "kitchen:requests", "ops:manage"]);
+  const { ctx, db } = await requireLocationCtx(locationId, ["kitchen:schedule", "kitchen:requests", "ops:manage"]);
   if (!canSeeSchedule(ctx)) redirect(`/l/${locationId}/schedule/requests`);
   const { loc, today, weekStart: thisWeek } = await locationToday(db, ctx);
   const weekStart = typeof sp.week === "string" && /^\d{4}-\d{2}-\d{2}$/.test(sp.week) ? startOfWeek(sp.week, loc.weekStart) : thisWeek;
@@ -53,6 +53,7 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
     if (s.employeeName && !names.some((x) => sameName(x.name, s.employeeName))) names.push({ name: s.employeeName, position: s.position, onRoster: false });
   }
 
+  const ok = await schedulable(db, ctx);
   const people: BoardPerson[] = names.map(({ name, position, onRoster }) => {
     const w = byPerson.get(name.toLowerCase());
     const r = roster.find((x) => sameName(x.name, name));
@@ -71,6 +72,8 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
       position,
       color: colorOf(position),
       onRoster,
+      noLogin: manage && !ok(name),
+      href: manage && r ? `/l/${locationId}/schedule/employees/${r.id}` : null,
       hours: n2(w?.hours ?? D(0))!,
       overtime: n2(w?.overtimeHours ?? D(0))!,
       cost: showPay ? n2(w ? w.cost : D(0)) : null,
@@ -164,8 +167,9 @@ export default async function SchedulePage({ params, searchParams }: PageProps<"
     changedSincePublish: data.changedSincePublish,
     visible: data.visible,
     weekNote: data.week?.note ?? null,
-    myName: roster.find((r) => sameName(r.name, user.name))?.name ?? user.name,
+    myName: await scheduleName(db, ctx),
     rosterNames: roster.map((r) => r.name),
+    canSchedule: roster.map((r) => r.name).filter(ok),
     autoFill: manage && dates[6] >= today ? { hasNeeds: (await getStaffingNeeds(db, ctx)).some((n) => n.counts.some((c) => c > 0)), weeks: await pastWeeks(db, ctx, weekStart) } : null,
   };
   return <WeekBoard data={board} />;
