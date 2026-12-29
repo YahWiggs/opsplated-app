@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useState } from "react";
 import type { ScheduleResult } from "../actions";
 import { ActionForm } from "../../kitchen/ui";
@@ -11,11 +12,18 @@ interface Values {
   dayStart: string;
   dayEnd: string;
   swapNeedsApproval: boolean;
+  requireLogin: boolean;
 }
 
 const PALETTE = ["#2f6fd6", "#d9822b", "#2f9e5b", "#8a5cd6", "#5b7083", "#c23b6b", "#16233f", "#0f8b8d", "#b8860b"];
 
-export function SettingsForm({ action, values }: { action: (p: ScheduleResult, f: FormData) => Promise<ScheduleResult>; values: Values }) {
+export function SettingsForm({ action, values, noLogin, employeesHref }: {
+  action: (p: ScheduleResult, f: FormData) => Promise<ScheduleResult>;
+  values: Values;
+  /** Active employees who aren't linked to a login. */
+  noLogin: string[];
+  employeesHref: string;
+}) {
   const [positions, setPositions] = useState(values.positions);
   const [presets, setPresets] = useState(values.presets.map((p) => ({ ...p, breakMinutes: String(p.breakMinutes), position: p.position ?? "" })));
   return (
@@ -70,6 +78,14 @@ export function SettingsForm({ action, values }: { action: (p: ScheduleResult, f
         <label className="field">Day view starts<input type="time" name="dayStart" defaultValue={values.dayStart} /></label>
         <label className="field">Day view ends<input type="time" name="dayEnd" defaultValue={values.dayEnd} /></label>
       </div>
+
+      <h2>Who can be scheduled</h2>
+      <div className="stack" style={{ gap: 8 }} role="radiogroup" aria-label="Who can be scheduled">
+        <label className="check"><input type="radio" name="requireLogin" value="yes" defaultChecked={values.requireLogin} /> Only employees linked to a team login</label>
+        <label className="check"><input type="radio" name="requireLogin" value="no" defaultChecked={!values.requireLogin} /> Anyone</label>
+      </div>
+      <p className="small muted">Shifts already on the schedule stay where they are.</p>
+      {noLogin.length > 0 && <p className="small">Not linked to a login: {noLogin.join(", ")}. <Link href={employeesHref}>Link them on Employees</Link></p>}
 
       <h2>Shift swaps</h2>
       <div className="stack" style={{ gap: 8 }} role="radiogroup" aria-label="Who approves shift swaps">

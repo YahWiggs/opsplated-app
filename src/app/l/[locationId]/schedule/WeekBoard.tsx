@@ -101,7 +101,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
     act(() => moveShiftAction(d.locationId, id, name, date, copy));
   };
 
-  const cell = (name: string | null, date: string, positionHint: string | null, status?: BoardData["people"][number]["dayStatus"][string]) => {
+  const cell = (name: string | null, date: string, positionHint: string | null, status?: BoardData["people"][number]["dayStatus"][string], noLogin = false) => {
     const key = `${name ?? "~open"}|${date}`;
     const list = shiftsFor(name, date);
     const day = d.days.find((x) => x.date === date)!;
@@ -145,7 +145,7 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
             )}
           </button>
         ))}
-        {d.manage && (
+        {d.manage && !noLogin && (
           <button type="button" className="badd no-print" onClick={() => newShift(name ?? "", date, positionHint)} aria-label={`Add shift for ${name ?? "open shift"} on ${day.dow} ${day.label}`}>
             +
           </button>
@@ -347,8 +347,9 @@ export function WeekBoard({ data: d }: { data: BoardData }) {
                         <span className="pdot" style={{ background: p.color }} aria-hidden />
                         <strong>{p.name}</strong>
                         <div className="small muted">{p.position ?? (p.onRoster ? "" : "not on roster")}</div>
+                        {p.noLogin && <Link className="small no-print tone-warn" href={p.href ? `${p.href}#checklists` : `/l/${d.locationId}/schedule/employees`} title="This store only schedules people linked to a team login">Not linked to a login. Link one</Link>}
                       </td>
-                      {d.days.map((day) => cell(p.name, day.date, p.position, p.dayStatus[day.date]))}
+                      {d.days.map((day) => cell(p.name, day.date, p.position, p.dayStatus[day.date], p.noLogin))}
                       <td className="bweek">
                         <b className={over ? "tone-bad" : under ? "tone-warn" : undefined}>{hrs(p.hours)} h</b>
                         {(p.minHours !== null || p.maxHours !== null) && <div className="small muted no-print" title="Hours they want">want {p.minHours ?? 0}–{p.maxHours ?? "∞"}</div>}
@@ -512,7 +513,7 @@ function ShiftModal({ draft, data, pending, onClose, onSave, onDelete }: { draft
           <label className="field">Employee
             <input list="board-names" value={v.employeeName} onChange={set("employeeName")} placeholder="Blank = open shift" autoComplete="off" />
           </label>
-          <datalist id="board-names">{data.rosterNames.map((n) => <option key={n} value={n} />)}</datalist>
+          <datalist id="board-names">{data.canSchedule.map((n) => <option key={n} value={n} />)}</datalist>
           <label className="field">Day
             <select value={v.shiftDate} onChange={set("shiftDate")}>
               {data.days.map((x) => <option key={x.date} value={x.date}>{x.dow} {x.label}</option>)}
@@ -532,6 +533,9 @@ function ShiftModal({ draft, data, pending, onClose, onSave, onDelete }: { draft
         <label className="field">Shift note <span className="muted small">(shows on the shift for everyone)</span>
           <input value={v.notes} onChange={set("notes")} maxLength={300} placeholder="Training on register, cover catering at 11, close drive-thru…" />
         </label>
+        {person?.noLogin && person.name.toLowerCase() !== draft.employeeName.toLowerCase() && (
+          <p className="notice warn">{person.name} isn&apos;t linked to a team login, so they can&apos;t be scheduled. <Link href={person.href ? `${person.href}#checklists` : `/l/${data.locationId}/schedule/employees`}>Link their login</Link></p>
+        )}
         {status && <p className={`notice ${status.kind === "off" || status.kind === "unavailable" ? "bad" : "warn"}`}>{v.employeeName}: {status.text} that day.</p>}
         {existing && existing.warnings.length > 0 && (
           <div className="notice warn">

@@ -59,11 +59,11 @@ export function AssignChecklists({
 
   return (
     <section className="stack" id="checklists">
-      <h2>Cleaning and stocking checklists{place ? ` at ${place}` : ""}</h2>
+      <h2>{pickLogin ? "Login and checklists" : "Cleaning and stocking checklists"}{place ? ` at ${place}` : ""}</h2>
       {pickLogin && logins.length === 0 ? (
-        <div className="card muted">There&apos;s no login to assign checklists to. Add this person&apos;s login on the {team} first.</div>
+        <div className="card muted">There&apos;s no login to pick yet. Add this person&apos;s login on the {team} first.</div>
       ) : (
-        <ActionForm action={action} submitLabel="Save checklists">
+        <ActionForm action={action} submitLabel={pickLogin ? "Save login and checklists" : "Save checklists"}>
           {pickLogin && (
             <label className="field" style={{ maxWidth: 420 }}>
               Their login
@@ -73,8 +73,8 @@ export function AssignChecklists({
               </select>
             </label>
           )}
-          {pickLogin && !login && <p className="small muted">Checklists show up when someone signs in, so pick their login. If they don&apos;t have one, add it on the {team}.</p>}
-          {suggested && userId === selected && <p className="small muted">We matched this login by name or email. Check it&apos;s the right person before you save.</p>}
+          {pickLogin && !login && <p className="small muted">Pick their login so they see their own shifts, can swap them, and get their checklists. The names don&apos;t have to match. If they don&apos;t have one, add it on the {team}.</p>}
+          {suggested && userId === selected && <p className="small muted">This is our guess from their name or email. Check it&apos;s the right person, then save.</p>}
           {login && (
             <>
               <label className="check">

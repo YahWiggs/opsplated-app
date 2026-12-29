@@ -105,20 +105,42 @@ async function clearAssignments(db: DbOrTx, ctx: LocationContext, userId: string
 
 /**
  * The logins an employee on the schedule could be, and which one is theirs. Until a manager saves
- * a match, one with the same email or name is suggested. Logins matched to someone else are left out.
+ * a match, one with the same email or name is suggested, or the same first name when only one login
+ * and one employee have it. Logins matched to someone else are left out.
  */
-export async function employeeLogins(db: DbOrTx, ctx: LocationContext, staff: { id: string; name: string; email: string | null; userId: string | null }) {
-  const taken = await db
-    .select({ id: staffMembers.id, userId: staffMembers.userId })
+export async function employeeLogins(db: DbOrTx, ctx: LocationContext, staff: StaffLogin) {
+  return (await rosterLogins(db, ctx))(staff);
+}
+
+type StaffLogin = { id: string; name: string; email: string | null; userId: string | null };
+
+/** The same for a whole roster: loads the logins once and answers per employee. */
+export async function rosterLogins(db: DbOrTx, ctx: LocationContext) {
+  const roster = await db
+    .select({ id: staffMembers.id, name: staffMembers.name, userId: staffMembers.userId, active: staffMembers.active })
     .from(staffMembers)
     .where(eq(staffMembers.locationId, ctx.locationId));
-  const logins = (await checklistLogins(db, ctx)).filter((l) => !taken.some((t) => t.userId === l.userId && t.id !== staff.id));
-  const linked = logins.find((l) => l.userId === staff.userId);
-  if (linked) return { logins, selected: linked.userId, suggested: false };
-  const email = staff.email?.trim().toLowerCase();
-  const byEmail = email ? logins.filter((l) => l.email.toLowerCase() === email) : [];
-  const matches = byEmail.length ? byEmail : logins.filter((l) => sameName(l.name, staff.name));
-  return matches.length === 1 ? { logins, selected: matches[0].userId, suggested: true } : { logins, selected: null, suggested: false };
+  const all = await checklistLogins(db, ctx);
+  const first = (name: string) => name.trim().split(/\s+/)[0];
+  return (staff: StaffLogin) => {
+    const others = roster.filter((t) => t.id !== staff.id);
+    const logins = all.filter((l) => !others.some((t) => t.userId === l.userId));
+    const linked = logins.find((l) => l.userId === staff.userId);
+    if (linked) return { logins, selected: linked.userId, suggested: false };
+    const email = staff.email?.trim().toLowerCase();
+    const byEmail = email ? logins.filter((l) => l.email.toLowerCase() === email) : [];
+    const byName = logins.filter((l) => sameName(l.name, staff.name));
+    const onlyOne = !others.some((t) => t.active && sameName(first(t.name), first(staff.name)));
+    const byFirst = onlyOne ? logins.filter((l) => sameName(first(l.name), first(staff.name))) : [];
+    const matches = byEmail.length ? byEmail : byName.length ? byName : byFirst;
+    return matches.length === 1 ? { logins, selected: matches[0].userId, suggested: true } : { logins, selected: null, suggested: false };
+  };
+}
+
+/** Match an employee to their login and leave that login's checklists as they are. */
+export async function linkEmployeeLogin(db: DbOrTx, ctx: LocationContext, staffId: string, userId: string) {
+  const assigned = await assignedChecklistIds(db, ctx, userId);
+  return (await assignEmployeeChecklists(db, ctx, staffId, userId, [...(assigned ?? [])]))!;
 }
 
 /**

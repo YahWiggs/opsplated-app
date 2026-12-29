@@ -1,10 +1,11 @@
-import { and, asc, between, eq, gte, lte, inArray, or, sql } from "drizzle-orm";
+import { and, asc, between, eq, gte, isNull, lte, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DbOrTx } from "@/db/client";
 import {
   DAY_NOTE_KINDS,
   employeeRequests,
   locations,
+  memberships,
   scheduleDayNotes,
   scheduleSettings,
   scheduleShifts,
@@ -18,7 +19,7 @@ import {
 } from "@/db/schema";
 import { startOfWeek } from "@/domain/calendar";
 import { parseAmount } from "@/domain/money";
-import { DEFAULT_POSITIONS, DEFAULT_PRESETS, overtimeRateFor, weeklySalary } from "@/domain/schedule";
+import { DEFAULT_POSITIONS, DEFAULT_PRESETS, overtimeRateFor, sameName, weeklySalary } from "@/domain/schedule";
 import { addDays } from "@/domain/sales/sales";
 import { audit, can, canAny, LocationContext, requireAnyPermission, requirePermission } from "../access";
 import { AppError } from "../errors";
@@ -55,6 +56,8 @@ export async function getScheduleSettings(db: DbOrTx, ctx: LocationContext) {
     dayEnd: row?.dayEnd ?? "23:00",
     /** Whether a manager approves shift swaps and open-shift pick-ups. */
     swapNeedsApproval: row?.swapNeedsApproval ?? true,
+    /** Whether shifts only go to employees matched to a team login. */
+    requireLogin: row?.requireLogin ?? false,
   };
 }
 
@@ -63,7 +66,7 @@ const HEX = /^#[0-9a-f]{6}$/i;
 export async function saveScheduleSettings(
   db: DbOrTx,
   ctx: LocationContext,
-  input: { positions: SchedulePosition[]; presets: { label: string; start: string; end: string; breakMinutes: string | number; position: string }[]; laborTargetPct: string; overtimeAfter: string; dayStart: string; dayEnd: string; swapNeedsApproval?: boolean },
+  input: { positions: SchedulePosition[]; presets: { label: string; start: string; end: string; breakMinutes: string | number; position: string }[]; laborTargetPct: string; overtimeAfter: string; dayStart: string; dayEnd: string; swapNeedsApproval?: boolean; requireLogin?: boolean },
 ) {
   requirePermission(ctx, "ops:manage");
   const positions = input.positions
@@ -93,6 +96,7 @@ export async function saveScheduleSettings(
     dayStart: parse(TIME, input.dayStart),
     dayEnd: parse(TIME, input.dayEnd),
     ...(input.swapNeedsApproval === undefined ? {} : { swapNeedsApproval: input.swapNeedsApproval }),
+    ...(input.requireLogin === undefined ? {} : { requireLogin: input.requireLogin }),
   };
   await db
     .insert(scheduleSettings)
@@ -258,6 +262,33 @@ export async function setRosterActive(db: DbOrTx, ctx: LocationContext, id: stri
 }
 
 // ---------------------------------------------------------------------------
+// Only scheduling people with a login
+// ---------------------------------------------------------------------------
+
+/** Active employees matched to a login that can still open this location, by roster name. */
+export async function linkedNames(db: DbOrTx, ctx: LocationContext): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ name: staffMembers.name })
+    .from(staffMembers)
+    .innerJoin(memberships, and(eq(memberships.userId, staffMembers.userId), eq(memberships.organizationId, ctx.organizationId), or(eq(memberships.locationId, ctx.locationId), isNull(memberships.locationId))))
+    .where(and(eq(staffMembers.locationId, ctx.locationId), eq(staffMembers.active, true)));
+  return rows.map((r) => r.name);
+}
+
+/** Tells whether a name can be given a shift. Always yes unless the store only schedules people with a login. */
+export async function schedulable(db: DbOrTx, ctx: LocationContext): Promise<(name: string | null) => boolean> {
+  if (!(await getScheduleSettings(db, ctx)).requireLogin) return () => true;
+  const linked = await linkedNames(db, ctx);
+  return (name) => !name || linked.some((n) => sameName(n, name));
+}
+
+export async function requireSchedulable(db: DbOrTx, ctx: LocationContext, ...names: (string | null)[]) {
+  const ok = await schedulable(db, ctx);
+  const blocked = names.find((n) => !ok(n));
+  if (blocked) throw new AppError("invalid_state", `${blocked} isn't linked to a team login, so they can't be scheduled. ${canWriteSchedule(ctx) ? "Link them" : "A manager can link them"} on Schedule > Employees.`);
+}
+
+// ---------------------------------------------------------------------------
 // Weeks and shifts
 // ---------------------------------------------------------------------------
 
@@ -338,9 +369,12 @@ export async function saveScheduleShift(db: DbOrTx, ctx: LocationContext, id: st
   let shiftId = id;
   if (id) {
     const prev = await owned(db, scheduleShifts, id, ctx, "Shift");
+    // Someone already on a shift can stay on it.
+    if (!sameName(prev.employeeName, v.employeeName)) await requireSchedulable(db, ctx, v.employeeName);
     await db.update(scheduleShifts).set({ ...v, staffMemberId, autoFilled: false, updatedAt: new Date() }).where(eq(scheduleShifts.id, id));
     if (prev.shiftDate !== v.shiftDate) await touchWeek(db, ctx, prev.shiftDate);
   } else {
+    await requireSchedulable(db, ctx, v.employeeName);
     const [row] = await db
       .insert(scheduleShifts)
       .values({ ...v, staffMemberId, organizationId: ctx.organizationId, locationId: ctx.locationId, createdBy: ctx.userId })
@@ -357,6 +391,7 @@ export async function moveScheduleShift(db: DbOrTx, ctx: LocationContext, id: st
   const s = await owned(db, scheduleShifts, id, ctx, "Shift");
   const shiftDate = parse(DATE, to.shiftDate);
   const employeeName = to.employeeName?.trim() || null;
+  if (copy || !sameName(s.employeeName, employeeName)) await requireSchedulable(db, ctx, employeeName);
   const staffMemberId = employeeName ? await rosterId(db, ctx, employeeName) : null;
   if (copy) {
     await db.insert(scheduleShifts).values({
@@ -386,7 +421,10 @@ export async function deleteScheduleShift(db: DbOrTx, ctx: LocationContext, id: 
   await touchWeek(db, ctx, s.shiftDate);
 }
 
-/** Copy last week's shifts into this week. Refuses when this week already has shifts. */
+/**
+ * Copy last week's shifts into this week. Refuses when this week already has shifts. Shifts of people
+ * who can't be scheduled without a login come over as open shifts, and their names are returned.
+ */
 export async function copyWeek(db: DbOrTx, ctx: LocationContext, weekStart: string, fromWeek = addDays(weekStart, -7)) {
   requirePermission(ctx, "ops:manage");
   parse(DATE, weekStart);
@@ -396,12 +434,13 @@ export async function copyWeek(db: DbOrTx, ctx: LocationContext, weekStart: stri
   const prev = await shiftsBetween(db, ctx, fromWeek, addDays(fromWeek, 6));
   if (prev.length === 0) throw new AppError("bad_request", "That week has no shifts to copy.");
   const offset = Math.round((Date.parse(weekStart) - Date.parse(fromWeek)) / 86_400_000);
+  const ok = await schedulable(db, ctx);
   await db.insert(scheduleShifts).values(
     prev.map((s) => ({
       organizationId: ctx.organizationId,
       locationId: ctx.locationId,
-      employeeName: s.employeeName,
-      staffMemberId: s.staffMemberId,
+      employeeName: ok(s.employeeName) ? s.employeeName : null,
+      staffMemberId: ok(s.employeeName) ? s.staffMemberId : null,
       position: s.position,
       shiftDate: addDays(s.shiftDate, offset),
       startTime: s.startTime,
@@ -412,7 +451,7 @@ export async function copyWeek(db: DbOrTx, ctx: LocationContext, weekStart: stri
     })),
   );
   await touchWeek(db, ctx, weekStart);
-  return prev.length;
+  return { shifts: prev.length, noLogin: [...new Set(prev.flatMap((s) => (ok(s.employeeName) ? [] : [s.employeeName!])))] };
 }
 
 export async function clearWeek(db: DbOrTx, ctx: LocationContext, weekStart: string) {

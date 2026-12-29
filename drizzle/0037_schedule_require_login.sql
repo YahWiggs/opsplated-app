@@ -1,0 +1,1 @@
+ALTER TABLE "schedule_settings" ADD COLUMN "require_login" boolean DEFAULT false NOT NULL;

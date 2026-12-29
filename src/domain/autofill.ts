@@ -33,6 +33,8 @@ export interface Slot {
 
 export interface AutoFillStaff extends StaffLike {
   jobTitle: string | null;
+  /** The store only schedules people with a login, and this person has none. */
+  noLogin?: boolean;
 }
 
 export interface AutoFillContext {
@@ -173,6 +175,7 @@ const WHY = {
   hours: "Would go over their hours",
   days: "At their most days",
   hired: "Not started yet",
+  noLogin: "Not linked to a login",
   gone: "Not on the roster now",
 };
 
@@ -200,6 +203,7 @@ export function autoFill(slots: Slot[], ctx: AutoFillContext): FilledSlot[] {
   // What never changes while filling: time off, availability, hire date.
   const fixedBlock = (p: Person, i: number): string | null => {
     const s = slots[i];
+    if (p.staff.noLogin) return WHY.noLogin;
     if (p.staff.hireDate && p.staff.hireDate > s.date) return WHY.hired;
     const off = ctx.timeOff.filter((t) => (t.status === "approved" || t.status === "pending") && sameName(t.employeeName, p.staff.name) && timeOffHits(t, s.date, s));
     if (off.length) return off.some((t) => t.status === "approved") ? WHY.off : WHY.asked;

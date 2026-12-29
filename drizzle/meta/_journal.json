@@ -246,6 +246,13 @@
       "when": 1798516771108,
       "tag": "0036_prep_cushion_extras",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1798522750942,
+      "tag": "0037_schedule_require_login",
+      "breakpoints": true
     }
   ]
 }

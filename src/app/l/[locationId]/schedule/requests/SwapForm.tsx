@@ -14,10 +14,12 @@ export interface SwapShift {
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-export function SwapForm({ action, shifts, team, me, manage, needsApproval, initialShift }: {
+export function SwapForm({ action, shifts, team, covers, me, manage, needsApproval, initialShift }: {
   action: (p: ScheduleResult, f: FormData) => Promise<ScheduleResult>;
   shifts: SwapShift[];
   team: string[];
+  /** Who can be given a shift. */
+  covers: string[];
   /** The signed-in person's roster name, or "" when their login isn't on the schedule. */
   me: string;
   manage: boolean;
@@ -33,7 +35,7 @@ export function SwapForm({ action, shifts, team, me, manage, needsApproval, init
   const fixed = !manage && me !== "";
   const mine = shifts.filter((s) => same(s.employeeName, name));
   const shift = mine.find((s) => s.id === shiftId);
-  const others = team.filter((n) => !same(n, name));
+  const others = covers.filter((n) => !same(n, name));
   const theirs = shifts.filter((s) => cover && same(s.employeeName, cover));
   const trade = theirs.find((s) => s.id === tradeId);
   const working = (n: string) => {
