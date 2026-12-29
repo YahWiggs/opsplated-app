@@ -43,6 +43,7 @@ export default async function Checklists({ params, searchParams }: PageProps<"/l
   const mineOnly = view === "do" && assigned !== null && !showAll;
   const lists = mineOnly ? everyList.filter((l) => assigned.has(l.list.id)) : everyList;
   const time = (d: Date) => d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: loc.timezone });
+  const doneTime = (l: (typeof lists)[number], d: Date) => (l.list.shift === "weekly" ? `${d.toLocaleDateString("en-US", { weekday: "short", timeZone: loc.timezone })} ${time(d)}` : time(d));
   const base = `/l/${locationId}/kitchen`;
   const editable = logger && date === today;
   const href = (o: Record<string, string>) => {
@@ -53,7 +54,7 @@ export default async function Checklists({ params, searchParams }: PageProps<"/l
     return `?${q.toString()}`;
   };
   const shown = mineOnly ? lists : lists.filter((l) => (shift === "all" || l.list.shift === shift || (!l.list.shift && shift !== "weekly")) && (pos === "all" || !l.list.position || l.list.position === pos));
-  const meta = (l: (typeof lists)[number]["list"]) => [shiftLabel(l.shift), positionLabel(l.position), l.dueTime ? `due ${clockLabel(l.dueTime)}` : ""].filter(Boolean).join(" · ");
+  const meta = (l: (typeof lists)[number]["list"]) => [l.shift === "weekly" ? "Weekly, check-offs stay all week" : shiftLabel(l.shift), positionLabel(l.position), l.dueTime ? `due ${clockLabel(l.dueTime)}` : ""].filter(Boolean).join(" · ");
   const totalTasks = lists.reduce((t, l) => t + l.tasks.length, 0);
   const totalDone = lists.reduce((t, l) => t + l.doneCount, 0);
   const byPerson = new Map<string, number>();
@@ -131,7 +132,7 @@ export default async function Checklists({ params, searchParams }: PageProps<"/l
                 name={l.list.name}
                 meta={meta(l.list)}
                 canEdit={editable}
-                tasks={l.tasks.map((t) => ({ id: t.task.id, section: t.task.section, title: t.task.title, done: t.done ? { initials: t.done.initials, time: time(t.done.doneAt) } : null }))}
+                tasks={l.tasks.map((t) => ({ id: t.task.id, section: t.task.section, title: t.task.title, done: t.done ? { initials: t.done.initials, time: doneTime(l, t.done.doneAt) } : null }))}
                 toggles={Object.fromEntries(l.tasks.map((t) => [t.task.id, setTaskDoneAction.bind(null, locationId, t.task.id)]))}
               />
             ))}

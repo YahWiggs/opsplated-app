@@ -18,7 +18,7 @@ import {
   tempSignoffs,
   wasteEntries,
 } from "@/db/schema";
-import { localDateTime } from "@/domain/calendar";
+import { localDateTime, startOfWeek } from "@/domain/calendar";
 import { D, sum, ZERO } from "@/domain/money";
 import { POSITIONS, positionLabel, SHIFTS, shiftLabel, STARTER_CHECKLISTS } from "@/domain/checklistTemplates";
 import { clockLabel, forecastSales, KITCHEN_FEATURES, minutes, missedChecks, onRound, orderNeeded, parseCheckpointLine, shiftHours } from "@/domain/ops";
@@ -392,7 +392,10 @@ export async function removeChecklistTask(db: DbOrTx, ctx: LocationContext, task
   await db.update(checklistTasks).set({ active: false }).where(eq(checklistTasks.id, taskId));
 }
 
-/** Every active checklist with its tasks and who finished each one on a date. */
+/** The dates a list's check-offs count for: a weekly list keeps them from the start of the week, the rest start fresh each day. */
+const doneSince = (shift: string | null, date: string, weekStart: number) => (shift === "weekly" ? startOfWeek(date, weekStart) : date);
+
+/** Every active checklist with its tasks and who finished each one on a date (or, for a weekly list, that week so far). */
 export async function checklistDay(db: DbOrTx, ctx: LocationContext, date: string, includeInactive = false) {
   const lists = await db.select().from(checklists).where(eq(checklists.locationId, ctx.locationId)).orderBy(asc(checklists.sortOrder), asc(checklists.name));
   const visible = includeInactive ? lists : lists.filter((l) => l.active);
@@ -402,30 +405,36 @@ export async function checklistDay(db: DbOrTx, ctx: LocationContext, date: strin
     .from(checklistTasks)
     .where(and(eq(checklistTasks.locationId, ctx.locationId), eq(checklistTasks.active, true), inArray(checklistTasks.checklistId, visible.map((l) => l.id))))
     .orderBy(asc(checklistTasks.sortOrder));
+  const { loc } = await locationToday(db, ctx);
   const done = tasks.length
     ? await db
         .select()
         .from(checklistCompletions)
-        .where(and(eq(checklistCompletions.locationId, ctx.locationId), eq(checklistCompletions.businessDate, date), inArray(checklistCompletions.taskId, tasks.map((t) => t.id))))
+        .where(and(eq(checklistCompletions.locationId, ctx.locationId), gte(checklistCompletions.businessDate, startOfWeek(date, loc.weekStart)), lte(checklistCompletions.businessDate, date), inArray(checklistCompletions.taskId, tasks.map((t) => t.id))))
+        .orderBy(asc(checklistCompletions.businessDate))
     : [];
   return visible.map((list) => {
-    const t = tasks.filter((x) => x.checklistId === list.id).map((task) => ({ task, done: done.find((d) => d.taskId === task.id) ?? null }));
+    const since = doneSince(list.shift, date, loc.weekStart);
+    const t = tasks.filter((x) => x.checklistId === list.id).map((task) => ({ task, done: done.find((d) => d.taskId === task.id && d.businessDate >= since) ?? null }));
     return { list, tasks: t, doneCount: t.filter((x) => x.done).length };
   });
 }
 
-/** Tick or untick a task for today. */
+/** Tick or untick a task for today, or for this week on a weekly list. */
 export async function setTaskDone(db: DbOrTx, ctx: LocationContext, taskId: string, done: boolean, initials: string | null) {
   requirePermission(ctx, "kitchen:checklists");
   const task = await owned(db, checklistTasks, taskId, ctx, "Task");
   if ((await onlyAssigned(db, ctx, [{ list: { id: task.checklistId } }])).length === 0) {
     throw new AppError("forbidden", "This checklist isn't assigned to you.");
   }
-  const { today } = await locationToday(db, ctx);
+  const { today, loc } = await locationToday(db, ctx);
+  const [list] = await db.select({ shift: checklists.shift }).from(checklists).where(eq(checklists.id, task.checklistId));
+  const current = and(eq(checklistCompletions.taskId, taskId), gte(checklistCompletions.businessDate, doneSince(list.shift, today, loc.weekStart)), lte(checklistCompletions.businessDate, today));
   if (!done) {
-    await db.delete(checklistCompletions).where(and(eq(checklistCompletions.taskId, taskId), eq(checklistCompletions.businessDate, today)));
+    await db.delete(checklistCompletions).where(current);
     return;
   }
+  if ((await db.select({ id: checklistCompletions.id }).from(checklistCompletions).where(current).limit(1)).length) return;
   await db
     .insert(checklistCompletions)
     .values({ organizationId: ctx.organizationId, locationId: ctx.locationId, taskId, businessDate: today, initials: initialsOf(initials, true, 30), doneBy: ctx.userId })

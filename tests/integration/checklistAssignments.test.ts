@@ -1,7 +1,9 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Db } from "@/db/client";
-import { locations, staffMembers } from "@/db/schema";
+import { checklistCompletions, locations, staffMembers } from "@/db/schema";
+import { startOfWeek } from "@/domain/calendar";
+import { addDays } from "@/domain/sales/sales";
 import { LocationContext, resolveLocationAccess } from "@/server/access";
 import { AppError } from "@/server/errors";
 import { assignChecklists, assignEmployeeChecklists, assignedChecklistIds, assigneesByChecklist, checklistLogins, employeeLogins, onlyAssigned } from "@/server/services/checklistAssignments";
@@ -133,5 +135,27 @@ describe("assigning from the employee page", () => {
     await removeTeamMember(db, owner, sam.userId);
     expect((await staffRow(samStaff)).userId).toBeNull();
     expect(await assignedChecklistIds(db, owner, sam.userId)).toBeNull();
+  });
+});
+
+describe("weekly checklists", () => {
+  it("keeps check-offs until the week ends, while daily lists start fresh", async () => {
+    const weekly = await saveChecklist(db, owner, null, { name: "Weekly: Line", shift: "weekly", active: true, tasks: "Coolers" });
+    const daily = await saveChecklist(db, owner, null, { name: "Any day", active: true, tasks: "Wipe" });
+    const monday = startOfWeek(today, 1);
+    const done = async (id: string, date: string) => (await checklistDay(db, owner, date)).find((l) => l.list.id === id)!.doneCount;
+    const [w, d] = [await firstTask(weekly), await firstTask(daily)];
+    for (const taskId of [w, d]) await db.insert(checklistCompletions).values({ organizationId: owner.organizationId, locationId: owner.locationId, taskId, businessDate: monday, initials: "MO" });
+
+    expect([await done(weekly, monday), await done(weekly, addDays(monday, 6))]).toEqual([1, 1]);
+    expect([await done(weekly, addDays(monday, -1)), await done(weekly, addDays(monday, 7))]).toEqual([0, 0]);
+    expect([await done(daily, monday), await done(daily, addDays(monday, 1))]).toEqual([1, 0]);
+
+    // Checking it again later in the week keeps who did it first, and unchecking clears the week.
+    await setTaskDone(db, owner, w, true, "ZZ");
+    const rows = () => db.select().from(checklistCompletions).where(eq(checklistCompletions.taskId, w));
+    expect((await rows()).map((r) => r.initials)).toEqual(["MO"]);
+    await setTaskDone(db, owner, w, false, null);
+    expect(await rows()).toHaveLength(0);
   });
 });
