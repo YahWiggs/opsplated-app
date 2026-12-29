@@ -12,6 +12,7 @@ import { clockLabel } from "@/domain/ops";
 import { addTasksAction, loadStarterChecklistsAction, removeTaskAction, saveChecklistAction, setTaskDoneAction } from "../extraActions";
 import { ActionButton, Editable, PrintButton } from "../ui";
 import { AddTasksForm, ChecklistCard, ChecklistForm, TaskSetupList, WhoAmI } from "./ChecklistForms";
+import { LiveRefresh } from "./LiveRefresh";
 
 export const metadata: Metadata = { title: "Checklists" };
 
@@ -60,6 +61,7 @@ export default async function Checklists({ params, searchParams }: PageProps<"/l
 
   return (
     <div className="stack">
+      {date === today && view !== "setup" && <LiveRefresh />}
       <p className="small no-print"><Link href={base}>← Kitchen</Link></p>
       <div className="spread">
         <div>
