@@ -3,7 +3,7 @@ import Link from "next/link";
 import { Fragment } from "react";
 import { can } from "@/server/access";
 import { getKitchenSettings, locationToday } from "@/server/services/ops";
-import { getPrepSheet, prepRuleNotes } from "@/server/services/prepSheets";
+import { getPrepSheet, prepExtraNotes, prepRuleNotes } from "@/server/services/prepSheets";
 import { closedReason } from "@/domain/closures";
 import { dayOfWeek } from "@/domain/calendar";
 import { prepDaysFor } from "@/server/services/closures";
@@ -37,7 +37,7 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
   const printView = sp.print === "1";
   const manage = can(ctx, "ops:manage");
   const canPrep = can(ctx, "kitchen:prep");
-  const [found, settings, [forecast], notes] = await Promise.all([getPrepSheet(db, ctx, date), getKitchenSettings(db, ctx), salesForecast(db, ctx, date, 1), prepRuleNotes(db, ctx)]);
+  const [found, settings, [forecast], notes, extras] = await Promise.all([getPrepSheet(db, ctx, date), getKitchenSettings(db, ctx), salesForecast(db, ctx, date, 1), prepRuleNotes(db, ctx), prepExtraNotes(db, ctx, date)]);
   const dow = new Date(`${date}T12:00:00Z`).getUTCDay();
   const day = DAY[dow];
   // A sheet keeps the days it was worked out for; sheets from before closed days existed cover the next day.
@@ -59,7 +59,7 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
       unit: l.unit,
       whole: l.whole,
       need: l.need,
-      basis: [notes.get(l.nodeKey), parts.length ? `Avg use ${parts.join(", ")}` : null].filter(Boolean).join(" · ") || null,
+      basis: [extras.get(l.nodeKey), notes.get(l.nodeKey), parts.length ? `Avg use ${parts.join(", ")}` : null].filter(Boolean).join(" · ") || null,
       onHand: l.onHand,
       toMake: l.toMake,
       made: l.made,
@@ -121,6 +121,7 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
           {found && <Link className="btn small secondary" href={`?date=${date}&print=1`}>Print</Link>}
           {manage && <Link className="btn small secondary" href={`${base}/prep/items`}>Everyday items</Link>}
           {manage && <Link className="btn small secondary" href={`${base}/prep/rules`}>Item rules</Link>}
+          {canPrep && <Link className="btn small secondary" href={`${base}/prep/extras`}>Caterings &amp; extras</Link>}
         </div>
       </div>
 

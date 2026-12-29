@@ -232,6 +232,8 @@ export interface SheetNode {
   whole: boolean;
   /** The store's own rule for this item, if it has one. */
   rule?: SheetRule;
+  /** Extra for this day only, on top of the estimate (a catering), in the count unit. */
+  extra?: Decimal | null;
 }
 
 export interface SheetRule {
@@ -248,6 +250,8 @@ export interface SheetRule {
   /** Never need less than this on a weekday (Mon to Fri) or weekend (Sat, Sun) prep day. */
   min?: Decimal | null;
   minWeekend?: Decimal | null;
+  /** Cushion percent in place of the store's. */
+  cushionPct?: Decimal | null;
 }
 
 /**
@@ -294,12 +298,15 @@ export function buildPrepSheet(nodes: SheetNode[], prepDate: string, usage: Map<
     const t = avg(n.key, todayDates, n.perUnit);
     const m = avg(n.key, tomorrowDates, n.perUnit);
     const sh = onOpenDays(n.rule?.dayShare ? dayOnlyShares(settings, n.rule.dayShare) : shares, days);
-    const raw = (sh.today.gt(0) ? (t ?? ZERO).times(sh.today) : ZERO).plus((m ?? ZERO).times(sh.tomorrow)).times(cushion);
+    const c = n.rule?.cushionPct ? D(100).plus(n.rule.cushionPct).div(100) : cushion;
+    const raw = (sh.today.gt(0) ? (t ?? ZERO).times(sh.today) : ZERO).plus((m ?? ZERO).times(sh.tomorrow)).times(c);
     const rounded = n.whole ? raw.ceil() : raw.times(10).ceil().div(10);
     const min = weekend ? (n.rule?.minWeekend ?? n.rule?.min) : n.rule?.min;
     const floored = min ? Decimal.max(rounded, min) : rounded;
     const capped = n.rule?.max ? Decimal.min(floored, n.rule.max) : floored;
-    const need = nothingToCover ? ZERO : (n.rule?.fixed ?? capped);
+    // An extra (a catering) goes on top of everything, even a maximum or fixed amount.
+    const base = nothingToCover ? ZERO : (n.rule?.fixed ?? capped);
+    const need = n.extra ? base.plus(n.extra) : base;
     return { key: n.key, name: n.name, group: n.group, unit: n.unit, need, todayAvg: t, tomorrowAvg: m };
   });
   return { lines, todayDays: todayDates.length, tomorrowDays: tomorrowDates.length };

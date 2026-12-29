@@ -5,7 +5,7 @@ import type { PrepRuleView } from "@/server/services/prepSheets";
 import type { KitchenResult } from "../../actions";
 import { ActionForm } from "../../ui";
 
-const hasRule = (r: PrepRuleView) => !!(r.coverUntil || r.packQuantity || r.maxNeed || r.minNeed || r.minNeedWeekend || r.fixedNeed || r.shelfLifeHours);
+const hasRule = (r: PrepRuleView) => !!(r.coverUntil || r.packQuantity || r.maxNeed || r.minNeed || r.minNeedWeekend || r.cushionPct || r.fixedNeed || r.shelfLifeHours);
 
 export function ruleSummary(r: PrepRuleView): string {
   const parts: string[] = [];
@@ -16,6 +16,7 @@ export function ruleSummary(r: PrepRuleView): string {
   if (r.packQuantity) parts.push(`in ${r.packQuantity} ${r.packUnit} ${r.packLabel || "packs"}`);
   if (r.minNeed) parts.push(`at least ${r.minNeed} on weekdays`);
   if (r.minNeedWeekend) parts.push(`at least ${r.minNeedWeekend} on weekends`);
+  if (r.cushionPct) parts.push(`${r.cushionPct}% cushion`);
   if (r.maxNeed) parts.push(`at most ${r.maxNeed} ${unit}`);
   if (r.shelfLifeHours) parts.push(`${r.shelfLifeHours} hr shelf life`);
   return parts.join(", ");
@@ -113,6 +114,7 @@ function RuleForm({ action, item }: { action: (p: KitchenResult, f: FormData) =>
             <label className="field">Minimum Mon to Fri<input className="num" name="minNeed" inputMode="decimal" defaultValue={item.minNeed ?? ""} /></label>
             <label className="field">Minimum Sat and Sun<input className="num" name="minNeedWeekend" inputMode="decimal" defaultValue={item.minNeedWeekend ?? ""} placeholder="Same as weekdays" /></label>
           </div>
+          <label className="field" style={{ maxWidth: 240 }}>Cushion for this item (%, optional)<input className="num" name="cushionPct" inputMode="decimal" defaultValue={item.cushionPct ?? ""} placeholder="Store setting" /></label>
         </>
       )}
       <label className="field" style={{ maxWidth: 240 }}>Shelf life (hours, optional)<input className="num" name="shelfLifeHours" inputMode="numeric" defaultValue={item.shelfLifeHours ?? ""} /></label>
