@@ -439,10 +439,35 @@ export const prepItemRules = pgTable(
     /** Always need exactly this many, whatever sales say (au jus: 1 bag a day). */
     fixedNeed: qty("fixed_need"),
     shelfLifeHours: smallint("shelf_life_hours"),
+    /** Cushion percent for this item in place of the store's (rye at 25 instead of 10). */
+    cushionPct: numeric("cushion_pct", { precision: 5, scale: 2 }),
     updatedBy: text("updated_by").references(() => user.id),
     updatedAt: updated(),
   },
   (t) => [uniqueIndex("prep_item_rules_loc_node_uq").on(t.locationId, t.nodeKey)],
+);
+
+/**
+ * An extra amount of one item on one day's prep sheet, on top of the estimate:
+ * e.g. 50 small sourdough buns for a catering. Entered ahead of time for any upcoming day.
+ */
+export const prepExtras = pgTable(
+  "prep_extras",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: org(),
+    locationId: loc(),
+    businessDate: date("business_date").notNull(),
+    /** "i:<ingredientId>", "r:<recipeId>" or "m:<menuItemId>". */
+    nodeKey: text("node_key").notNull(),
+    /** In the unit the item is counted in on the sheet. */
+    quantity: qty("quantity").notNull(),
+    /** What it's for, e.g. "Catering: Smith office". */
+    note: text("note"),
+    createdBy: text("created_by").references(() => user.id),
+    createdAt: created(),
+  },
+  (t) => [index("prep_extras_loc_date_idx").on(t.locationId, t.businessDate)],
 );
 
 // ---------------------------------------------------------------------------

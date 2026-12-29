@@ -1,6 +1,6 @@
-import { and, eq, gte, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNotNull, lte } from "drizzle-orm";
 import type { Db, DbOrTx } from "@/db/client";
-import { ingredients, menuItems, prepItemRules, prepSheetLines, prepSheets, recipes } from "@/db/schema";
+import { ingredients, menuItems, prepExtras, prepItemRules, prepSheetLines, prepSheets, recipes } from "@/db/schema";
 import { assumedShareBy, buildPrepSheet, HISTORY_WEEKS, PREP_GROUPS, prepGroup, SheetLine, SheetNode, toMake } from "@/domain/inventory/prepEstimate";
 import { amountInYieldUnits, versionOn } from "@/domain/inventory/recipes";
 import { defaultDisplayUnit, normalizeUnit, toBase } from "@/domain/inventory/units";
@@ -130,7 +130,8 @@ function withRule(n: SheetNode, rule: RuleRow | undefined, book: Awaited<ReturnT
   const max = rule.maxNeed ? D(rule.maxNeed) : null;
   const min = rule.minNeed ? D(rule.minNeed) : null;
   const minWeekend = rule.minNeedWeekend ? D(rule.minNeedWeekend) : null;
-  if (dayShare || max || fixed || min || minWeekend) out.rule = { dayShare, max, fixed, min, minWeekend };
+  const cushionPct = rule.cushionPct ? D(rule.cushionPct) : null;
+  if (dayShare || max || fixed || min || minWeekend || cushionPct) out.rule = { dayShare, max, fixed, min, minWeekend, cushionPct };
   return out;
 }
 
@@ -148,6 +149,7 @@ export interface PrepRuleView {
   maxNeed: string | null;
   minNeed: string | null;
   minNeedWeekend: string | null;
+  cushionPct: string | null;
   fixedNeed: string | null;
   shelfLifeHours: number | null;
   /** A pack is set but can't be converted to the item's unit. */
@@ -180,6 +182,7 @@ export async function prepItemRuleList(db: DbOrTx, ctx: LocationContext): Promis
       maxNeed: r?.maxNeed ? D(r.maxNeed).toString() : null,
       minNeed: r?.minNeed ? D(r.minNeed).toString() : null,
       minNeedWeekend: r?.minNeedWeekend ? D(r.minNeedWeekend).toString() : null,
+      cushionPct: r?.cushionPct ? D(r.cushionPct).toString() : null,
       fixedNeed: r?.fixedNeed ? D(r.fixedNeed).toString() : null,
       shelfLifeHours: r?.shelfLifeHours ?? null,
       packProblem: !!r?.packQuantity && !packPerUnit(n, r, book),
@@ -198,6 +201,7 @@ export interface PrepRuleInput {
   /** Optional, so older forms still save. */
   minNeed?: string;
   minNeedWeekend?: string;
+  cushionPct?: string;
   fixedNeed: string;
   shelfLifeHours: string;
 }
@@ -216,6 +220,7 @@ export async function prepRuleNotes(db: DbOrTx, ctx: LocationContext) {
     const parts = [
       r.fixedNeed ? "Same amount every day" : r.coverUntil === "day" ? "Today only" : r.coverUntil ? `Until ${clock(r.coverUntil)}, then make fresh` : null,
       r.minNeed || r.minNeedWeekend ? `at least ${[r.minNeed && `${D(r.minNeed).toString()} weekdays`, r.minNeedWeekend && `${D(r.minNeedWeekend).toString()} weekends`].filter(Boolean).join(", ")}` : null,
+      r.cushionPct ? `${D(r.cushionPct).toString()}% cushion` : null,
       r.maxNeed ? `max ${D(r.maxNeed).toString()}` : null,
       r.shelfLifeHours ? `${r.shelfLifeHours} hr shelf life` : null,
     ].filter(Boolean);
@@ -248,6 +253,8 @@ export async function savePrepItemRule(db: Db, ctx: LocationContext, nodeKey: st
   const minNeed = fixedNeed ? null : amount(input.minNeed ?? "", "the weekday minimum", { min: 0 });
   const minNeedWeekend = fixedNeed ? null : amount(input.minNeedWeekend ?? "", "the weekend minimum", { min: 0 });
   for (const m of [minNeed, minNeedWeekend]) if (m && maxNeed && D(m).gt(maxNeed)) throw new AppError("bad_request", "A minimum can't be more than the most to have.");
+  const cushionPct = fixedNeed ? null : amount(input.cushionPct ?? "", "the cushion", { min: 0 });
+  if (cushionPct && D(cushionPct).gt(200)) throw new AppError("bad_request", "The cushion can't be over 200%.");
   const shelf = amount(input.shelfLifeHours, "the shelf life", { min: 0 });
   if (shelf && (!D(shelf).isInteger() || D(shelf).gt(720))) throw new AppError("bad_request", "Shelf life is whole hours, up to 720.");
   const values = {
@@ -259,6 +266,7 @@ export async function savePrepItemRule(db: Db, ctx: LocationContext, nodeKey: st
     maxNeed,
     minNeed,
     minNeedWeekend,
+    cushionPct,
     fixedNeed,
     shelfLifeHours: shelf ? Number(shelf) : null,
   };
@@ -350,13 +358,15 @@ async function buildSheet(db: Db, ctx: LocationContext, date: string) {
   const { prep } = await getKitchenSettings(db, ctx);
   const before = await getPrepSheet(db, ctx, date);
   const days = await prepDaysFor(db, ctx, date);
-  const { nodes: all, usage } = await candidates(db, ctx, date, [...(prep.everyday ?? []), ...(before?.lines ?? []).map((l) => l.nodeKey)]);
+  const extras = extraTotals(await extrasOn(db, ctx, date));
+  const { nodes: found, usage } = await candidates(db, ctx, date, [...(prep.everyday ?? []), ...(before?.lines ?? []).map((l) => l.nodeKey), ...extras.keys()]);
+  const all = found.map((n) => (extras.has(n.key) ? { ...n, extra: extras.get(n.key)! } : n));
 
   return db.transaction(async (tx) => {
     const existing = await getPrepSheet(tx, ctx, date);
     const old = new Map((existing?.lines ?? []).map((l) => [l.nodeKey, l]));
     // Keep what was added for the day, and anything already counted.
-    const nodes = all.filter((n) => isEveryday(prep, n.key) || old.get(n.key)?.added || (old.get(n.key)?.onHand ?? null) !== null);
+    const nodes = all.filter((n) => isEveryday(prep, n.key) || n.extra || old.get(n.key)?.added || (old.get(n.key)?.onHand ?? null) !== null);
     const built = buildPrepSheet(nodes, date, usage, prep, days);
     const wholeOf = new Map(nodes.map((n) => [n.key, n.whole]));
     const settings = { countAt: prep.countAt, coverUntil: prep.coverUntil, coverShare: prep.coverShare, cushionPct: prep.cushionPct, days };
@@ -511,4 +521,80 @@ export async function prepSheetProgress(db: DbOrTx, ctx: LocationContext, date: 
   const lines = await db.select({ toMake: prepSheetLines.toMake, made: prepSheetLines.made }).from(prepSheetLines).where(inArray(prepSheetLines.sheetId, [sheet.id]));
   const needed = lines.filter((l) => l.toMake !== null && D(l.toMake).gt(ZERO));
   return { created: true, counted: sheet.status === "counted", toMake: needed.length, made: needed.filter((l) => l.made).length };
+}
+
+// ---------------------------------------------------------------------------
+// Extras: a set amount on top of one day's estimate (caterings)
+// ---------------------------------------------------------------------------
+
+/** How far ahead extras can be entered. */
+const EXTRA_DAYS_AHEAD = 90;
+
+async function extrasOn(db: DbOrTx, ctx: LocationContext, date: string) {
+  return db.select().from(prepExtras).where(and(eq(prepExtras.locationId, ctx.locationId), eq(prepExtras.businessDate, date)));
+}
+
+function extraTotals(rows: { nodeKey: string; quantity: string }[]) {
+  const out = new Map<string, ReturnType<typeof D>>();
+  for (const r of rows) out.set(r.nodeKey, (out.get(r.nodeKey) ?? ZERO).plus(r.quantity));
+  return out;
+}
+
+/** Notes for the sheet on items with an extra that day, like "+50 Catering: Smith office". */
+export async function prepExtraNotes(db: DbOrTx, ctx: LocationContext, date: string) {
+  const out = new Map<string, string>();
+  for (const r of await extrasOn(db, ctx, date)) {
+    const t = `+${D(r.quantity).toString()}${r.note ? ` ${r.note}` : " extra"}`;
+    out.set(r.nodeKey, out.has(r.nodeKey) ? `${out.get(r.nodeKey)}, ${t}` : t);
+  }
+  return out;
+}
+
+/** Upcoming extras, and every item an extra can be for (in the unit the sheet counts it in). */
+export async function prepExtrasPage(db: DbOrTx, ctx: LocationContext) {
+  requirePermission(ctx, "kitchen:prep");
+  const { today } = await locationToday(db, ctx);
+  const { prep } = await getKitchenSettings(db, ctx);
+  const [{ nodes }, rows] = await Promise.all([
+    candidates(db, ctx, today, prep.everyday ?? []),
+    db.select().from(prepExtras).where(and(eq(prepExtras.locationId, ctx.locationId), gte(prepExtras.businessDate, today))).orderBy(asc(prepExtras.businessDate), asc(prepExtras.createdAt)),
+  ]);
+  const byKey = new Map(nodes.map((n) => [n.key, n]));
+  return {
+    today,
+    items: nodes.map((n) => ({ key: n.key, name: n.name, group: n.group, unit: n.unit })),
+    extras: rows.map((r) => ({ id: r.id, date: r.businessDate, key: r.nodeKey, name: byKey.get(r.nodeKey)?.name ?? "Item no longer on the prep sheet", unit: byKey.get(r.nodeKey)?.unit ?? "", quantity: D(r.quantity).toString(), note: r.note })),
+  };
+}
+
+/** Add an extra amount of an item to a day's prep sheet (today or later). That day's sheet, if made, is refreshed. */
+export async function addPrepExtra(db: Db, ctx: LocationContext, input: { date: string; nodeKey: string; quantity: string; note: string }) {
+  requirePermission(ctx, "kitchen:prep");
+  parse(DATE, input.date);
+  if (!NODE_KEY.test(input.nodeKey)) throw new AppError("bad_request", "Pick an item.");
+  const { today } = await locationToday(db, ctx);
+  if (input.date < today) throw new AppError("bad_request", "Pick today or a later day.");
+  if (input.date > addDays(today, EXTRA_DAYS_AHEAD)) throw new AppError("bad_request", `Extras can be added up to ${EXTRA_DAYS_AHEAD} days ahead.`);
+  const quantity = amount(input.quantity, "the extra amount", { required: true, min: 0 })!;
+  if (D(quantity).lte(0)) throw new AppError("bad_request", "The extra amount must be more than 0.");
+  const { prep } = await getKitchenSettings(db, ctx);
+  const { nodes } = await candidates(db, ctx, today, [...(prep.everyday ?? []), input.nodeKey]);
+  if (!nodes.some((n) => n.key === input.nodeKey)) throw new AppError("not_found", "That item can't go on the prep sheet.");
+  await db.insert(prepExtras).values({ organizationId: ctx.organizationId, locationId: ctx.locationId, businessDate: input.date, nodeKey: input.nodeKey, quantity, note: input.note.trim().slice(0, 80) || null, createdBy: ctx.userId });
+  await refreshSheetOn(db, ctx, input.date);
+}
+
+export async function deletePrepExtra(db: Db, ctx: LocationContext, id: string) {
+  requirePermission(ctx, "kitchen:prep");
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new AppError("bad_request", "Invalid extra.");
+  const [row] = await db.delete(prepExtras).where(and(eq(prepExtras.id, id), eq(prepExtras.locationId, ctx.locationId))).returning();
+  if (!row) throw new AppError("not_found", "That extra is already gone.");
+  await refreshSheetOn(db, ctx, row.businessDate);
+}
+
+async function refreshSheetOn(db: Db, ctx: LocationContext, date: string) {
+  const { today } = await locationToday(db, ctx);
+  if (date < today) return;
+  const [sheet] = await db.select({ id: prepSheets.id }).from(prepSheets).where(and(eq(prepSheets.locationId, ctx.locationId), eq(prepSheets.businessDate, date), lte(prepSheets.businessDate, addDays(today, 1))));
+  if (sheet) await buildSheet(db, ctx, date);
 }

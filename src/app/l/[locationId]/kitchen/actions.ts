@@ -12,7 +12,7 @@ import {
   savePrepSettings,
   getKitchenSettings,
 } from "@/server/services/ops";
-import { addPrepSheetItems, createPrepSheet, prepSheetExtras, removePrepSheetItem, savePrepCounts, savePrepItemRule, savePrepSheetItems, setPrepMade } from "@/server/services/prepSheets";
+import { addPrepExtra, deletePrepExtra, addPrepSheetItems, createPrepSheet, prepSheetExtras, removePrepSheetItem, savePrepCounts, savePrepItemRule, savePrepSheetItems, setPrepMade } from "@/server/services/prepSheets";
 import { shortDate } from "@/lib/format";
 import { isAppError } from "@/server/errors";
 import { requireLocationCtx } from "@/server/session";
@@ -136,6 +136,7 @@ export async function savePrepItemRuleAction(locationId: string, _p: unknown, f:
       maxNeed: str(f, "maxNeed"),
       minNeed: str(f, "minNeed"),
       minNeedWeekend: str(f, "minNeedWeekend"),
+      cushionPct: str(f, "cushionPct"),
       fixedNeed: str(f, "fixedNeed"),
       shelfLifeHours: str(f, "shelfLifeHours"),
     });
@@ -165,6 +166,20 @@ export async function addPrepItemsAction(locationId: string, date: string, keys:
   return run(locationId, async ({ db, ctx }) => {
     const n = await addPrepSheetItems(db, ctx, date, keys);
     return `Added ${n} item${n === 1 ? "" : "s"} to this day's sheet.`;
+  });
+}
+
+export async function addPrepExtraAction(locationId: string, _p: unknown, f: FormData) {
+  return run(locationId, async ({ db, ctx }) => {
+    await addPrepExtra(db, ctx, { date: str(f, "date"), nodeKey: str(f, "nodeKey"), quantity: str(f, "quantity"), note: str(f, "note") });
+    return "Extra added. It goes on top of that day's estimate.";
+  });
+}
+
+export async function deletePrepExtraAction(locationId: string, id: string): Promise<KitchenResult> {
+  return run(locationId, async ({ db, ctx }) => {
+    await deletePrepExtra(db, ctx, id);
+    return "Extra removed.";
   });
 }
 

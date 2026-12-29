@@ -7,7 +7,7 @@ import { createIngredient } from "@/server/services/inventory";
 import { approveItemSales, importItemSalesFile } from "@/server/services/itemSales";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
 import { locationToday } from "@/server/services/ops";
-import { createPrepSheet, getPrepSheet, prepItemRuleList, prepRuleNotes, savePrepCounts, savePrepItemRule } from "@/server/services/prepSheets";
+import { addPrepExtra, createPrepSheet, deletePrepExtra, getPrepSheet, prepExtraNotes, prepExtrasPage, prepItemRuleList, prepRuleNotes, savePrepCounts, savePrepItemRule } from "@/server/services/prepSheets";
 import { createMenuItem, createRecipe } from "@/server/services/recipes";
 import { assumedShareBy } from "@/domain/inventory/prepEstimate";
 import { dayOfWeek } from "@/domain/calendar";
@@ -22,7 +22,7 @@ let owner: LocationContext;
 let cook: LocationContext;
 let today: string;
 const ids: Record<string, string> = {};
-const blank = { cover: "", coverShare: "", packQuantity: "", packUnit: "", packLabel: "", maxNeed: "", minNeed: "", minNeedWeekend: "", fixedNeed: "", shelfLifeHours: "" };
+const blank = { cover: "", coverShare: "", packQuantity: "", packUnit: "", packLabel: "", maxNeed: "", minNeed: "", minNeedWeekend: "", cushionPct: "", fixedNeed: "", shelfLifeHours: "" };
 
 async function expectAppError(p: Promise<unknown>, code: string) {
   try {
@@ -131,5 +131,29 @@ describe("prep item rules", () => {
     expect((await prepRuleNotes(db, owner)).get(`i:${ids.bun}`)).toBe("at least 40 weekdays, 50 weekends");
     await savePrepItemRule(db, owner, `i:${ids.bun}`, { ...blank, minNeed: "10", minNeedWeekend: "10" });
     expect(await bunNeed()).toBe(29);
+
+    // A cushion for one item replaces the store's 10%: 26 × 1.25 = 32.5 → 33.
+    await expectAppError(savePrepItemRule(db, owner, `i:${ids.bun}`, { ...blank, cushionPct: "500" }), "bad_request");
+    await savePrepItemRule(db, owner, `i:${ids.bun}`, { ...blank, cushionPct: "25" });
+    expect(await bunNeed()).toBe(33);
+    expect((await prepRuleNotes(db, owner)).get(`i:${ids.bun}`)).toBe("25% cushion");
+  });
+
+  it("adds a catering extra on top of a day's estimate", async () => {
+    const tomorrow = addDays(today, 1);
+    await expectAppError(addPrepExtra(db, owner, { date: addDays(today, -1), nodeKey: `i:${ids.bun}`, quantity: "50", note: "" }), "bad_request");
+    await expectAppError(addPrepExtra(db, owner, { date: tomorrow, nodeKey: `i:${ids.bun}`, quantity: "0", note: "" }), "bad_request");
+    await createPrepSheet(db, cook, tomorrow);
+    const before = Number((await getPrepSheet(db, owner, tomorrow))!.lines.find((l) => l.name === "Sandwich bun")!.need);
+    await addPrepExtra(db, cook, { date: tomorrow, nodeKey: `i:${ids.bun}`, quantity: "50", note: "Catering: Smith" });
+    await addPrepExtra(db, cook, { date: addDays(today, 10), nodeKey: `i:${ids.bun}`, quantity: "12", note: "" });
+    // Tomorrow's sheet was already made, so it's refreshed with the extra.
+    const after = (await getPrepSheet(db, owner, tomorrow))!.lines.find((l) => l.name === "Sandwich bun")!;
+    expect(Number(after.need)).toBe(before + 50);
+    expect((await prepExtraNotes(db, owner, tomorrow)).get(`i:${ids.bun}`)).toBe("+50 Catering: Smith");
+    const page = await prepExtrasPage(db, cook);
+    expect(page.extras.map((e) => [e.date, e.quantity])).toEqual([[tomorrow, "50"], [addDays(today, 10), "12"]]);
+    await deletePrepExtra(db, cook, page.extras[0].id);
+    expect(Number((await getPrepSheet(db, owner, tomorrow))!.lines.find((l) => l.name === "Sandwich bun")!.need)).toBe(before);
   });
 });
