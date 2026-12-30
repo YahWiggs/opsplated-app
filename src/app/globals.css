@@ -67,6 +67,12 @@ fieldset.plain > legend { font-weight: 700; padding: 0; margin-bottom: 6px; }
 .hours-row input[type="time"] { width: 130px; }
 .check { display: flex; gap: 8px; align-items: center; font-weight: 500; }
 .check input { width: auto; min-height: 0; }
+.switch { display: flex; gap: 12px; align-items: center; cursor: pointer; }
+.switch input { appearance: none; flex: none; position: relative; width: 48px; height: 28px; min-height: 0; padding: 0; border: 0; border-radius: 14px; background: #7a859b; cursor: pointer; transition: background .15s; }
+.switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.switch input:checked { background: var(--ok); }
+.switch input:checked::after { transform: translateX(20px); }
+.switch input:disabled { opacity: .55; cursor: progress; }
 .plan-option { border: 1.5px solid var(--line); border-radius: 8px; padding: 14px 16px; cursor: pointer; }
 .plan-option:has(input:checked) { border-color: var(--orange); background: #fffaf0; }
 

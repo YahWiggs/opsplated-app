@@ -1,5 +1,5 @@
 import { dayOfWeek } from "../calendar";
-import type { PrepDays } from "../closures";
+import type { BakerOff, PrepDays } from "../closures";
 import { D, Decimal, DecimalInput, ZERO } from "../money";
 import { addDays } from "../sales/sales";
 import { amountInYieldUnits, ItemSaleRow, MenuItemDef, ModifierDef, RecipeBook, versionOn } from "./recipes";
@@ -210,6 +210,8 @@ export function estimatePrep(conv: SourceConversion, prepDate: string, usage: Ma
   return { need, today, tomorrow, error: null };
 }
 
+const roundUp = (v: Decimal, whole: boolean) => (whole ? v.ceil() : v.times(10).ceil().div(10));
+
 function add(m: NodeUsage, k: string, q: Decimal) {
   m.set(k, (m.get(k) ?? ZERO).plus(q));
 }
@@ -283,12 +285,18 @@ export interface SheetLine {
  * Nodes with no history get a need of zero (they stay on the sheet; a blank count skips them).
  * When the store is closed for all of what the prep covers, every need is zero, even with a
  * minimum or a fixed amount.
+ *
+ * With `bakerOff`, bread covers all of the day off too, and the day the baker is back until
+ * the cover time. That replaces a "bake fresh today" rule, since nobody is there to bake.
+ * Minimums and maximums are set for a normal sheet, so they grow with the time covered, and
+ * a fixed daily amount doubles for the second day.
  */
-export function buildPrepSheet(nodes: SheetNode[], prepDate: string, usage: Map<string, NodeUsage>, settings: CoverSettings, days: PrepDays = everyDayOpen(prepDate)): { lines: SheetLine[]; todayDays: number; tomorrowDays: number } {
+export function buildPrepSheet(nodes: SheetNode[], prepDate: string, usage: Map<string, NodeUsage>, settings: CoverSettings, days: PrepDays = everyDayOpen(prepDate), bakerOff: BakerOff | null = null): { lines: SheetLine[]; todayDays: number; tomorrowDays: number } {
   const shares = coverShares(settings);
   const nothingToCover = !days.open || (settings.countAt === "close" && days.next === null);
   const todayDates = sameWeekdays(prepDate, prepDate).filter((d) => usage.has(d));
   const tomorrowDates = days.next ? sameWeekdays(days.next, prepDate).filter((d) => usage.has(d)) : [];
+  const backDates = bakerOff?.back ? sameWeekdays(bakerOff.back, prepDate).filter((d) => usage.has(d)) : [];
   const avg = (key: string, dates: string[], perUnit: Decimal) =>
     dates.length ? dates.reduce((s, d) => s.plus(usage.get(d)!.get(key) ?? ZERO), ZERO).div(dates.length).div(perUnit) : null;
   const cushion = D(100).plus(settings.cushionPct).div(100);
@@ -298,14 +306,25 @@ export function buildPrepSheet(nodes: SheetNode[], prepDate: string, usage: Map<
     const t = avg(n.key, todayDates, n.perUnit);
     const m = avg(n.key, tomorrowDates, n.perUnit);
     const sh = onOpenDays(n.rule?.dayShare ? dayOnlyShares(settings, n.rule.dayShare) : shares, days);
+    const extended = !!bakerOff?.off && n.group === "Bread";
+    const cover = extended ? { today: days.open ? shares.today : ZERO, tomorrow: D(1), back: bakerOff.back ? shares.tomorrow : ZERO } : { ...sh, back: ZERO };
+    const normally = sh.today.plus(sh.tomorrow);
+    const grow = (v: Decimal | null | undefined) => {
+      if (!v || !extended) return v;
+      const g = v.times(normally.gt(0) ? Decimal.max(cover.today.plus(cover.tomorrow).plus(cover.back).div(normally), 1) : 1);
+      return roundUp(g, n.whole);
+    };
     const c = n.rule?.cushionPct ? D(100).plus(n.rule.cushionPct).div(100) : cushion;
-    const raw = (sh.today.gt(0) ? (t ?? ZERO).times(sh.today) : ZERO).plus((m ?? ZERO).times(sh.tomorrow)).times(c);
-    const rounded = n.whole ? raw.ceil() : raw.times(10).ceil().div(10);
-    const min = weekend ? (n.rule?.minWeekend ?? n.rule?.min) : n.rule?.min;
+    const back = cover.back.gt(0) ? (avg(n.key, backDates, n.perUnit) ?? ZERO) : ZERO;
+    const raw = (cover.today.gt(0) ? (t ?? ZERO).times(cover.today) : ZERO).plus((m ?? ZERO).times(cover.tomorrow)).plus(back.times(cover.back)).times(c);
+    const rounded = roundUp(raw, n.whole);
+    const min = grow(weekend ? (n.rule?.minWeekend ?? n.rule?.min) : n.rule?.min);
+    const max = grow(n.rule?.max);
+    const fixed = extended ? n.rule?.fixed?.times(2) : n.rule?.fixed;
     const floored = min ? Decimal.max(rounded, min) : rounded;
-    const capped = n.rule?.max ? Decimal.min(floored, n.rule.max) : floored;
+    const capped = max ? Decimal.min(floored, max) : floored;
     // An extra (a catering) goes on top of everything, even a maximum or fixed amount.
-    const base = nothingToCover ? ZERO : (n.rule?.fixed ?? capped);
+    const base = nothingToCover ? ZERO : (fixed ?? capped);
     const need = n.extra ? base.plus(n.extra) : base;
     return { key: n.key, name: n.name, group: n.group, unit: n.unit, need, todayAvg: t, tomorrowAvg: m };
   });

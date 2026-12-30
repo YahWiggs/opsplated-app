@@ -8,7 +8,7 @@ import { D, ZERO } from "@/domain/money";
 import { addDays } from "@/domain/sales/sales";
 import { LocationContext, requirePermission } from "../access";
 import { AppError } from "../errors";
-import { prepDaysFor } from "./closures";
+import { bakerOffFor, prepDaysFor } from "./closures";
 import { amount, DATE, getKitchenSettings, locationToday, parse, upsertKitchenSettings } from "./ops";
 import { salesNodeUsage } from "./recipes";
 
@@ -346,18 +346,26 @@ export async function savePrepSheetItems(db: Db, ctx: LocationContext, listed: s
  * recalculates every need from the latest sales and settings, and keeps the counts already
  * entered and the items added for that day.
  */
-export async function createPrepSheet(db: Db, ctx: LocationContext, date: string) {
+export async function createPrepSheet(db: Db, ctx: LocationContext, date: string, bakerOff?: boolean) {
   requirePermission(ctx, "kitchen:prep");
   parse(DATE, date);
   const { today } = await locationToday(db, ctx);
   if (date > addDays(today, 1)) throw new AppError("bad_request", "Prep sheets can be made for today or tomorrow at the latest.");
-  return buildSheet(db, ctx, date);
+  return buildSheet(db, ctx, date, bakerOff);
 }
 
-async function buildSheet(db: Db, ctx: LocationContext, date: string) {
+/** Turn "the baker is off the next day" on or off for a day's sheet, so bread covers the day off too. */
+export async function setPrepBakerOff(db: Db, ctx: LocationContext, date: string, on: boolean) {
+  await openSheet(db, ctx, date);
+  await buildSheet(db, ctx, date, on);
+}
+
+/** `bakerOff` left out keeps the choice already on the sheet. */
+async function buildSheet(db: Db, ctx: LocationContext, date: string, bakerOff?: boolean) {
   const { prep } = await getKitchenSettings(db, ctx);
   const before = await getPrepSheet(db, ctx, date);
   const days = await prepDaysFor(db, ctx, date);
+  const offDays = await bakerOffFor(db, ctx, date);
   const extras = extraTotals(await extrasOn(db, ctx, date));
   const { nodes: found, usage } = await candidates(db, ctx, date, [...(prep.everyday ?? []), ...(before?.lines ?? []).map((l) => l.nodeKey), ...extras.keys()]);
   const all = found.map((n) => (extras.has(n.key) ? { ...n, extra: extras.get(n.key)! } : n));
@@ -367,9 +375,11 @@ async function buildSheet(db: Db, ctx: LocationContext, date: string) {
     const old = new Map((existing?.lines ?? []).map((l) => [l.nodeKey, l]));
     // Keep what was added for the day, and anything already counted.
     const nodes = all.filter((n) => isEveryday(prep, n.key) || n.extra || old.get(n.key)?.added || (old.get(n.key)?.onHand ?? null) !== null);
-    const built = buildPrepSheet(nodes, date, usage, prep, days);
+    const wasOff = !!existing?.sheet.settings.bakerOff;
+    const off = (bakerOff ?? wasOff) ? offDays : null;
+    const built = buildPrepSheet(nodes, date, usage, prep, days, off);
     const wholeOf = new Map(nodes.map((n) => [n.key, n.whole]));
-    const settings = { countAt: prep.countAt, coverUntil: prep.coverUntil, coverShare: prep.coverShare, cushionPct: prep.cushionPct, days };
+    const settings = { countAt: prep.countAt, coverUntil: prep.coverUntil, coverShare: prep.coverShare, cushionPct: prep.cushionPct, days, ...(off ? { bakerOff: off } : {}) };
     let sheetId: string;
     if (existing) {
       sheetId = existing.sheet.id;
@@ -389,11 +399,14 @@ async function buildSheet(db: Db, ctx: LocationContext, date: string) {
           const whole = wholeOf.get(l.key) ?? false;
           // A count in another unit (lb before it was counted in bags) no longer fits.
           const onHand = was && was.unit === l.unit ? was.onHand : null;
+          const values = lineValues(ctx, sheetId, l, whole, onHand);
+          // Bread ticked off before the baker's day off was turned on still has more to make.
+          const moreNow = !!off && !wasOff && D(values.toMake ?? 0).gt(was?.toMake ?? 0);
           return {
-            ...lineValues(ctx, sheetId, l, whole, onHand),
+            ...values,
             // Same id, so a count being typed on another phone still saves.
             ...(was ? { id: was.id } : {}),
-            made: onHand !== null && (was?.made ?? false),
+            made: onHand !== null && !moreNow && (was?.made ?? false),
             added: !isEveryday(prep, l.key),
             sortOrder: i,
           };
@@ -453,7 +466,7 @@ export async function addPrepSheetItems(db: DbOrTx, ctx: LocationContext, date: 
   const nodes = all.nodes.filter((n) => wanted.has(n.key));
   if (nodes.length !== wanted.size) throw new AppError("not_found", "That item can't go on the prep sheet.");
   // Use the sheet's own estimate settings, so the new needs match the ones around them.
-  const { lines } = buildPrepSheet(nodes, date, all.usage, found.sheet.settings as PrepSettings, found.sheet.settings.days);
+  const { lines } = buildPrepSheet(nodes, date, all.usage, found.sheet.settings as PrepSettings, found.sheet.settings.days, found.sheet.settings.bakerOff);
   const wholeOf = new Map(nodes.map((n) => [n.key, n.whole]));
   const rows = await db
     .insert(prepSheetLines)

@@ -12,7 +12,7 @@ import {
   savePrepSettings,
   getKitchenSettings,
 } from "@/server/services/ops";
-import { addPrepExtra, deletePrepExtra, addPrepSheetItems, createPrepSheet, prepSheetExtras, removePrepSheetItem, savePrepCounts, savePrepItemRule, savePrepSheetItems, setPrepMade } from "@/server/services/prepSheets";
+import { addPrepExtra, deletePrepExtra, addPrepSheetItems, createPrepSheet, prepSheetExtras, removePrepSheetItem, savePrepCounts, savePrepItemRule, savePrepSheetItems, setPrepBakerOff, setPrepMade } from "@/server/services/prepSheets";
 import { shortDate } from "@/lib/format";
 import { isAppError } from "@/server/errors";
 import { requireLocationCtx } from "@/server/session";
@@ -102,10 +102,18 @@ export async function savePrepSettingsAction(locationId: string, _p: unknown, f:
   });
 }
 
-export async function createPrepSheetAction(locationId: string, date: string) {
+export async function createPrepSheetAction(locationId: string, date: string, _p: unknown, f: FormData) {
   return run(locationId, async ({ db, ctx }) => {
-    await createPrepSheet(db, ctx, date);
+    // Only the create form has the switch; refreshing keeps what's on the sheet.
+    await createPrepSheet(db, ctx, date, f.get("bakerOff") === "on" || undefined);
     return "Prep sheet ready. Enter what you have on hand.";
+  });
+}
+
+export async function setPrepBakerOffAction(locationId: string, date: string, on: boolean) {
+  return run(locationId, async ({ db, ctx }) => {
+    await setPrepBakerOff(db, ctx, date, on);
+    return on ? "Bread now covers the day off too." : "Bread is back to the normal amount.";
   });
 }
 

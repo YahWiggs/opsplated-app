@@ -89,3 +89,16 @@ export function prepDays(date: string, isClosed: (date: string) => boolean): Pre
   const next = [addDays(date, 1), addDays(date, 2)].find((d) => !isClosed(d)) ?? null;
   return { open: !isClosed(date), next };
 }
+
+/** The baker is off the day after a prep sheet, so its bread has to last until they're back. */
+export interface BakerOff {
+  /** The day off, or null when the store is closed that day anyway, so no extra bread is needed. */
+  off: string | null;
+  /** The next open day after the day off, or null when the store then closes for more than a day. */
+  back: string | null;
+}
+
+export function bakerOffAfter(date: string, isClosed: (date: string) => boolean): BakerOff {
+  const off = addDays(date, 1);
+  return isClosed(off) ? { off: null, back: null } : { off, back: prepDays(off, isClosed).next };
+}

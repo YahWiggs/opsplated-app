@@ -7,7 +7,7 @@ import { createIngredient } from "@/server/services/inventory";
 import { approveItemSales, importItemSalesFile } from "@/server/services/itemSales";
 import { createOrganizationWithLocation } from "@/server/services/onboarding";
 import { locationToday, savePrepSettings } from "@/server/services/ops";
-import { addPrepSheetItems, createPrepSheet, getPrepSheet, prepSheetExtras, prepSheetItems, prepSheetProgress, removePrepSheetItem, savePrepCounts, savePrepSheetItems, setPrepMade } from "@/server/services/prepSheets";
+import { addPrepSheetItems, createPrepSheet, getPrepSheet, prepSheetExtras, prepSheetItems, prepSheetProgress, removePrepSheetItem, savePrepCounts, savePrepSheetItems, setPrepBakerOff, setPrepMade } from "@/server/services/prepSheets";
 import { createMenuItem, createRecipe } from "@/server/services/recipes";
 import { dayOfWeek } from "@/domain/calendar";
 import { addDays } from "@/domain/sales/sales";
@@ -208,5 +208,31 @@ describe("prep sheet", () => {
     await expectAppError(addPrepSheetItems(db, cook, tomorrow, []), "bad_request");
     await expectAppError(addPrepSheetItems(db, other, tomorrow, [mayo]), "not_found");
     await expectAppError(addPrepSheetItems(db, cook, addDays(today, -1), [mayo]), "not_found");
+  });
+
+  it("makes extra bread when the baker is off the next day", async () => {
+    const tomorrow = addDays(today, 1);
+    const line = async (name: string) => (await getPrepSheet(db, owner, tomorrow))!.lines.find((l) => l.name === name)!;
+    await createPrepSheet(db, cook, tomorrow);
+    const bun = await line("Sandwich bun");
+    const others = async () => (await getPrepSheet(db, owner, tomorrow))!.lines.filter((l) => l.groupName !== "Bread").map((l) => [l.name, l.need]);
+    const before = await others();
+    expect(before.length).toBeGreaterThan(0);
+    await savePrepCounts(db, cook, tomorrow, [{ lineId: bun.id, onHand: "4" }], null);
+    await setPrepMade(db, cook, tomorrow, [bun.id]);
+    await setPrepBakerOff(db, cook, tomorrow, true);
+    const more = await line("Sandwich bun");
+    expect(Number(more.need)).toBeGreaterThan(Number(bun.need));
+    // The count stays, and bread already ticked off has more to make.
+    expect(Number(more.onHand)).toBe(4);
+    expect(Number(more.toMake)).toBe(Number(more.need) - 4);
+    expect(more.made).toBe(false);
+    expect(await others()).toEqual(before);
+    // Refreshing keeps the choice; turning it off goes back to normal.
+    await createPrepSheet(db, cook, tomorrow);
+    expect((await line("Sandwich bun")).need).toBe(more.need);
+    await setPrepBakerOff(db, cook, tomorrow, false);
+    expect((await line("Sandwich bun")).need).toBe(bun.need);
+    await expectAppError(setPrepBakerOff(db, cook, addDays(today, -1), true), "not_found");
   });
 });
