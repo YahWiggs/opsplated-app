@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { closedReason, HOLIDAYS, prepDays, type ClosureSettings } from "../closures";
+import { bakerOffAfter, closedReason, HOLIDAYS, prepDays, type ClosureSettings } from "../closures";
 import { D } from "../money";
 import { employerTaxes } from "../labor/laborImport";
 import { buildPrepSheet, type CoverSettings, type NodeUsage, type SheetNode } from "../inventory/prepEstimate";
@@ -75,5 +75,39 @@ describe("payroll tax", () => {
     const cost = (pct: string) => costByDay([shift("1", null), shift("2", "Baker")], withPayrollTax(staff, pct)).get("2026-12-21")!.cost.toNumber();
     expect(cost("0")).toBe(30);
     expect(cost("10")).toBe(33);
+  });
+});
+
+describe("baker off the next day", () => {
+  // Wednesday 2026-12-16 prep; the past week sold 10 Wed, 20 Thu, 30 Fri, 40 Sat.
+  const usage = new Map<string, NodeUsage>([["2026-12-09", 10], ["2026-12-10", 20], ["2026-12-11", 30], ["2026-12-12", 40]].map(([d, q]) => [d as string, new Map([["i:x", D(q)]])]));
+  const s: CoverSettings = { countAt: "open", coverShare: 60, cushionPct: 0 };
+  const bread: SheetNode = { key: "i:x", name: "Bun", group: "Bread", unit: "each", perUnit: D(1), whole: true };
+  const need = (n: SheetNode, closed: string[] = [], settings = s) => {
+    const is = (d: string) => closed.includes(d);
+    return buildPrepSheet([n], "2026-12-16", usage, settings, prepDays("2026-12-16", is), bakerOffAfter("2026-12-16", is)).lines[0].need.toNumber();
+  };
+
+  it("covers the whole day off and the next day until the cover time, for bread only", () => {
+    expect(need(bread)).toBe(48); // 10 + 20 + 30 × 60%
+    expect(need({ ...bread, group: "Meat" })).toBe(22); // 10 + 20 × 60%
+    expect(need(bread, [], { ...s, countAt: "after_lunch" })).toBe(42);
+    expect(need(bread, [], { ...s, countAt: "close" })).toBe(38);
+    expect(need({ ...bread, extra: D(50) })).toBe(98);
+  });
+
+  it("follows closed days", () => {
+    expect(need(bread, ["2026-12-17"])).toBe(28); // closed on the day off: the normal sheet
+    expect(need(bread, ["2026-12-18"])).toBe(54); // back Saturday: 10 + 20 + 40 × 60%
+    expect(need(bread, ["2026-12-18", "2026-12-19"])).toBe(30);
+  });
+
+  it("grows item rules to the longer time", () => {
+    const rule = { dayShare: null, max: null };
+    expect(need({ ...bread, rule: { ...rule, min: D(32) } })).toBe(52); // 32 × 2.6 / 1.6
+    expect(need({ ...bread, rule: { ...rule, max: D(16) } })).toBe(26);
+    expect(need({ ...bread, rule: { ...rule, fixed: D(5) } })).toBe(10);
+    expect(need({ ...bread, rule: { ...rule, dayShare: D("0.45") } })).toBe(48);
+    expect(need({ ...bread, rule: { ...rule, cushionPct: D(25) } })).toBe(60);
   });
 });

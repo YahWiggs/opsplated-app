@@ -1,5 +1,5 @@
 "use client";
-import { useState, useTransition } from "react";
+import { useOptimistic, useState, useTransition } from "react";
 import type { ExtraItem, KitchenResult } from "../actions";
 import { ActionButton, ActionForm } from "../ui";
 
@@ -60,7 +60,7 @@ function CountRow({ l, hidden, remove }: { l: SheetLine; hidden: boolean; remove
 }
 
 /** Step 1: every item with its need; enter what you have. Blank rows are skipped. */
-export function CountForm({ action, remove, lines, coverLabel }: { action: Action; remove: Remove; lines: SheetLine[]; coverLabel: string }) {
+export function CountForm({ action, remove, lines, coverLabel, breadNote }: { action: Action; remove: Remove; lines: SheetLine[]; coverLabel: string; breadNote: string | null }) {
   const [filter, setFilter] = useState("");
   const q = filter.trim().toLowerCase();
   return (
@@ -68,10 +68,10 @@ export function CountForm({ action, remove, lines, coverLabel }: { action: Actio
       {lines.length > 8 && <input type="search" placeholder="Find an item" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Find an item" style={{ maxWidth: 320 }} />}
       <div className="tablewrap">
         <table>
-          <thead><tr><th>Item</th><th className="num">Need by {coverLabel}</th><th className="num">On hand</th><th>Unit</th></tr></thead>
+          <thead><tr><th>Item</th><th className="num">{breadNote ? "Need" : `Need by ${coverLabel}`}</th><th className="num">On hand</th><th>Unit</th></tr></thead>
           {groups(lines).map((g) => (
             <tbody key={g.group}>
-              <tr><th colSpan={4} style={{ position: "static" }}>{g.group}</th></tr>
+              <tr><th colSpan={4} style={{ position: "static" }}>{g.group}{g.group === "Bread" && breadNote && ` · ${breadNote}`}</th></tr>
               {g.lines.map((l) => <CountRow key={l.id} l={l} hidden={!!q && !l.name.toLowerCase().includes(q)} remove={remove} />)}
             </tbody>
           ))}
@@ -79,6 +79,28 @@ export function CountForm({ action, remove, lines, coverLabel }: { action: Actio
       </div>
       <label className="field" style={{ maxWidth: 160 }}>Your initials<input name="initials" maxLength={8} autoComplete="off" /></label>
     </ActionForm>
+  );
+}
+
+/** For bread only: make enough to get through the baker's day off. */
+export function BakerOffSwitch({ action, on, label, detail }: { action: (on: boolean) => Promise<KitchenResult>; on: boolean; label: string; detail: string }) {
+  const [shown, setShown] = useOptimistic(on);
+  const [pending, start] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  const flip = (next: boolean) =>
+    start(async () => {
+      setShown(next);
+      const r = await action(next);
+      setError(r && !r.ok ? r.message : null);
+    });
+  return (
+    <div className="card stack" style={{ gap: 8 }}>
+      <label className="switch">
+        <input type="checkbox" role="switch" checked={shown} disabled={pending} onChange={(e) => flip(e.target.checked)} />
+        <span><strong>{label}</strong><span className="small muted" style={{ display: "block" }}>{pending ? "Updating bread…" : detail}</span></span>
+      </label>
+      {error && <p className="notice bad" role="alert">{error}</p>}
+    </div>
   );
 }
 
@@ -156,7 +178,7 @@ export function AddItems({ load, add }: { load: () => Promise<{ items: ExtraItem
 }
 
 /** Step 2: what to make, for the items that were counted. */
-export function ResultsForm({ action, lines }: { action: Action; lines: SheetLine[] }) {
+export function ResultsForm({ action, lines, breadNote }: { action: Action; lines: SheetLine[]; breadNote: string | null }) {
   return (
     <ActionForm action={action} submitLabel="Save" className="stack">
       <div className="tablewrap">
@@ -164,7 +186,7 @@ export function ResultsForm({ action, lines }: { action: Action; lines: SheetLin
           <thead><tr><th>Item</th><th className="num">Need</th><th className="num">On hand</th><th className="num">Make</th><th>Made</th></tr></thead>
           {groups(lines).map((g) => (
             <tbody key={g.group}>
-              <tr><th colSpan={5} style={{ position: "static" }}>{g.group}</th></tr>
+              <tr><th colSpan={5} style={{ position: "static" }}>{g.group}{g.group === "Bread" && breadNote && ` · ${breadNote}`}</th></tr>
               {g.lines.map((l) => {
                 const make = Number(l.toMake ?? 0);
                 return (

@@ -1,7 +1,7 @@
 import { and, eq, gt, gte, lte } from "drizzle-orm";
 import type { DbOrTx } from "@/db/client";
 import { locations, salesEstimates } from "@/db/schema";
-import { closedReason, prepDays } from "@/domain/closures";
+import { bakerOffAfter, closedReason, prepDays } from "@/domain/closures";
 import { addDays } from "@/domain/sales/sales";
 import type { LocationContext } from "../access";
 
@@ -33,4 +33,10 @@ export async function closedDays(db: DbOrTx, ctx: LocationContext, from: string,
 export async function prepDaysFor(db: DbOrTx, ctx: LocationContext, date: string) {
   const closed = await closedDays(db, ctx, date, addDays(date, 2));
   return prepDays(date, (d) => closed.has(d));
+}
+
+/** What bread has to last through when the baker is off the day after `date`. */
+export async function bakerOffFor(db: DbOrTx, ctx: LocationContext, date: string) {
+  const closed = await closedDays(db, ctx, addDays(date, 1), addDays(date, 3));
+  return bakerOffAfter(date, (d) => closed.has(d));
 }

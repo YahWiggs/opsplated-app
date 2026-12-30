@@ -6,14 +6,14 @@ import { getKitchenSettings, locationToday } from "@/server/services/ops";
 import { getPrepSheet, prepExtraNotes, prepRuleNotes } from "@/server/services/prepSheets";
 import { closedReason } from "@/domain/closures";
 import { dayOfWeek } from "@/domain/calendar";
-import { prepDaysFor } from "@/server/services/closures";
+import { bakerOffFor, prepDaysFor } from "@/server/services/closures";
 import { salesForecast } from "@/server/services/kitchen";
 import { requireLocationCtx } from "@/server/session";
 import { shortDate, usd } from "@/lib/format";
 import { addDays } from "@/domain/sales/sales";
-import { addPrepItemsAction, createPrepSheetAction, prepExtrasAction, removePrepItemAction, savePrepCountsAction, savePrepMadeAction, savePrepSettingsAction } from "../actions";
+import { addPrepItemsAction, createPrepSheetAction, prepExtrasAction, removePrepItemAction, savePrepCountsAction, savePrepMadeAction, savePrepSettingsAction, setPrepBakerOffAction } from "../actions";
 import { ActionForm, PrintButton } from "../ui";
-import { AddItems, CountForm, PrepSettingsForm, ResultsForm, SheetLine } from "./PrepForms";
+import { AddItems, BakerOffSwitch, CountForm, PrepSettingsForm, ResultsForm, SheetLine } from "./PrepForms";
 
 export const metadata: Metadata = { title: "Prep sheet" };
 
@@ -46,6 +46,14 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
   const base = `/l/${locationId}/kitchen`;
   const prepSettings = found?.sheet.settings ?? settings.prep;
   const coverLabel = days.next ? `${clock(prepSettings.coverUntil)} ${nextDay}` : "you close";
+  // For bread only: the baker is off the next day, so it lasts until they're back.
+  const bakerOff = found?.sheet.settings.bakerOff ?? null;
+  const offDays = bakerOff ?? (await bakerOffFor(db, ctx, date));
+  const offDay = DAY[dayOfWeek(addDays(date, 1))];
+  const breadUntil = offDays.back ? `${clock(prepSettings.coverUntil)} ${DAY[dayOfWeek(offDays.back)]}` : `you close ${offDay}`;
+  const breadNote = bakerOff?.off ? `lasts until ${breadUntil} (baker off ${offDay})` : null;
+  const bakerLabel = `Baker is off ${offDay}`;
+  const bakerDetail = !offDays.off ? `You're closed ${offDay}, so bread doesn't need extra.` : bakerOff ? `Bread covers all of ${offDay} and lasts until ${breadUntil}. Everything else stays the same.` : `Turn on to make enough bread to last until ${breadUntil}. Everything else stays the same.`;
   const closedText = days.open ? null : `Closed today${closedReason(loc, date) ? ` (${closedReason(loc, date)})` : ""}, so no prep is needed. If you're opening, set a sales estimate for ${day} on the schedule${found ? ", then press Refresh estimates" : ""}.`;
 
   const lines: SheetLine[] = (found?.lines ?? []).map((l) => {
@@ -83,13 +91,13 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
           <PrintButton label="Print" />
         </div>
         <h1>Prep sheet</h1>
-        <p>{day} {shortDate(date)} · lasts until {coverLabel}</p>
+        <p>{day} {shortDate(date)} · lasts until {coverLabel}{breadNote && <> · <strong>Bread {breadNote}</strong></>}</p>
         <table className="print-table">
           <thead><tr><th>Item</th><th className="num">Need</th><th className="num">On hand</th><th className="num">Make</th><th>Unit</th><th>Done</th></tr></thead>
           <tbody>
             {rows.map((l, i) => (
               <Fragment key={l.id}>
-                {l.group !== rows[i - 1]?.group && <tr><th colSpan={6}>{l.group}</th></tr>}
+                {l.group !== rows[i - 1]?.group && <tr><th colSpan={6}>{l.group}{l.group === "Bread" && breadNote && ` · ${breadNote}`}</th></tr>}
                 <tr>
                   <td>{l.name}</td>
                   <td className="num">{Number(Number(l.need).toFixed(2))}</td>
@@ -133,6 +141,10 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
 
       {closedText && <div className="notice info">{closedText}</div>}
 
+      {found && canPrep && date >= today && (offDays.off || bakerOff) && (
+        <BakerOffSwitch key={`baker-${date}`} action={setPrepBakerOffAction.bind(null, locationId, date)} on={!!bakerOff} label={bakerLabel} detail={bakerDetail} />
+      )}
+
       {!found ? (
         <div className="card stack">
           <p>
@@ -141,6 +153,12 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
           {canPrep ? (
             date >= today ? (
               <ActionForm action={createPrepSheetAction.bind(null, locationId, date)} submitLabel="Create prep sheet" className="stack">
+                {offDays.off && (
+                  <label className="switch">
+                    <input type="checkbox" role="switch" name="bakerOff" />
+                    <span><strong>{bakerLabel}</strong><span className="small muted" style={{ display: "block" }}>{bakerDetail}</span></span>
+                  </label>
+                )}
                 <span className="small muted">Then enter what you have on hand and press Continue. You can add more items for the day.</span>
               </ActionForm>
             ) : (
@@ -162,17 +180,17 @@ export default async function Prep({ params, searchParams }: PageProps<"/l/[loca
           {canPrep && uncountedAdds.length > 0 && (
             <div className="stack">
               <h2 style={{ margin: 0 }}>Added, not counted yet</h2>
-              <CountForm action={savePrepCountsAction.bind(null, locationId, date)} remove={removePrepItemAction.bind(null, locationId, date)} lines={uncountedAdds} coverLabel={coverLabel} />
+              <CountForm action={savePrepCountsAction.bind(null, locationId, date)} remove={removePrepItemAction.bind(null, locationId, date)} lines={uncountedAdds} coverLabel={coverLabel} breadNote={breadNote} />
             </div>
           )}
-          {counted.length ? <ResultsForm action={savePrepMadeAction.bind(null, locationId, date)} lines={counted} /> : <p className="muted">Nothing was counted.</p>}
+          {counted.length ? <ResultsForm key={bakerOff ? "off" : "normal"} breadNote={breadNote} action={savePrepMadeAction.bind(null, locationId, date)} lines={counted} /> : <p className="muted">Nothing was counted.</p>}
         </>
       ) : canPrep ? (
         <>
           <p className="small muted">
-            Need is how much you should have to last until {coverLabel}. Enter what you have on hand for the items you prep, then press Continue to see what to make. Leave the rest blank. {history}.
+            Need is how much you should have to last until {coverLabel}{breadNote && ` (bread until ${breadUntil})`}. Enter what you have on hand for the items you prep, then press Continue to see what to make. Leave the rest blank. {history}.
           </p>
-          <CountForm key={`${date}-${found.sheet.status}`} action={savePrepCountsAction.bind(null, locationId, date)} remove={removePrepItemAction.bind(null, locationId, date)} lines={lines} coverLabel={coverLabel} />
+          <CountForm key={`${date}-${found.sheet.status}`} action={savePrepCountsAction.bind(null, locationId, date)} remove={removePrepItemAction.bind(null, locationId, date)} lines={lines} coverLabel={coverLabel} breadNote={breadNote} />
         </>
       ) : (
         <p className="muted">The prep sheet hasn&apos;t been counted yet.</p>
