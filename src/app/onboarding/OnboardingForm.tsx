@@ -5,7 +5,7 @@ import { createOrganizationAction } from "./actions";
 const ZONES = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu"];
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
-export function OnboardingForm() {
+export function OnboardingForm({ franchiseSets = [] }: { franchiseSets?: { key: string; name: string }[] }) {
   const [error, action, pending] = useActionState(createOrganizationAction, null);
   const guess = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "America/New_York";
   return (
@@ -33,7 +33,8 @@ export function OnboardingForm() {
         </label>
         <label className="field">
           Business day ends at
-          <input name="businessDayCutoff" type="time" defaultValue="04:00" required />
+          <input name="businessDayCutoff" type="time" defaultValue="04:00" max="11:59" required />
+          <span className="small muted">Not your closing time. Work done after midnight but before this time counts toward the day before. 4:00 AM suits most stores.</span>
         </label>
         <label className="field">
           Food cost target %
@@ -44,7 +45,16 @@ export function OnboardingForm() {
         <input type="checkbox" name="includeBeverageInCogs" /> Count beverage purchases and sales with food
       </label>
       {error && <p className="notice bad" role="alert">{error}</p>}
-      <button className="btn" disabled={pending}>{pending ? "Creating…" : "Create location"}</button>
+      {franchiseSets.length > 0 && (
+        <label className="field">
+          Franchise
+          <select name="franchiseSet" defaultValue="">
+            <option value="">Independent / none</option>
+            {franchiseSets.map((t) => <option key={t.key} value={t.key}>{t.name}: start with the brand&apos;s ingredients and recipes</option>)}
+          </select>
+        </label>
+      )}
+      <button className="btn" disabled={pending}>{pending ? "Creating… adding recipes can take a minute" : "Create location"}</button>
     </form>
   );
 }

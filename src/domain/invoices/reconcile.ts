@@ -36,6 +36,8 @@ export interface DraftLine {
   unit: string | null;
   unitPrice: string | null;
   lineTotal: string | null;
+  /** Catch-weight lines are priced per pound: weight × price is the line total. */
+  catchWeight?: string | null;
   /** Lowest confidence across this line's fields, 0–1. */
   confidence?: number;
 }
@@ -99,8 +101,10 @@ export function reconcileInvoice(header: DraftHeader, lines: DraftLine[], opts: 
       lineTotals.push(total);
     }
     if (qty !== null && price !== null && total !== null) {
+      const weight = parseAmount(line.catchWeight ?? null);
       const expected = qty.times(price);
-      if (expected.minus(total).abs().gt(tolerance)) {
+      const byWeight = weight !== null && weight.times(price).minus(total).abs().lte(tolerance);
+      if (!byWeight && expected.minus(total).abs().gt(tolerance)) {
         issues.push({
           code: "line_arithmetic",
           severity: "warning",

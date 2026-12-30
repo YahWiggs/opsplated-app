@@ -19,6 +19,12 @@ export function weekLabel(start: string, end: string) {
   return `${shortDate(start)} – ${shortDate(end)}`;
 }
 
+/** "Dec 7", "Week Dec 1–Dec 7" or "Period Aug 17–Aug 31". Multi-day periods are never shown as days. */
+export function periodLabel(p: { granularity: string; startDate: string; endDate: string }) {
+  if (p.granularity === "daily") return shortDate(p.startDate);
+  return `${p.granularity === "weekly" ? "Week" : "Period"} ${shortDate(p.startDate)}–${shortDate(p.endDate)}`;
+}
+
 export const STATUS_LABEL: Record<string, { text: string; tone: "" | "ok" | "bad" | "warn" }> = {
   uploaded: { text: "Queued", tone: "" },
   extracting: { text: "Reading", tone: "" },

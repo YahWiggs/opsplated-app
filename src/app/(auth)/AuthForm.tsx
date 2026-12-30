@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { authClient } from "@/lib/auth-client";
 
-export function AuthForm({ mode }: { mode: "sign-in" | "sign-up" }) {
+export function AuthForm({ mode, canReset = false }: { mode: "sign-in" | "sign-up"; canReset?: boolean }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -54,6 +54,7 @@ export function AuthForm({ mode }: { mode: "sign-in" | "sign-up" }) {
       <button className="btn" disabled={pending}>
         {pending ? "One moment…" : mode === "sign-up" ? "Create account" : "Sign in"}
       </button>
+      {canReset && <p className="small"><Link href="/forgot-password">Forgot your password?</Link></p>}
       <p className="small muted">
         {mode === "sign-up" ? (
           <>

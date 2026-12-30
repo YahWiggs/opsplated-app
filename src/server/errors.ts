@@ -8,7 +8,8 @@ export type ErrorCode =
   | "overlap"
   | "unsupported_file"
   | "too_large"
-  | "invalid_state";
+  | "invalid_state"
+  | "payment_required";
 
 const HTTP: Record<ErrorCode, number> = {
   bad_request: 400,
@@ -21,6 +22,7 @@ const HTTP: Record<ErrorCode, number> = {
   unsupported_file: 415,
   too_large: 413,
   invalid_state: 409,
+  payment_required: 402,
 };
 
 /** Structured, user-facing error with an actionable message. */

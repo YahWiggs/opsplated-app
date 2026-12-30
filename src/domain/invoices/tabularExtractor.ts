@@ -46,9 +46,14 @@ export interface MappingTemplate {
   /** Rows whose description matches these are summary rows, not purchase lines. */
   summaryRowPatterns?: RegExp[];
   dateFormat?: "MDY" | "YMD" | "DMY";
+  /**
+   * Vendor to suggest when the file never names its seller (some portals only
+   * print the buyer). Offered at reduced confidence so the reviewer confirms it.
+   */
+  defaultVendorName?: string;
 }
 
-const NUMERIC_LINE_FIELDS: LineFieldKey[] = ["quantityOrdered", "quantityReceived", "packSize", "unitPrice", "lineTotal", "catchWeight"];
+const NUMERIC_LINE_FIELDS: LineFieldKey[] = ["quantityOrdered", "quantityReceived", "unitPrice", "lineTotal", "catchWeight"];
 const NUMERIC_HEADER_FIELDS: HeaderFieldKey[] = ["subtotal", "tax", "fees", "discount", "total"];
 
 export const GENERIC_TEMPLATE: MappingTemplate = {
@@ -62,22 +67,100 @@ export const GENERIC_TEMPLATE: MappingTemplate = {
     unit: ["unit", "uom", "unit of measure", "u/m"],
     packSize: ["pack", "pack size", "pack/size", "case pack"],
     unitPrice: ["unit price", "price", "each price", "case price"],
-    lineTotal: ["extended", "ext price", "extended price", "amount", "line total", "total price", "ext amount"],
+    lineTotal: ["extended", "ext price", "ext. price", "extended price", "amount", "line total", "total price", "ext amount", "ext. amount"],
     catchWeight: ["weight", "catch weight", "net weight", "actual weight"],
   },
   headerColumns: {
     vendorName: ["vendor", "vendor name", "supplier", "distributor"],
     invoiceNumber: ["invoice #", "invoice number", "invoice no", "invoice"],
     deliveryDate: ["delivery date", "invoice date", "ship date", "date"],
-    subtotal: ["subtotal", "sub total"],
-    tax: ["tax", "sales tax"],
-    fees: ["fees", "fuel surcharge", "delivery fee", "freight"],
-    discount: ["discount", "discounts"],
+    subtotal: ["subtotal", "sub total", "invoice subtotal"],
+    tax: ["tax", "sales tax", "invoice total tax", "invoice tax", "total tax"],
+    fees: ["fees", "fuel surcharge", "delivery fee", "freight", "invoice charges fees", "invoice fees"],
+    discount: ["discount", "discounts", "invoice discount"],
     total: ["invoice total", "total due", "grand total"],
   },
   summaryRowPatterns: [/^\s*(sub\s*total|total|tax|freight|fuel|delivery fee|discount)\b/i],
   dateFormat: "MDY",
 };
+
+/**
+ * Performance Foodservice "CustomerFirst" invoice export: one row per item,
+ * many invoices per file, invoice header values repeated on every row.
+ * "Customer OpCo" is the PFG operating company that sold the goods.
+ */
+export const PFG_TEMPLATE: MappingTemplate = {
+  id: "pfg-customerfirst",
+  version: 1,
+  lineColumns: {
+    sku: ["product #"],
+    description: ["product description"],
+    quantityOrdered: ["qty ordered"],
+    quantityReceived: ["qty shipped"],
+    unit: ["uom"],
+    packSize: ["pack size"],
+    unitPrice: ["unit price"],
+    lineTotal: ["ext. price"],
+    catchWeight: ["weight"],
+  },
+  headerColumns: {
+    vendorName: ["customer opco"],
+    invoiceNumber: ["invoice number"],
+    deliveryDate: ["invoice date"],
+    subtotal: ["invoice subtotal"],
+    tax: ["invoice total tax"],
+    fees: ["invoice charges fees"],
+    discount: ["invoice discount"],
+    total: ["invoice total"],
+  },
+  dateFormat: "MDY",
+};
+
+/**
+ * C.H. Robinson produce portal "Order Detail" export: one order per file, the
+ * web order number and delivery date printed above the table ("WEB ORDER: n",
+ * "Delivery Date: m/d/yyyy"), a "Total" row under it, and a per-line SUBTOTAL
+ * column. The file names only the buyer, so the vendor is suggested.
+ */
+export const CHR_TEMPLATE: MappingTemplate = {
+  id: "chr-order-detail",
+  version: 1,
+  lineColumns: {
+    sku: ["item"],
+    description: ["description"],
+    quantityReceived: ["qty"],
+    unit: ["unit"],
+    packSize: ["pack"],
+    unitPrice: ["price"],
+    lineTotal: ["subtotal"],
+  },
+  headerColumns: {
+    invoiceNumber: ["web order"],
+    deliveryDate: ["delivery date"],
+  },
+  summaryRowPatterns: [/^\s*(sub\s*total|total|tax|freight|fuel|delivery fee|discount)\b/i],
+  dateFormat: "MDY",
+  defaultVendorName: "C.H. Robinson",
+};
+
+const TEMPLATE_SIGNATURES: { template: MappingTemplate; requires: string[] }[] = [
+  { template: PFG_TEMPLATE, requires: ["customer opco", "invoice number", "product #", "ext. price"] },
+  { template: CHR_TEMPLATE, requires: ["qty", "item", "description", "unit", "pack", "price", "subtotal"] },
+];
+
+/**
+ * When the spreadsheet reader last learned a new format. Files read before this
+ * can be offered a re-read; bump it whenever a template is added or changed.
+ */
+export const TEMPLATES_UPDATED_AT = new Date("2026-12-17T23:00:00Z");
+
+export const KNOWN_TEMPLATES: MappingTemplate[] = [GENERIC_TEMPLATE, PFG_TEMPLATE, CHR_TEMPLATE];
+
+/** Pick a vendor template when the headers carry its signature, else the generic one. */
+export function pickTemplate(headers: string[]): MappingTemplate {
+  const have = new Set(headers.map(normalizeHeader));
+  return TEMPLATE_SIGNATURES.find((t) => t.requires.every((h) => have.has(h)))?.template ?? GENERIC_TEMPLATE;
+}
 
 export type Row = Record<string, unknown>;
 
@@ -130,6 +213,12 @@ export function normalizeDate(raw: string, format: "MDY" | "YMD" | "DMY" = "MDY"
   return `${y.toString().padStart(4, "0")}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
+/** Weights are often printed with a unit, e.g. "158.54/lb" or "12.5 LB". Pounds and bare numbers only. */
+export function parseWeight(raw: string): string | null {
+  const m = raw.trim().match(/^(-?[\d,]*\.?\d+)\s*(?:\/?\s*(?:lb|lbs|#))?$/i);
+  return m ? parseAmount(m[1])?.toString() ?? null : null;
+}
+
 function field(raw: string | null, value: string | null, row: number | null, column: string | null, page: number | null = null): ExtractedField {
   // Deterministic structured parsing: confident when the value parsed, zero when it did not.
   const confidence = raw === null ? 0 : value === null ? 0.2 : 1;
@@ -143,6 +232,8 @@ export interface TabularInput {
   headerHints?: Partial<Record<HeaderFieldKey, { raw: string; row: number | null; column: string | null }>>;
   /** First data row number in the source file, for provenance. Default 2 (row 1 = headers). */
   firstRowNumber?: number;
+  /** Source row number of each row, when rows are not contiguous (one invoice out of a multi-invoice file). */
+  rowNumbers?: number[];
 }
 
 export function extractTabularInvoice(input: TabularInput, template: MappingTemplate = GENERIC_TEMPLATE): ExtractedInvoice {
@@ -167,7 +258,7 @@ export function extractTabularInvoice(input: TabularInput, template: MappingTemp
 
   const lines: ExtractedLine[] = [];
   input.rows.forEach((row, idx) => {
-    const rowNumber = firstRow + idx;
+    const rowNumber = input.rowNumbers?.[idx] ?? firstRow + idx;
 
     // Repeated header columns: take the first non-empty value; flag conflicts by lowering confidence.
     for (const key of Object.keys(headerCols) as HeaderFieldKey[]) {
@@ -187,11 +278,18 @@ export function extractTabularInvoice(input: TabularInput, template: MappingTemp
     };
     const description = get("description");
     const sku = get("sku");
-    if (!description && !sku) return; // blank row
-    if (description && template.summaryRowPatterns?.some((p) => p.test(description)) && !sku) {
+    // Summary rows ("Total 190.57") may put their label in any column, e.g. under PRICE.
+    const summaryLabel =
+      !sku && template.summaryRowPatterns
+        ? (description ? [description] : Object.values(row).map(cellToString)).find(
+            (c): c is string => !!c && c.length <= 40 && template.summaryRowPatterns!.some((p) => p.test(c)),
+          ) ?? null
+        : null;
+    if (!description && !sku && !summaryLabel) return; // blank row
+    if (summaryLabel) {
       // Summary row printed inside the table: use it as header evidence, never as a purchase line.
       const amount = get("lineTotal");
-      const label = description.toLowerCase();
+      const label = summaryLabel.toLowerCase();
       const key: HeaderFieldKey | null = /sub\s*total/.test(label) ? "subtotal" : /^total/.test(label) ? "total" : /tax/.test(label) ? "tax" : /discount/.test(label) ? "discount" : /freight|fuel|delivery/.test(label) ? "fees" : null;
       if (key && amount && header[key].raw === null) {
         header[key] = field(amount, parseAmount(amount)?.toString() ?? null, rowNumber, lineCols.lineTotal ?? null);
@@ -202,8 +300,9 @@ export function extractTabularInvoice(input: TabularInput, template: MappingTemp
     const make = (k: LineFieldKey): ExtractedField => {
       const raw = get(k);
       const col = lineCols[k] ?? null;
-      if (raw === null) return field(null, null, rowNumber, col);
-      const value = NUMERIC_LINE_FIELDS.includes(k) ? parseAmount(raw)?.toString() ?? null : raw;
+      // "~" is a placeholder some portals print in empty unit cells.
+      if (raw === null || (k === "unit" && raw === "~")) return field(null, null, rowNumber, col);
+      const value = k === "catchWeight" ? parseWeight(raw) : NUMERIC_LINE_FIELDS.includes(k) ? parseAmount(raw)?.toString() ?? null : raw;
       return field(raw, value, rowNumber, col);
     };
     const lineTotal = make("lineTotal");
@@ -222,6 +321,10 @@ export function extractTabularInvoice(input: TabularInput, template: MappingTemp
     });
   });
 
+  if (header.vendorName.raw === null && template.defaultVendorName) {
+    header.vendorName = { raw: template.defaultVendorName, value: template.defaultVendorName, confidence: 0.6, source: { page: null, row: null, column: null } };
+  }
+
   const total = header.total.value;
   return extractedInvoiceSchema.parse({
     extractor: `tabular:${template.id}`,
@@ -230,4 +333,38 @@ export function extractTabularInvoice(input: TabularInput, template: MappingTemp
     isCreditMemo: total !== null && total.startsWith("-"),
     lines,
   });
+}
+
+/** Most invoices one file may be split into. */
+export const MAX_INVOICES_PER_FILE = 500;
+
+export class TooManyInvoicesError extends Error {}
+
+/**
+ * Extract every invoice in a tabular export. Vendor portals often export many
+ * invoices in one file with the invoice number repeated on each row; those
+ * rows are grouped by invoice number (in file order) and each group becomes
+ * its own draft. A file with one invoice number (or none) is one draft.
+ */
+export function extractTabularInvoices(input: TabularInput, template: MappingTemplate = pickTemplate(input.headers)): ExtractedInvoice[] {
+  const invoiceCol = resolveColumns<HeaderFieldKey>(input.headers, template.headerColumns).invoiceNumber;
+  const firstRow = input.firstRowNumber ?? 2;
+  if (!invoiceCol) return [extractTabularInvoice(input, template)];
+
+  const groups = new Map<string, { rows: Row[]; rowNumbers: number[] }>();
+  let current: string | null = null;
+  input.rows.forEach((row, idx) => {
+    const number = cellToString(row[invoiceCol]) ?? current; // rows without a number belong to the invoice above
+    if (number === null) return;
+    current = number;
+    let g = groups.get(number);
+    if (!g) groups.set(number, (g = { rows: [], rowNumbers: [] }));
+    g.rows.push(row);
+    g.rowNumbers.push(input.rowNumbers?.[idx] ?? firstRow + idx);
+  });
+  if (groups.size <= 1) return [extractTabularInvoice(input, template)];
+  if (groups.size > MAX_INVOICES_PER_FILE) {
+    throw new TooManyInvoicesError(`This file has ${groups.size} invoices. Split it into files of ${MAX_INVOICES_PER_FILE} or fewer.`);
+  }
+  return [...groups.values()].map((g) => extractTabularInvoice({ ...input, rows: g.rows, rowNumbers: g.rowNumbers }, template));
 }

@@ -1,8 +1,9 @@
+import { readFileSync } from "node:fs";
 import Papa from "papaparse";
 import { describe, expect, it } from "vitest";
 import { documentHash, findDuplicate, invoiceIdentityKey } from "../invoices/duplicates";
 import { reconcileInvoice, DraftHeader, DraftLine } from "../invoices/reconcile";
-import { extractTabularInvoice, normalizeDate } from "../invoices/tabularExtractor";
+import { extractTabularInvoice, extractTabularInvoices, normalizeDate, parseWeight, pickTemplate } from "../invoices/tabularExtractor";
 import { canTransition } from "../invoices/types";
 import { parseAmount } from "../money";
 
@@ -160,5 +161,91 @@ describe("parsing helpers", () => {
     expect(normalizeDate("12/8/26")).toBe("2026-12-08");
     expect(normalizeDate("2026-02-30")).toBeNull();
     expect(normalizeDate("8/12/2026", "DMY")).toBe("2026-12-08");
+  });
+});
+
+// SYNTHETIC fixture shaped like a multi-invoice distributor portal export (made-up values).
+describe("multi-invoice exports", () => {
+  const text = readFileSync("tests/fixtures/synthetic-pfg-style-export.csv", "utf8");
+  const { rows, headers } = parseCsv(text);
+  const all = extractTabularInvoices({ rows, headers });
+
+  it("recognizes the export format", () => {
+    expect(pickTemplate(headers).id).toBe("pfg-customerfirst");
+  });
+
+  it("splits one file into one draft per invoice number, in file order", () => {
+    expect(all.map((i) => i.invoiceNumber.value)).toEqual(["900001", "900002", "900003"]);
+    expect(all.map((i) => i.lines.length)).toEqual([2, 1, 1]);
+  });
+
+  it("keeps each invoice's own header totals and source rows", () => {
+    const [a, b, c] = all;
+    expect(a.total.value).toBe("187.3");
+    expect(a.subtotal.value).toBe("180.25");
+    expect(a.fees.value).toBe("4.95");
+    expect(a.tax.value).toBe("2.1");
+    expect(a.vendorName.value).toBe("Synthetic Foodservice East");
+    expect(a.deliveryDate.value).toBe("2026-11-03");
+    expect(b.total.value).toBe("232.8");
+    expect(b.lines[0].lineNumber).toBe(1);
+    expect(b.lines[0].sku.source.row).toBe(4);
+    expect(c.isCreditMemo).toBe(true);
+    expect(c.lines[0].lineTotal.value).toBe("-60");
+  });
+
+  it("reads line totals and catch weights printed with a unit", () => {
+    const brisket = all[0].lines[1];
+    expect(brisket.lineTotal.value).toBe("120.25");
+    expect(brisket.catchWeight?.value).toBe("37");
+    expect(parseWeight("158.54/lb")).toBe("158.54");
+    expect(parseWeight("12.5 LB")).toBe("12.5");
+    expect(parseWeight("2 kg")).toBeNull();
+  });
+
+  it("balances every split invoice, catch weight included", () => {
+    for (const inv of all) {
+      const rec = reconcileInvoice(
+        { vendorId: "v", invoiceNumber: inv.invoiceNumber.value, deliveryDate: inv.deliveryDate.value, subtotal: inv.subtotal.value, tax: inv.tax.value, fees: inv.fees.value, discount: inv.discount.value, total: inv.total.value },
+        inv.lines.map((l) => ({ lineNumber: l.lineNumber, sku: l.sku.value, description: l.description.value, quantity: l.quantityReceived.value, unit: l.unit.value, unitPrice: l.unitPrice.value, lineTotal: l.lineTotal.value, catchWeight: l.catchWeight?.value ?? null })),
+      );
+      expect(rec.issues).toEqual([]);
+    }
+  });
+
+  it("treats a single-invoice file as one draft", () => {
+    expect(extractTabularInvoices(parseCsv(SYNTHETIC_CSV))).toHaveLength(1);
+  });
+});
+
+describe("C.H. Robinson order detail (synthetic)", () => {
+  it("reads lines, order number, delivery date and the Total row", async () => {
+    const ExcelJS = (await import("exceljs")).default;
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("Order Detail");
+    const put = (r: number, vals: (string | number | null)[]) => vals.forEach((v, i) => v !== null && (ws.getCell(r, i + 1).value = v));
+    put(5, ["Synthetic Cafe - Test St", null, null, null, null, null, null, "WEB ORDER: 700001"]);
+    put(6, ["1 Test St", null, null, null, null, null, null, "Order Date: 3/1/2026 9:00:00 AM"]);
+    put(7, ["Testville, GA 30000", null, null, null, null, null, null, "Delivery Date: 3/2/2026"]);
+    put(10, [" ", "QTY", "ITEM", "DESCRIPTION", "UNIT", "PACK", "PRICE", "SUBTOTAL"]);
+    put(11, ["", 2, "10001", "TEST TOMATO 25LB", "~", "", "$10.50", "21.00"]);
+    put(12, ["", 1, "10002", "TEST LETTUCE, 4/5 LB", "~", "5LB", "$8.25", "8.25"]);
+    put(13, [null, 3, null, null, null, null, "Total", "29.25"]);
+    const bytes = new Uint8Array(await wb.xlsx.writeBuffer());
+    const { extractInvoiceDocument } = await import("@/server/jobs");
+    const { extractions, note } = await extractInvoiceDocument(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    expect(note).toBeNull();
+    expect(extractions).toHaveLength(1);
+    const x = extractions[0];
+    expect(x.extractor).toBe("tabular:chr-order-detail");
+    expect(x.invoiceNumber.value).toBe("700001");
+    expect(x.deliveryDate.value).toBe("2026-03-02");
+    expect(x.total.value).toBe("29.25");
+    expect(x.vendorName.value).toBe("C.H. Robinson");
+    expect(x.vendorName.confidence).toBeLessThan(1);
+    expect(x.lines.map((l) => [l.sku.value, l.quantityReceived.value, l.unit.value, l.packSize.value, l.unitPrice.value, l.lineTotal.value])).toEqual([
+      ["10001", "2", null, null, "10.5", "21"],
+      ["10002", "1", null, "5LB", "8.25", "8.25"],
+    ]);
   });
 });

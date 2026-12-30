@@ -1,8 +1,8 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { hostname } from "node:os";
 import type { Db } from "@/db/client";
 import { documents, importJobs, invoices } from "@/db/schema";
-import { GENERIC_TEMPLATE, extractTabularInvoice } from "@/domain/invoices/tabularExtractor";
+import { KNOWN_TEMPLATES, TooManyInvoicesError, extractTabularInvoices, pickTemplate } from "@/domain/invoices/tabularExtractor";
 import { ExtractedInvoice, emptyField } from "@/domain/invoices/types";
 import { parseCsvTable, parseXlsxTable } from "@/domain/spreadsheets";
 import { extractInvoiceWithAi, isAiExtractionEnabled, NotAnInvoiceError } from "./extraction/aiExtractor";
@@ -57,52 +57,109 @@ function emptyExtraction(): ExtractedInvoice {
 }
 
 const KNOWN_HEADERS = [
-  ...Object.values(GENERIC_TEMPLATE.lineColumns).flat(),
-  ...Object.values(GENERIC_TEMPLATE.headerColumns).flat(),
-] as string[];
+  ...new Set(KNOWN_TEMPLATES.flatMap((t) => [...Object.values(t.lineColumns).flat(), ...Object.values(t.headerColumns).flat()] as string[])),
+];
 
-export async function extractInvoiceDocument(bytes: Uint8Array, mime: string): Promise<{ extraction: ExtractedInvoice; note: string | null }> {
+const NO_ITEMS_NOTE =
+  "No item rows were recognized. This file may be an order list or summary without products. Upload the vendor's invoice detail export, or enter the lines by hand.";
+
+/**
+ * Read an uploaded invoice file. A spreadsheet export can hold many invoices;
+ * each one comes back as its own draft, in file order.
+ */
+export async function extractInvoiceDocument(bytes: Uint8Array, mime: string): Promise<{ extractions: ExtractedInvoice[]; note: string | null }> {
   if (mime === "text/csv" || mime.includes("spreadsheetml")) {
     const table = mime === "text/csv" ? parseCsvTable(bytes, KNOWN_HEADERS) : await parseXlsxTable(bytes, KNOWN_HEADERS);
+    const template = pickTemplate(table.headers);
     const hints: Record<string, { raw: string; row: number; column: string }> = {};
     for (const p of table.preamble) {
-      for (const [key, names] of Object.entries(GENERIC_TEMPLATE.headerColumns)) {
+      for (const [key, names] of Object.entries(template.headerColumns)) {
         if (!hints[key] && names!.some((n) => n.toLowerCase() === p.label.toLowerCase())) hints[key] = { raw: p.value, row: p.row, column: p.column };
       }
     }
-    const extraction = extractTabularInvoice({ rows: table.rows, headers: table.headers, firstRowNumber: table.firstRowNumber, headerHints: hints });
-    return { extraction, note: extraction.lines.length ? null : "No item rows were recognized. Check the column headings or enter lines by hand." };
+    try {
+      const extractions = extractTabularInvoices({ rows: table.rows, headers: table.headers, firstRowNumber: table.firstRowNumber, headerHints: hints }, template);
+      const empty = extractions.every((x) => x.lines.length === 0);
+      return { extractions, note: empty ? NO_ITEMS_NOTE : null };
+    } catch (e) {
+      if (e instanceof TooManyInvoicesError) return { extractions: [emptyExtraction()], note: e.message };
+      throw e;
+    }
   }
   if (mime === "application/pdf" || mime === "image/jpeg" || mime === "image/png") {
     if (!isAiExtractionEnabled()) {
-      return { extraction: emptyExtraction(), note: "Automatic reading of PDFs and photos is not turned on. Enter the invoice by hand, or upload the vendor's CSV/Excel export." };
+      return { extractions: [emptyExtraction()], note: "Automatic reading of PDFs and photos is not turned on. Enter the invoice by hand, or upload the vendor's CSV/Excel export." };
     }
-    return { extraction: await extractInvoiceWithAi(bytes, mime), note: null };
+    return { extractions: [await extractInvoiceWithAi(bytes, mime)], note: null };
   }
   throw new Error(`Unsupported document type ${mime}`);
 }
 
 async function runExtractInvoice(db: Db, storage: Storage, job: JobRow) {
   const [doc] = await db.select().from(documents).where(eq(documents.id, job.documentId));
-  const [inv] = await db.select().from(invoices).where(eq(invoices.documentId, job.documentId));
-  if (!doc || !inv) throw new Error("Document or invoice missing");
-  if (inv.status === "uploaded" || inv.status === "failed") {
-    await db.update(invoices).set({ status: "extracting", updatedAt: new Date() }).where(and(eq(invoices.id, inv.id), eq(invoices.status, inv.status)));
-  } else if (inv.status !== "extracting") {
-    return; // already extracted
+  const docInvoices = await db.select().from(invoices).where(eq(invoices.documentId, job.documentId)).orderBy(asc(invoices.createdAt), asc(invoices.id));
+  if (!doc || !docInvoices.length) throw new Error("Document or invoice missing");
+  for (const inv of docInvoices) {
+    if (inv.status === "uploaded" || inv.status === "failed") {
+      await db.update(invoices).set({ status: "extracting", updatedAt: new Date() }).where(and(eq(invoices.id, inv.id), eq(invoices.status, inv.status)));
+      inv.status = "extracting";
+    }
   }
+  const pending = docInvoices.filter((i) => i.status === "extracting");
+  if (!pending.length) return; // already extracted
   const bytes = await storage.get(doc.storageKey);
   try {
-    const { extraction, note } = await extractInvoiceDocument(bytes, doc.mime);
-    await applyExtraction(db, inv.id, extraction);
-    if (note) await db.update(invoices).set({ extractionError: note }).where(eq(invoices.id, inv.id));
+    const { extractions, note } = await extractInvoiceDocument(bytes, doc.mime);
+    await applyExtractions(db, doc.id, docInvoices, extractions, note);
   } catch (e) {
     if (e instanceof NotAnInvoiceError) {
-      await applyExtraction(db, inv.id, emptyExtraction());
-      await db.update(invoices).set({ extractionError: e.message }).where(eq(invoices.id, inv.id));
+      await applyExtractions(db, doc.id, docInvoices, [emptyExtraction()], e.message);
       return;
     }
     throw e;
+  }
+}
+
+/**
+ * Give each extracted invoice its own draft. The upload created one invoice
+ * row; a multi-invoice file gets one more row per extra invoice. Safe to
+ * re-run after a crash: drafts already filled (matched by invoice number)
+ * are skipped and only the missing ones are created and filled.
+ */
+async function applyExtractions(
+  db: Db,
+  documentId: string,
+  docInvoices: (typeof invoices.$inferSelect)[],
+  extractions: ExtractedInvoice[],
+  note: string | null,
+) {
+  const done = new Set(docInvoices.filter((i) => i.status !== "extracting" && i.invoiceNumber).map((i) => i.invoiceNumber));
+  const todo = extractions.filter((x) => !x.invoiceNumber.value || !done.has(x.invoiceNumber.value));
+  const slots = docInvoices.filter((i) => i.status === "extracting");
+  if (todo.length > slots.length) {
+    const first = docInvoices[0];
+    const extra = await db
+      .insert(invoices)
+      .values(
+        Array.from({ length: todo.length - slots.length }, () => ({
+          organizationId: first.organizationId,
+          locationId: first.locationId,
+          documentId,
+          status: "extracting" as const,
+        })),
+      )
+      .returning();
+    slots.push(...extra);
+  }
+  for (let i = 0; i < todo.length; i++) {
+    await applyExtraction(db, slots[i].id, todo[i]);
+    if (note) await db.update(invoices).set({ extractionError: note }).where(eq(invoices.id, slots[i].id));
+  }
+  // A re-read that finds fewer invoices than before: leftover drafts never got data, so remove them.
+  // Keep at least one invoice per document so the file stays reachable.
+  const leftovers = slots.slice(Math.max(todo.length, done.size ? 0 : 1)).map((l) => l.id);
+  if (leftovers.length) {
+    await db.delete(invoices).where(and(inArray(invoices.id, leftovers), eq(invoices.status, "extracting")));
   }
 }
 

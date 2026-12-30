@@ -1,0 +1,12 @@
+"Labor Summary Report"
+"Created on 10/12/2026 01:00 AM - (UTC-05:00) Eastern Time (New York)"
+"Date From: 10/05/2026 - Date To: 10/11/2026"
+"Employees: All"
+"Locations: All"
+Employee,Employee Number,Location,Job Title,Clock In,Clock Out,Regular Time,Paid Break Time,Daily Overtime,Weekly Overtime,Total Time
+"Sample, Riley","1001","SYN-0001-Testville","Kitchen","10/05/2026 10:30 AM","10/05/2026 04:00 PM","5.50","0.00","0.00","0.00","5.50"
+"Sample, Riley","1001","SYN-0001-Testville","Kitchen","10/05/2026 06:00 PM","10/05/2026 09:15 PM","3.25","0.00","0.00","0.00","3.25"
+"Sample, Riley","1001","SYN-0001-Testville","Kitchen","10/10/2026 04:10 PM","10/10/2026 09:19 PM","0.63","0.00","0.00","4.52","5.15"
+"Sample, Riley","1001","SYN-0001-Testville","Kitchen","10/11/2026 12:08 PM","10/11/2026 08:10 PM","0.32","0.00","0.00","7.72","8.03"
+"EXAMPLE, MORGAN ","1002","SYN-0001-Testville","Cashier","10/06/2026 11:00 PM","10/07/2026 01:30 AM","2.50","0.00","0.00","0.00","2.50"
+"Tester, Quinn","1003","SYN-0001-Testville","General Manager","10/08/2026 08:00 AM","10/08/2026 06:30 PM","8.00","0.00","2.50","0.00","10.50"
